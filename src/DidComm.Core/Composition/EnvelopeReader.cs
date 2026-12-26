@@ -53,6 +53,12 @@ namespace DidComm.Composition;
 /// </remarks>
 internal static class EnvelopeReader
 {
+    /// <summary>
+    /// What every JWE this agent cannot open fails with, held key or not: the text the JOSE parser
+    /// uses for its own uniform failure (dataproofs #12), so the two read the same.
+    /// </summary>
+    private const string UndecryptableJwe = "JWE could not be decrypted.";
+
     /// <summary>Unpack <paramref name="packed"/> into its inner plaintext + metadata.</summary>
     /// <param name="packed">A packed DIDComm message: plaintext JWM, signed JWS, or encrypted JWE.</param>
     /// <param name="recipientKeys">Resolves the recipient ECDH key-agreement handle (opaque or extractable) for the decrypt path, and answers held-ness for recipient selection.</param>
@@ -364,7 +370,7 @@ internal static class EnvelopeReader
                         // ArgumentException never escapes UnpackAsync. InnerException is preserved.
                         throw new MalformedMessageException("Malformed JWS.", ex);
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException and not DidCommException)
+                    catch (Exception ex) when (!IsCallerCancellation(ex, ct) && ex is not DidCommException)
                     {
                         // FR-API-07 (#58): the same boundary guard as above, widened from ArgumentException
                         // to the whole untyped-fault class. The delegated parser enumerates attacker-supplied
@@ -376,7 +382,9 @@ internal static class EnvelopeReader
                         // The filter excludes the entire DidCommException hierarchy rather than a hand-listed
                         // set, so an already-typed failure passes through with its own semantics intact — a
                         // DidResolutionException from the built-in NetDidKeyService signer lookup must stay a
-                        // resolution failure, not be relabelled "malformed JWS". Cancellation propagates.
+                        // resolution failure, not be relabelled "malformed JWS". Only the caller's own
+                        // cancellation propagates: a resolver's timeout surfacing as TaskCanceledException
+                        // while the caller's token is live is a fault like any other (L-077).
                         // Unlike the JWE branch's catch-all, this one maps to MalformedMessageException rather
                         // than a uniform CryptoException: that branch deliberately flattens failure shape to
                         // deny a recipient-possession oracle, and the signed path has no such oracle to close.
@@ -481,8 +489,8 @@ internal static class EnvelopeReader
                         // throwing consumer lookup); the original is preserved as InnerException.
                         throw new MalformedMessageException("Malformed JWE.", ex);
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException
-                        and not MalformedMessageException and not CryptoException and not ConsistencyException)
+                    catch (Exception ex) when (!IsCallerCancellation(ex, ct)
+                        && ex is not MalformedMessageException and not CryptoException and not ConsistencyException)
                     {
                         // Constant-work + FR-API-07: an opaque (keystore/HSM) recipient handle can fault in
                         // ways the in-process path never does — a KeyNotFoundException when a kid is rotated
@@ -492,8 +500,11 @@ internal static class EnvelopeReader
                         // contract and (b) the opaque path cannot reintroduce a recipient-possession oracle by
                         // exception type/shape (the held path would otherwise throw a distinct type the decoy
                         // path — an in-process RawEcdhKey — never can). The cause is preserved as
-                        // InnerException for diagnosis; cancellation is allowed to propagate.
-                        throw new CryptoException("JWE could not be decrypted.", ex);
+                        // InnerException for diagnosis. Only the caller's own cancellation propagates,
+                        // decided by its token, not by the exception's type: a remote store reports its
+                        // own timeout as TaskCanceledException, and only a holder ever reaches the store,
+                        // so letting that through would be a held-only exception type (L-077).
+                        throw new CryptoException(UndecryptableJwe, ex);
                     }
 
                     // The loop unwraps outermost→inner, so the first encrypt layer is the outermost one.
@@ -521,7 +532,7 @@ internal static class EnvelopeReader
                     // honest answer, and every caller that already handles an undecryptable envelope
                     // (including the WebSocket receive loop) handles this unchanged.
                     if (!string.Equals(jweResult.RecipientKid, decryptingKid, StringComparison.Ordinal))
-                        throw new CryptoException("JWE could not be decrypted.");
+                        throw new CryptoException(UndecryptableJwe);
 
                     var isOutermostEncryptLayer = !encrypted;
                     encrypted = true;
@@ -628,6 +639,14 @@ internal static class EnvelopeReader
             CryptographicOperations.ZeroMemory(scalar);
         }
     }
+
+    /// <summary>
+    /// Whether <paramref name="ex"/> is the caller cancelling: an <see cref="OperationCanceledException"/>
+    /// while <paramref name="ct"/> is cancelled. Decided by the token, not the exception's type, because
+    /// a resolver or key store reports its own timeout with the same type (L-077).
+    /// </summary>
+    private static bool IsCallerCancellation(Exception ex, CancellationToken ct)
+        => ex is OperationCanceledException && ct.IsCancellationRequested;
 
     /// <summary>
     /// Refuse a wire key id that fails <see cref="IdentifierLimits.IsWithinKeyIdLimits"/>: longer than

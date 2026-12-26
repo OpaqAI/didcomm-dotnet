@@ -53,6 +53,12 @@ public sealed class DelegatingKeyStore : ICapableKeyStore
     /// <summary>Runs before a key agreement is forwarded; may throw, or replace the key.</summary>
     public Func<KeyAgreementRequest, CancellationToken, Task>? BeforeDerive { get; set; }
 
+    /// <summary>
+    /// When set, <see cref="DeriveSharedSecretAsync"/> throws it before returning a task, as a store
+    /// whose method is not <c>async</c> does. <see cref="BeforeDerive"/> faults the returned task instead.
+    /// </summary>
+    public Exception? DeriveThrowsSynchronously { get; set; }
+
     /// <summary>Runs before a signature is forwarded; may throw, or replace the key.</summary>
     public Func<KeySignRequest, CancellationToken, Task>? BeforeSign { get; set; }
 
@@ -178,9 +184,16 @@ public sealed class DelegatingKeyStore : ICapableKeyStore
     public Task<byte[]> SignBbsAsync(KeyBbsSignRequest request, CancellationToken ct = default) => _inner.SignBbsAsync(request, ct);
 
     /// <inheritdoc />
-    public async Task<byte[]> DeriveSharedSecretAsync(KeyAgreementRequest request, CancellationToken ct = default)
+    public Task<byte[]> DeriveSharedSecretAsync(KeyAgreementRequest request, CancellationToken ct = default)
     {
         Interlocked.Increment(ref _deriveCalls);
+        if (DeriveThrowsSynchronously is { } fault)
+            throw fault;
+        return DeriveAfterHookAsync(request, ct);
+    }
+
+    private async Task<byte[]> DeriveAfterHookAsync(KeyAgreementRequest request, CancellationToken ct)
+    {
         if (BeforeDerive is { } before)
             await before(request, ct).ConfigureAwait(false);
         return await _inner.DeriveSharedSecretAsync(request, ct).ConfigureAwait(false);

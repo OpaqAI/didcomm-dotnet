@@ -535,6 +535,49 @@ public sealed class EnvelopeReaderTests
     }
 
     [Fact]
+    public async Task A_signer_lookup_timeout_while_the_caller_has_not_cancelled_maps_to_MalformedMessageException()
+    {
+        // A DID resolver over HttpClient reports its own timeout as TaskCanceledException while the
+        // caller's token is live (a did:web host that hangs). That is a fault of the lookup, like the
+        // InvalidOperationException above, and must not escape UnpackAsync raw: cancellation is decided
+        // by the caller's token, not by the exception's type (L-077).
+        var signer = TestKeyMaterial.Generate(KeyType.Ed25519, "did:example:alice#k");
+        var packed = await EnvelopeWriter.PackSignedAsync(new PackSignedParameters(EmptyMessage(), new[] { signer.PrivateJwk.ToJwsSigner() }));
+        var timeout = new TaskCanceledException("the resolver's own request timed out");
+
+        var act = () => EnvelopeReader.UnpackAsync(packed,
+            new KeyOperationResolver(new DictionarySecretsLookup(Array.Empty<Jwk>()), null, _crypto),
+            senderLookup: null,
+            signerLookup: (_, _) => ValueTask.FromException<Jwk?>(timeout),
+            _crypto,
+            ct: CancellationToken.None);
+
+        (await act.Should().ThrowExactlyAsync<MalformedMessageException>()).Which.InnerException.Should().BeSameAs(timeout);
+    }
+
+    [Fact]
+    public async Task A_signer_lookup_cancelled_by_the_caller_surfaces_as_cancellation()
+    {
+        var signer = TestKeyMaterial.Generate(KeyType.Ed25519, "did:example:alice#k");
+        var packed = await EnvelopeWriter.PackSignedAsync(new PackSignedParameters(EmptyMessage(), new[] { signer.PrivateJwk.ToJwsSigner() }));
+        using var cts = new CancellationTokenSource();
+
+        var act = () => EnvelopeReader.UnpackAsync(packed,
+            new KeyOperationResolver(new DictionarySecretsLookup(Array.Empty<Jwk>()), null, _crypto),
+            senderLookup: null,
+            signerLookup: (_, ct) =>
+            {
+                cts.Cancel();
+                ct.ThrowIfCancellationRequested();
+                return ValueTask.FromResult<Jwk?>(signer.PublicJwk);
+            },
+            _crypto,
+            ct: cts.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
     public async Task Typed_DidComm_failures_from_the_signer_lookup_pass_through_the_guard_untouched()
     {
         // Issue #58, the other half of the contract. The catch-all excludes the whole DidCommException

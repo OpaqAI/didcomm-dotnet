@@ -146,13 +146,17 @@ public sealed class KeyStoreAdapterFacadeTests
 
     // ── Store faults on receive ────────────────────────────────────────────────────────────────
 
-    public static TheoryData<string> StoreFaults => new() { "unavailable", "unsupported", "not-found" };
+    public static TheoryData<string> StoreFaults => new() { "unavailable", "unsupported", "not-found", "invalid-operation" };
 
     private static Exception Fault(string name) => name switch
     {
         "unavailable" => new KeyStoreException(KeyStoreError.Unavailable, "backend down"),
         "unsupported" => new KeyStoreException(KeyStoreError.Unsupported, "no such operation"),
         "not-found" => new KeyNotFoundException("gone"),
+        "invalid-operation" => new InvalidOperationException("the store is in a state it cannot do this in"),
+        "argument" => new ArgumentException("refused peer key", "request"),
+        "cryptographic" => new CryptographicException("the enclave refused"),
+        "store-timeout" => new TaskCanceledException("the store's own request timed out"),
         _ => throw new ArgumentOutOfRangeException(nameof(name)),
     };
 
@@ -207,7 +211,7 @@ public sealed class KeyStoreAdapterFacadeTests
         await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
-    [Fact(Skip = "Source defect, reported in #146 QA: EnvelopeReader's JWE catch-all lets every OperationCanceledException through by its type, so a held key's store timeout escapes UnpackAsync raw; L-077 says to decide by the caller's token.")]
+    [Fact]
     public async Task A_store_that_cancels_its_own_work_while_the_caller_has_not_cancelled_fails_as_CryptoException()
     {
         // A key store backed by a remote service reports its own timeout as an OperationCanceledException
@@ -215,26 +219,41 @@ public sealed class KeyStoreAdapterFacadeTests
         // held key, and it must look like any other undecryptable message (lessons L-026 and L-077).
         var world = await World.CreateAsync();
         var packed = await world.PackAnoncryptToBobAsync();
-        world.Store.BeforeDerive = (_, _) => throw new TaskCanceledException("the store's own request timed out");
+        var fault = Fault("store-timeout");
+        world.Store.BeforeDerive = (_, _) => throw fault;
 
         var act = async () => await world.Client.UnpackAsync(packed, CancellationToken.None);
 
-        await act.Should().ThrowExactlyAsync<CryptoException>();
+        var failure = (await act.Should().ThrowExactlyAsync<CryptoException>()).Which;
+        failure.Message.Should().Be(UndecryptableMessage);
+        failure.InnerException.Should().BeSameAs(fault);
     }
 
-    [Fact]
-    public async Task A_store_argument_fault_during_key_agreement_fails_as_CryptoException()
+    public static TheoryData<string> FaultsTheJoseParserFolds => new() { "argument", "argument-thrown-synchronously", "cryptographic" };
+
+    [Theory]
+    [MemberData(nameof(FaultsTheJoseParserFolds))]
+    public async Task A_store_fault_the_JOSE_parser_reports_itself_fails_as_the_same_CryptoException(string faultName)
     {
-        // NetCrypto 2 stores report a peer key they refuse as ArgumentException. Only a held key reaches
+        // NetCrypto 2 stores report a peer key they refuse as ArgumentException, and an enclave fault
+        // as CryptographicException. The JOSE parser turns those into its own uniform failure, whether
+        // the store's method faults its task or throws before returning one. Only a held key reaches
         // the store, so this must be the same exception an unheld key gives.
         var world = await World.CreateAsync();
         var packed = await world.PackAnoncryptToBobAsync();
-        world.Store.BeforeDerive = (_, _) => throw new ArgumentException("refused peer key", "request");
+        if (faultName == "argument-thrown-synchronously")
+            world.Store.DeriveThrowsSynchronously = Fault("argument");
+        else
+        {
+            var fault = Fault(faultName);
+            world.Store.BeforeDerive = (_, _) => throw fault;
+        }
 
         var act = async () => await world.Client.UnpackAsync(packed);
 
         var failure = (await act.Should().ThrowExactlyAsync<CryptoException>()).Which;
         failure.Message.Should().Be(UndecryptableMessage);
+        world.Store.DeriveCalls.Should().Be(1, "the fault came from the store's key agreement");
     }
 
     // ── Store round trips on receive ───────────────────────────────────────────────────────────
