@@ -32,7 +32,7 @@ public static class FromPriorValidator
     /// <param name="keyService">DID resolver used to authorize the JWT signer key under <c>iss</c>.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <exception cref="ProtocolException">When the JWT is malformed, including a header <c>kid</c> longer than 4096 characters or with a DID part (everything before its first <c>/</c>, <c>;</c>, <c>?</c> or <c>#</c>) longer than 2048, or an <c>iss</c> or <c>sub</c> claim longer than 2048 (FR-API-09). Those errors never quote the value.</exception>
-    /// <exception cref="ConsistencyException">When the signature is invalid, the kid is not authorized in the iss DID, sub does not match <paramref name="currentSenderDid"/> (FR-ROT-02), or the sub/from presence combination is invalid (a termination JWT on a message with <c>from</c>, or a rotation JWT on a message without it — FR-ROT-06/FR-ROT-02).</exception>
+    /// <exception cref="ConsistencyException">When the signature is invalid, the signer key the prior DID's document publishes cannot be read as a signing key (for example an EC coordinate that is not the curve's full width, an Ed25519 <c>x</c> that is not 32 bytes, or a point not on its curve), the kid is not authorized in the iss DID, sub does not match <paramref name="currentSenderDid"/> (FR-ROT-02), or the sub/from presence combination is invalid (a termination JWT on a message with <c>from</c>, or a rotation JWT on a message without it — FR-ROT-06/FR-ROT-02).</exception>
     /// <example>
     /// <code>
     /// // Rotation: sub == message.from (FR-ROT-02).
@@ -255,23 +255,66 @@ public static class FromPriorValidator
                 ?? throw new ConsistencyException($"from_prior signer kid '{kid}' not present in resolved keys (FR-ROT-01).");
         }
 
-        var (_, publicBytes) = DpJwkConversion.ExtractPublicKey(signerJwk);
+        // This is the one place on the unpack path where didcomm reads the key bytes out of a
+        // DID-document JWK itself, so the faults of that reading are ours to type. The prior DID's
+        // document is the sender's to publish, and the termination form arrives without
+        // authentication, so anyone can make these throw: a JWK whose EC coordinate is not the
+        // curve's full width, an OKP 'x' that is not 32 bytes, a point that is not on the curve, a
+        // coordinate that is not base64url, or a curve with no JWS algorithm. A key that cannot be
+        // read cannot authorize the rotation. The message names no wire value (#116).
+        byte[] publicBytes;
+        string expectedAlg;
+        try
+        {
+            (_, publicBytes) = DpJwkConversion.ExtractPublicKey(signerJwk);
+            expectedAlg = KeyTypeMapper.ToJwsAlgorithm(signerJwk.Crv ?? string.Empty);
+        }
+        catch (Exception ex) when (IsUnusableKeyFault(ex))
+        {
+            throw new ConsistencyException(
+                "from_prior signer key published in the prior DID's document is not a usable signing key (FR-ROT-01).", ex);
+        }
+
         var signingInput = Encoding.ASCII.GetBytes($"{parts[0]}.{parts[1]}");
 
         // Cross-check: the header alg MUST match the JWK's curve. Prevents a downgrade where
         // an attacker swaps the alg to one a different relationship key happens to satisfy.
-        var expectedAlg = KeyTypeMapper.ToJwsAlgorithm(signerJwk.Crv!);
         if (!string.Equals(expectedAlg, alg, StringComparison.Ordinal))
         {
             throw new ConsistencyException(
                 $"from_prior JWT 'alg' ({alg}) does not match the resolved signer key's curve algorithm ({expectedAlg}).");
         }
 
-        if (!cryptoProvider.Verify(alg, publicBytes, signingInput, signature))
+        // The JOSE layer can refuse to verify at all: it has no ES512, so a P-521 prior key gets
+        // NotSupportedException here, and a key the platform cannot import gets an argument or
+        // cryptographic fault. None of them is a verified signature.
+        bool verified;
+        try
+        {
+            verified = cryptoProvider.Verify(alg, publicBytes, signingInput, signature);
+        }
+        catch (Exception ex) when (IsUnusableKeyFault(ex))
+        {
+            throw new ConsistencyException("from_prior JWT signature did not verify (FR-ROT-01).", ex);
+        }
+
+        if (!verified)
         {
             throw new ConsistencyException("from_prior JWT signature did not verify (FR-ROT-01).");
         }
 
         return claims;
     }
+
+    /// <summary>
+    /// The faults that reading a published JWK or verifying with it can raise, each meaning "this key
+    /// cannot verify the JWT". Cancellation and the typed DIDComm hierarchy are never among them.
+    /// </summary>
+    private static bool IsUnusableKeyFault(Exception ex) =>
+        ex is ArgumentException
+            or FormatException
+            or NotSupportedException
+            or System.Security.Cryptography.CryptographicException
+            or DataProofsDotnet.Jose.MalformedJoseException
+            or DataProofsDotnet.Jose.JoseCryptoException;
 }
