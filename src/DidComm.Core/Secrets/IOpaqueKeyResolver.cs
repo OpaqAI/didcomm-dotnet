@@ -7,7 +7,7 @@ namespace DidComm.Secrets;
 /// Optional capability an <see cref="ISecretsResolver"/> MAY also implement to perform DIDComm's two
 /// private-key operations — JWS signing and ECDH key agreement — WITHOUT ever exposing private key
 /// material (FR-SEC-06). This is the seam that lets keys held in a non-extractable boundary — HSM,
-/// cloud KMS, OS keychain, MPC, or a <c>NetCrypto.IKeyStore</c> — sign and decrypt DIDComm v2
+/// cloud KMS, OS keychain, MPC, or a <c>NetCrypto.ICapableKeyStore</c> — sign and decrypt DIDComm v2
 /// envelopes while the private scalar never leaves custody.
 /// </summary>
 /// <remarks>
