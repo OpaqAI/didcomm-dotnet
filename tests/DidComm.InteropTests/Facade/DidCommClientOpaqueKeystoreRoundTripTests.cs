@@ -9,7 +9,7 @@ namespace DidComm.InteropTests.Facade;
 
 /// <summary>
 /// End-to-end facade round-trips driven entirely through <strong>non-extractable</strong> custody
-/// (FR-SEC-06 / issue #45): the consumer's keys live in a NetCrypto <c>IKeyStore</c> behind
+/// (FR-SEC-06 / issue #45): the consumer's keys live in a NetCrypto <c>ICapableKeyStore</c> behind
 /// <see cref="DidComm.Adapters.NetDid.NetDidKeyStoreSecretsResolver"/>, which surfaces only public
 /// JWKs and performs signing / ECDH inside the keystore. These mirror the extractable
 /// <see cref="DidCommClientRoundTripTests"/> cases against the very same Appendix-A key material —
@@ -23,8 +23,8 @@ public sealed class DidCommClientOpaqueKeystoreRoundTripTests
     private static readonly Lazy<FixtureDidResolver> DocResolver = new(() =>
         FixtureDidResolver.LoadFromDirectory(Path.Combine(FixtureCatalog.FixturesRoot, "diddocs", "spec")));
 
-    // A fresh keystore-backed resolver per client: the private scalars are imported into the IKeyStore
-    // once here and are unreachable thereafter (IKeyStore exposes no extraction API).
+    // A fresh keystore-backed resolver per client: the private scalars are imported into the key store
+    // once here and are unreachable thereafter (a key store exposes no extraction API).
     private static DidCommClient NewOpaqueClient()
     {
         var keyService = new NetDidKeyService(DocResolver.Value);

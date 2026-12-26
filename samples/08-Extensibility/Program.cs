@@ -24,7 +24,7 @@ namespace DidComm.Samples.Extensibility;
 /// The three extension points, end to end (PRD §14.3 sample 08, tasks Y/Z): (1) a custom
 /// <c>ISecretsResolver</c> modeling a mock KMS whose keys are non-extractable — they sign and
 /// derive through <c>IOpaqueKeyResolver</c> operation handles without ever surfacing a private
-/// scalar (FR-SEC-01/06); (2) the net-did <c>IKeyStore</c>→<c>ISecretsResolver</c> bridge
+/// scalar (FR-SEC-01/06); (2) the NetCrypto key-store (<c>ICapableKeyStore</c>)→<c>ISecretsResolver</c> bridge
 /// (<c>NetDidKeyStoreSecretsResolver</c>), including the <c>kidToAlias</c> constructor mapping
 /// for stores that do not alias keys by DID URL (FR-SEC-04); and (3) a custom
 /// <c>IDidCommTransport</c> registered through DI and chosen by the transport router purely by
@@ -163,13 +163,13 @@ public static class Program
         return alice;
     }
 
-    // ── 2. The net-did IKeyStore bridge ─────────────────────────────────────────────────
+    // ── 2. The key-store bridge ─────────────────────────────────────────────────────────
 
     private static async Task SectionTwoKeyStoreBridgeAsync(Narrator narrator, PeerIdentity bob, DidCommClient bobClient)
     {
-        narrator.Section("2", "The net-did IKeyStore bridge — NetDidKeyStoreSecretsResolver (FR-SEC-04)");
+        narrator.Section("2", "The NetCrypto key-store bridge — NetDidKeyStoreSecretsResolver (FR-SEC-04)");
 
-        // An app already keeping keys in a NetCrypto IKeyStore writes NO resolver at all: the
+        // An app already keeping keys in a NetCrypto key store writes NO resolver at all: the
         // shipped bridge adapts the store directly. Carol's keys go into a keystore under
         // human-friendly aliases — deliberately NOT the DID-URL kids — to show the
         // kidToAlias constructor parameter earning its keep.
@@ -178,9 +178,11 @@ public static class Program
         await using var mintSp = BuildMintContainer();
         var carol = await MintRawIdentityAsync(mintSp);
 
-        var store = new InMemoryKeyStore(new DefaultKeyGenerator(), new DefaultCryptoProvider());
-        await store.ImportAsync("carol-key-agreement", carol.KeyAgreementPair);
-        await store.ImportAsync("carol-signing", carol.SigningPair);
+        // CapableInMemoryKeyStore is NetCrypto's store for tests and samples; an HSM or cloud KMS
+        // plugs in through the same ICapableKeyStore interface.
+        var store = new CapableInMemoryKeyStore(new DefaultKeyGenerator(), new DefaultCryptoProvider());
+        await ImportAsync(store, "carol-key-agreement", carol.KeyAgreementPair);
+        await ImportAsync(store, "carol-signing", carol.SigningPair);
         narrator.Step("Imported Carol's key pairs under store aliases, not DID URLs.");
 
         // kid → alias: the bridge consults this map on every lookup, so a store keyed by
@@ -212,12 +214,24 @@ public static class Program
         // The facade neither knows nor cares that a keystore is behind the resolver.
         narrator.Step("Carol signs-then-encrypts to Bob through the keystore.");
         var packed = await carolSp.GetRequiredService<DidCommClient>().PackEncryptedAsync(
-            NewBasicMessage(carol.Did, bob.Did, "Brought to you by an IKeyStore and one adapter."),
+            NewBasicMessage(carol.Did, bob.Did, "Brought to you by a key store and one adapter."),
             new PackEncryptedOptions(Recipients: new[] { bob.Did }, From: carol.Did, SignFrom: carol.Did));
         var bobView = await bobClient.UnpackAsync(packed.Message);
         narrator.Value("Bob sees Authenticated", bobView.Authenticated);
         narrator.Value("Bob sees NonRepudiation", bobView.NonRepudiation);
-        narrator.Note("Write a resolver when your KMS speaks its own API; use the bridge when keys already live in a NetCrypto IKeyStore. Either way: no keys in the library (DD-02).");
+        narrator.Note("Write a resolver when your KMS speaks its own API; use the bridge when keys already live in a NetCrypto key store. Either way: no keys in the library (DD-02).");
+    }
+
+    /// <summary>Copy one key pair into <paramref name="store"/> under <paramref name="alias"/>.</summary>
+    private static async Task ImportAsync(ICapableKeyStore store, string alias, KeyPair pair)
+    {
+        // The material is a copy of the private key made for this import, and the only handle to
+        // it. The store keeps a copy of its own, so `using` wipes this one even when the store
+        // refuses the import.
+        using var material = TransferableKeyMaterial.FromKeyPair(pair);
+        // Every import names a fresh operation id: a retry with the same id is answered from the
+        // store's record instead of importing twice.
+        await store.ImportAsync(new KeyImportRequest(new KeyOperationId(Guid.NewGuid().ToString("N")), alias, material));
     }
 
     // ── 3. A custom IDidCommTransport ───────────────────────────────────────────────────
@@ -284,7 +298,7 @@ public static class Program
     /// <summary>
     /// Mint a fresh <c>did:peer:2</c> like <see cref="PeerIdentityFactory"/> does, but keep the
     /// raw <see cref="KeyPair"/>s so they can be enrolled in a KMS or imported into an
-    /// <see cref="IKeyStore"/> instead of being converted to private JWKs.
+    /// <see cref="ICapableKeyStore"/> instead of being converted to private JWKs.
     /// </summary>
     private static async Task<RawIdentity> MintRawIdentityAsync(IServiceProvider sp)
     {

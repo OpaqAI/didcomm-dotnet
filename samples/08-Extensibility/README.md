@@ -1,8 +1,8 @@
 # 08 — Extensibility
 
 The three extension points, end to end (PRD §14.3 sample 08, tasks Y/Z, FR-SEC-01/04/06,
-FR-TRN-01): custom key custody twice over — a hand-written mock KMS and the shipped net-did
-`IKeyStore` bridge — plus a custom transport, each registered through a different flavor of
+FR-TRN-01): custom key custody twice over — a hand-written mock KMS and the shipped bridge to a
+NetCrypto key store — plus a custom transport, each registered through a different flavor of
 the DI surface.
 
 ## What it demonstrates
@@ -20,8 +20,9 @@ the DI surface.
   `b.UseSecretsResolver<MockKmsSecretsResolver>()`; because the type also implements
   `IOpaqueKeyResolver`, the SAME singleton is surfaced under both contracts (asserted with
   `ReferenceEquals`).
-- **The net-did `IKeyStore` bridge (FR-SEC-04)** — keys imported into a NetCrypto
-  `InMemoryKeyStore` under human-friendly aliases (deliberately NOT DID URLs), adapted by
+- **The key-store bridge (FR-SEC-04)** — keys imported into NetCrypto's
+  `CapableInMemoryKeyStore` (an `ICapableKeyStore`; an HSM or cloud KMS plugs in through the same
+  interface) under human-friendly aliases (deliberately NOT DID URLs), adapted by
   `NetDidKeyStoreSecretsResolver` with the **`kidToAlias` constructor mapping**, registered
   via the instance overload `b.UseSecretsResolver(bridge)`. Public-only `FindAsync`,
   alias-list-backed `FindPresentAsync`, and a sign-then-encrypt to Bob — no private byte
@@ -65,7 +66,7 @@ DIDs change every run; the structure is stable:
     Bob sees NonRepudiation = True
     Alice unpacked content = Round trip complete.
 
-== Section 2 — The net-did IKeyStore bridge — NetDidKeyStoreSecretsResolver (FR-SEC-04) ==
+== Section 2 — The NetCrypto key-store bridge — NetDidKeyStoreSecretsResolver (FR-SEC-04) ==
     Bridge built with kidToAlias mapping = 2 entries
     Bridge FindAsync → D = <null> (keystore-held)
     FindPresentAsync via kidToAlias = True

@@ -8,7 +8,7 @@ namespace DidComm.InteropTests.Samples;
 /// <summary>
 /// FR-DX-02 build+run gate for the <c>08-Extensibility</c> sample. Invokes
 /// <see cref="ExtensibilityProgram.RunAsync"/> directly (no process spawn, fully offline) and
-/// asserts the mock-KMS custody invariants and round trips, the IKeyStore bridge with its
+/// asserts the mock-KMS custody invariants and round trips, the key-store bridge with its
 /// kidToAlias mapping, and the custom-transport delivery + refusal.
 /// </summary>
 public sealed class ExtensibilitySmokeTests

@@ -12,11 +12,25 @@ namespace DidComm.Tests.Secrets;
 
 public sealed class NetDidKeyStoreSecretsResolverTests
 {
+    private static CapableInMemoryKeyStore NewStore(IKeyGenerator? keyGen = null)
+        => new(keyGen ?? new DefaultKeyGenerator(), new DefaultCryptoProvider());
+
+    private static KeyOperationId NewOperationId() => new(Guid.NewGuid().ToString("N"));
+
+    private static Task GenerateAsync(ICapableKeyStore store, string alias, KeyType keyType)
+        => store.GenerateAsync(new KeyGenerateRequest(NewOperationId(), alias, keyType));
+
+    private static async Task ImportAsync(ICapableKeyStore store, string alias, KeyPair pair)
+    {
+        using var material = TransferableKeyMaterial.FromKeyPair(pair);
+        await store.ImportAsync(new KeyImportRequest(NewOperationId(), alias, material));
+    }
+
     [Fact]
     public async Task FindAsync_ReturnsPublicJwkForAlias()
     {
-        IKeyStore store = new InMemoryKeyStore(new DefaultKeyGenerator(), new DefaultCryptoProvider());
-        await store.GenerateAsync("alice-key-1", KeyType.Ed25519);
+        var store = NewStore();
+        await GenerateAsync(store, "alice-key-1", KeyType.Ed25519);
         var resolver = new NetDidKeyStoreSecretsResolver(store);
 
         var jwk = await resolver.FindAsync("alice-key-1");
@@ -26,13 +40,13 @@ public sealed class NetDidKeyStoreSecretsResolverTests
         jwk.Kty.Should().Be("OKP");
         jwk.Crv.Should().Be("Ed25519");
         jwk.X.Should().NotBeNullOrEmpty();
-        jwk.D.Should().BeNull("IKeyStore intentionally does not expose private bytes");
+        jwk.D.Should().BeNull("a key store never exposes private bytes");
     }
 
     [Fact]
     public async Task FindAsync_ReturnsNullForUnknownAlias()
     {
-        IKeyStore store = new InMemoryKeyStore(new DefaultKeyGenerator(), new DefaultCryptoProvider());
+        var store = NewStore();
         var resolver = new NetDidKeyStoreSecretsResolver(store);
 
         var jwk = await resolver.FindAsync("nope");
@@ -43,9 +57,9 @@ public sealed class NetDidKeyStoreSecretsResolverTests
     [Fact]
     public async Task FindPresentAsync_ReturnsHeldSubset()
     {
-        IKeyStore store = new InMemoryKeyStore(new DefaultKeyGenerator(), new DefaultCryptoProvider());
-        await store.GenerateAsync("a", KeyType.Ed25519);
-        await store.GenerateAsync("b", KeyType.X25519);
+        var store = NewStore();
+        await GenerateAsync(store, "a", KeyType.Ed25519);
+        await GenerateAsync(store, "b", KeyType.X25519);
         var resolver = new NetDidKeyStoreSecretsResolver(store);
 
         var present = await resolver.FindPresentAsync(new[] { "a", "b", "c" });
@@ -56,7 +70,7 @@ public sealed class NetDidKeyStoreSecretsResolverTests
     [Fact]
     public async Task ResolveSignerAsync_ReturnsNullForUnknownKid()
     {
-        IKeyStore store = new InMemoryKeyStore(new DefaultKeyGenerator(), new DefaultCryptoProvider());
+        var store = NewStore();
         var resolver = new NetDidKeyStoreSecretsResolver(store);
 
         (await resolver.ResolveSignerAsync("nope")).Should().BeNull();
@@ -75,8 +89,8 @@ public sealed class NetDidKeyStoreSecretsResolverTests
         var local = keyGen.Generate(KeyType.X25519);
         var peer = keyGen.Generate(KeyType.X25519);
 
-        var store = new InMemoryKeyStore(keyGen, crypto);
-        await store.ImportAsync("did:example:alice#x", local);
+        var store = new CapableInMemoryKeyStore(keyGen, crypto);
+        await ImportAsync(store, "did:example:alice#x", local);
         var resolver = new NetDidKeyStoreSecretsResolver(store);
 
         var opaque = await resolver.ResolveKeyAgreementAsync("did:example:alice#x");
@@ -106,8 +120,8 @@ public sealed class NetDidKeyStoreSecretsResolverTests
         var privJwk = JwkConversion.ToPrivateJwk(pair, kid);
         var extractableJwt = await FromPriorBuilder.BuildAsync(claims, privJwk);
 
-        var store = new InMemoryKeyStore(keyGen, new DefaultCryptoProvider());
-        await store.ImportAsync(kid, pair);
+        var store = NewStore(keyGen);
+        await ImportAsync(store, kid, pair);
         var resolver = new NetDidKeyStoreSecretsResolver(store);
         var signer = await resolver.ResolveSignerAsync(kid);
         signer.Should().NotBeNull();

@@ -47,7 +47,7 @@ public sealed class CookbookSmokeTests
         transcript.Should().Contain("Section V — Out-of-Band invitation (build + URL encode/decode)");
         transcript.Should().Contain("Section W — Empty 1.0 (header-only ACK)");
         transcript.Should().Contain("Section X — Custom IProtocolHandler (lets_do_lunch)");
-        transcript.Should().Contain("Section Y — Custom ISecretsResolver (mock KMS) & the net-did IKeyStore bridge");
+        transcript.Should().Contain("Section Y — Custom ISecretsResolver (mock KMS) & the NetCrypto key-store bridge");
         transcript.Should().Contain("Section Z — Custom transport (IDidCommTransport + TransportRouter)");
         transcript.Should().Contain("Section AA — net-did integration & the did:web refusal");
         transcript.Should().Contain("Section BB — Profiles & i18n");

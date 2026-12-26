@@ -43,7 +43,7 @@ internal sealed class SpecActorRegistry
     public ISecretsResolver AsSecretsResolver() => new DictionarySecretsResolver(_privates);
 
     /// <summary>
-    /// Seed a <strong>non-extractable</strong> NetCrypto <see cref="InMemoryKeyStore"/> with the same
+    /// Seed a <strong>non-extractable</strong> NetCrypto <see cref="CapableInMemoryKeyStore"/> with the same
     /// Appendix-A private keys (alias == kid) and surface it through the opaque-capable
     /// <see cref="NetDidKeyStoreSecretsResolver"/> (FR-SEC-06). The private scalars are imported once
     /// and thereafter live only inside the keystore boundary — the resolver returns public-only JWKs
@@ -53,13 +53,15 @@ internal sealed class SpecActorRegistry
     public NetDidKeyStoreSecretsResolver AsKeyStoreResolver()
     {
         var keyGen = new DefaultKeyGenerator();
-        var store = new InMemoryKeyStore(keyGen, new DefaultCryptoProvider());
+        var store = new CapableInMemoryKeyStore(keyGen, new DefaultCryptoProvider());
         foreach (var (kid, jwk) in _privates)
         {
             var keyType = CrvToKeyType(jwk.Crv!);
             var priv = DataProofsDotnet.Jose.Base64Url.Decode(jwk.D!);
-            var keyPair = keyGen.FromPrivateKey(keyType, priv);
-            store.ImportAsync(kid, keyPair).GetAwaiter().GetResult();
+            using var keyPair = keyGen.FromPrivateKey(keyType, priv);
+            using var material = TransferableKeyMaterial.FromKeyPair(keyPair);
+            store.ImportAsync(new KeyImportRequest(new KeyOperationId(Guid.NewGuid().ToString("N")), kid, material))
+                .GetAwaiter().GetResult();
         }
         return new NetDidKeyStoreSecretsResolver(store);
     }
