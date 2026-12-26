@@ -6,6 +6,115 @@ All notable changes to didcomm-dotnet are documented here. Format follows
 
 ## [Unreleased]
 
+### Security — restore works again: NetCrypto 2.0.0 clears GHSA-jhxf-6qff-p2jg (#146)
+
+- **`Microsoft.Bcl.Cryptography` now resolves to 10.0.16, not 10.0.2.** Through NetCrypto 1.7.1 the
+  dependency graph brought in 10.0.2, via `Microsoft.IdentityModel.Tokens`.
+  [GHSA-jhxf-6qff-p2jg](https://github.com/advisories/GHSA-jhxf-6qff-p2jg) (high, denial of
+  service) flags that version. `TreatWarningsAsErrors` turns NuGet audit's `NU1903` into an error,
+  so `dotnet restore` failed in every project of the solution, and the nightly live-interop run
+  failed with it. NetCrypto 2.0.0 depends on 10.0.16 directly.
+  `dotnet list package --vulnerable --include-transitive` now reports nothing.
+- **Run on .NET runtime 10.0.16 or later.** The same advisory covers the runtime's own
+  `System.Text.Json` in .NET 10.0.0 to 10.0.15, where crafted JSON can consume excessive CPU.
+  didcomm parses untrusted JSON with the runtime's copy, so only updating the runtime fixes that
+  part. Republish self-contained applications.
+
+### Changed — every dependency moves to its latest stable release, and `NetDidKeyStoreSecretsResolver` takes NetCrypto's `ICapableKeyStore` (breaking; the next release is 2.0.0, #146)
+
+The published packages now require **NetDid 5.0.0, NetCrypto 2.0.0, DataProofsDotnet.Jose 3.0.0,
+Microsoft.Extensions 10.0.16 and Polly 8.9.1**. NetCrypto 2.0.0 removes the key-store interface
+that `DidComm.Adapters.NetDid` took, so that package's constructor changes. That is the only
+change to didcomm's public API, and the reason the next release is a major: 2.0.0, as the owner
+decided. Package validation against 1.5.1 reports that one constructor and nothing else.
+
+**What breaks, and how to move over.**
+
+- **`new NetDidKeyStoreSecretsResolver(IKeyStore, …)` becomes
+  `new NetDidKeyStoreSecretsResolver(ICapableKeyStore, …)`.** NetCrypto 2.0.0 removes `IKeyStore`,
+  `InMemoryKeyStore` and `KeyStoreSigner`; `ICapableKeyStore` is its only key-store interface. The
+  `kidToAlias` mapping is unchanged. An assembly built against `DidComm.Adapters.NetDid` 1.5.1 or
+  earlier fails to load once NetCrypto 2.0.0 is in the graph, so rebuild against 2.0.0.
+- **In your own code:** `InMemoryKeyStore` becomes `CapableInMemoryKeyStore` (still for tests and
+  development only). An import becomes
+  `using var material = TransferableKeyMaterial.FromKeyPair(pair);` then
+  `await store.ImportAsync(new KeyImportRequest(operationId, alias, material));`, with a fresh
+  `KeyOperationId` per import. Samples 02 (section Y) and 08 (section 2) show it. NetCrypto's 2.0.0
+  release notes map every removed member to its replacement.
+- **A store of your own** implements `ICapableKeyStore` and the three members NetCrypto 2.0.0 adds
+  to it (`SignDigestAsync`, `CreateSignerAsync(alias, instanceId, algorithm)`, `ListKeysAsync`).
+- **If you reference NetCrypto, NetDid or DataProofsDotnet directly**, move them to these versions
+  too. A lower direct pin fails restore with `NU1605`. Every DataProofsDotnet package you reference
+  moves to 3.0.0 together.
+
+**What the adapter does now.**
+
+- **Each handle is tied to one key.** Every lookup reads the alias's current key once and binds the
+  signer or key-agreement handle to that key's instance id. If the key is deleted and a new one
+  created under the same alias after the handle was resolved, the handle fails with
+  `KeyNotFoundException` instead of using the new key.
+- **The algorithm comes from the key's type.** Ed25519 signs with `ed25519`; P-256, P-384 and P-521
+  sign with `es256-der`, `es384-der` and `es512-der`, the DER the removed signer returned, which the
+  JOSE layer converts to the form a JWS carries, so signed output does not change; secp256k1 signs
+  with `es256k`. X25519 and the NIST curves do key agreement with `ecdh-x25519`, `ecdh-p256`,
+  `ecdh-p384` and `ecdh-p521`. For a key that cannot do the operation (an X25519 key asked to sign,
+  an Ed25519 or secp256k1 key asked for key agreement), the resolve method returns `null`: the key
+  is not held for that operation.
+- **On receive, still one store lookup per held key**, so a held key costs no more round trips
+  than before. A `KeyStoreException` or `KeyNotFoundException` from the store comes out of
+  `UnpackAsync` as the same `CryptoException` a message that cannot be decrypted gives.
+
+**What a signed pack can now throw through the adapter.** Pack passes your store's exceptions
+through unchanged, as it did before, so `KeyStoreException.Error` and `RetryAfter` stay readable.
+
+- `KeyNotFoundException`, when the key was replaced after its handle was resolved (above).
+- `ArgumentException` with `ParamName` `data`, when the JWS signing input is longer than the store
+  advertises for the key's Sign capability. `CapableInMemoryKeyStore` advertises 1,048,576 bytes,
+  which a signed message reaches at a payload of about 786 KB. NetCrypto 1.x's store signer had no
+  such limit.
+- `CryptographicException`, when a store returns a NIST-curve signature that is not strict DER.
+  NetCrypto 2.0.0's store signer checks it before handing it back.
+
+**Input the new floors refuse.** Each was accepted before.
+
+- **Keys in a message or a DID document** (DataProofsDotnet 3.0.0 and NetCrypto 2.0.0): an EC JWK
+  whose `x` or `y` is not the curve's full coordinate width (RFC 7518 §6.2.1.2-3), and an Ed25519
+  or X25519 JWK whose `x` is not 32 bytes (RFC 8037 §2). That covers a JWE's `epk`, an authcrypt
+  sender's key and a JWS signer's key. Such a message fails to unpack. An encoder that drops a
+  coordinate's leading zero bytes produces such a JWK for about 1 key in 128 on P-256, P-384 and
+  secp256k1, and about 3 in 4 on P-521; re-encode those keys with full-width coordinates.
+- **DIDs** (NetDid 5.0.0, which includes the never-published 4.1.0): a did:key or did:peer key in a
+  multibase other than base58-btc (`z`), a did:peer:2 identifier or service block that is not in
+  its canonical form, a `publicKeyJwk` with member names that are equal ignoring case, and a
+  did:webvh proof whose `created` or `expires` ends in a newline or pads the year. Such a DID no
+  longer resolves.
+- **Unchanged for didcomm:** NetCrypto 2.0.0 verifies NIST-curve ECDSA only in strict DER, but a
+  received JWS is verified in its fixed-width form, which that rule does not touch. A secp256k1 key
+  in SEC1 hybrid form no longer verifies, but didcomm reads keys only from JWKs and Multikeys, which
+  never give that form.
+
+**Also changed.**
+
+- `UseNetDidResolver()` calls NetDid's `AddNetDid()`, which in 5.0.0 also registers NetCrypto's BBS
+  holder-binding services. didcomm uses none of them, and `ValidateOnBuild` still passes.
+- Build and test: `Microsoft.SourceLink.GitHub` 10.0.405, `Microsoft.NET.Test.Sdk` 18.13.0,
+  `xunit.runner.visualstudio` 4.0.2, `coverlet.collector` 10.1.1, `Microsoft.AspNetCore.TestHost`
+  10.0.16. `release.yml` moves to `actions/checkout@v7`, `setup-dotnet@v6`, `upload-artifact@v7` and
+  `download-artifact@v8`, which fails a download whose hash does not match.
+
+**Pins that stay behind, on purpose.**
+
+- **Microsoft.Extensions and `Microsoft.AspNetCore.TestHost` stay on 10.0.16**, not 11.0.1, as the
+  owner decided. TestHost 11 ships only for `net11.0`, and pinning the Extensions 11 packages would
+  move every consumer's Microsoft.Extensions graph onto the .NET 11 line from a `net10.0` library.
+  NetDid and NetCrypto stay on 10.0 as well.
+- **`Microsoft.SourceLink.GitHub` stays on 10.0.x**, the line of the .NET 10 SDK this repository
+  builds with.
+- **xunit stays on 2.9.3** (v2). Moving to xUnit v3 is its own change.
+- **BenchmarkDotNet stays on 0.15.8.** 0.16.0 exists only as a preview.
+- **The live-interop Python stack is unchanged.** `didcomm` 0.3.2 is already the latest
+  didcomm-python, and the other lines are its frozen dependencies.
+
 ### Changed — the recipient client gets past messages that do not open: it remembers them, opens up to sixteen of a delivery at once with no time limit per message, reserves every unpack, says which failed items a host must leave queued (`PickupItem.Inconclusive`), and the live stream schedules with its own timers (FR-PICK-11, #111; epic #88)
 
 **`DidComm.Core`: sender and signer keys are resolved asynchronously and honour cancellation.**
