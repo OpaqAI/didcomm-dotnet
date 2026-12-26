@@ -375,6 +375,14 @@ public sealed class NetDidKeyService : IDidKeyService, IDidKeyBindingService
         if (!IsSupported(crv, relationship))
             return null;
 
+        // The same holds for a JWK that does not carry the members its curve needs (an EC key without
+        // 'y', any key without 'x') or whose 'kty' is not its curve's: no key can be read from it, and
+        // its RFC 7638 thumbprint cannot be computed. Before, such a method was projected anyway and
+        // its thumbprint threw MalformedJoseException, which escaped UnpackAsync on the from_prior
+        // path. The document is the sender's to publish, so this is wire input.
+        if (!HasKeyMembers(kty, crv, x, y))
+            return null;
+
         return new Jwk
         {
             Kty = kty,
@@ -419,6 +427,20 @@ public sealed class NetDidKeyService : IDidKeyService, IDidKeyBindingService
         }
 
         return (string.Empty, null, null, null, null, null);
+    }
+
+    /// <summary>
+    /// Whether a projected JWK has the shape its curve needs: <c>kty</c> <c>OKP</c> with <c>x</c> for
+    /// Ed25519 and X25519 (RFC 8037 §2), <c>kty</c> <c>EC</c> with <c>x</c> and <c>y</c> for the EC
+    /// curves (RFC 7518 §6.2.1). Whether the members' bytes form a valid key is left to the JOSE layer.
+    /// </summary>
+    private static bool HasKeyMembers(string kty, string crv, string? x, string? y)
+    {
+        if (string.IsNullOrEmpty(x))
+            return false;
+        return crv is Jose.JoseAlgorithms.CrvEd25519 or Jose.JoseAlgorithms.CrvX25519
+            ? string.Equals(kty, "OKP", StringComparison.Ordinal)
+            : string.Equals(kty, "EC", StringComparison.Ordinal) && !string.IsNullOrEmpty(y);
     }
 
     private static bool IsSupported(string crv, VerificationRelationship relationship)
