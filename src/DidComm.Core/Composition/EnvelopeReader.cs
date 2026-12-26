@@ -622,7 +622,19 @@ internal static class EnvelopeReader
             {
                 if (!held.Contains(kid))
                     continue;
-                var handle = await recipientKeys.ResolveKeyAgreementAsync(kid, ct).ConfigureAwait(false);
+                DpEnc.IEcdhKey? handle;
+                try
+                {
+                    handle = await recipientKeys.ResolveKeyAgreementAsync(kid, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (!IsCallerCancellation(ex, ct))
+                {
+                    // Only a held kid is looked up here, so whatever this lookup throws only a holder can
+                    // see. It must read as the uniform failure an unheld kid gets, whatever its type:
+                    // the JWE branch would otherwise report a store's ArgumentException as a malformed
+                    // message, or let a typed exception through as it is (L-026).
+                    throw new CryptoException(UndecryptableJwe, ex);
+                }
                 if (handle is not null)
                     return (handle, kid);
             }

@@ -59,6 +59,9 @@ public sealed class DelegatingKeyStore : ICapableKeyStore
     /// </summary>
     public Exception? DeriveThrowsSynchronously { get; set; }
 
+    /// <summary>Runs before <c>GetInfoAsync(alias)</c> is forwarded, with the alias; may throw, or replace the key.</summary>
+    public Func<string, CancellationToken, Task>? BeforeGetInfo { get; set; }
+
     /// <summary>Runs before a signature is forwarded; may throw, or replace the key.</summary>
     public Func<KeySignRequest, CancellationToken, Task>? BeforeSign { get; set; }
 
@@ -127,10 +130,12 @@ public sealed class DelegatingKeyStore : ICapableKeyStore
         => _inner.GetMutationOutcomeAsync(kind, operationId, ct);
 
     /// <inheritdoc />
-    public Task<StoredKeyInfo?> GetInfoAsync(string alias, CancellationToken ct = default)
+    public async Task<StoredKeyInfo?> GetInfoAsync(string alias, CancellationToken ct = default)
     {
         Interlocked.Increment(ref _getInfoCalls);
-        return _inner.GetInfoAsync(alias, ct);
+        if (BeforeGetInfo is { } before)
+            await before(alias, ct).ConfigureAwait(false);
+        return await _inner.GetInfoAsync(alias, ct).ConfigureAwait(false);
     }
 
     /// <inheritdoc />

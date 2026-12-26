@@ -256,6 +256,48 @@ public sealed class KeyStoreAdapterFacadeTests
         world.Store.DeriveCalls.Should().Be(1, "the fault came from the store's key agreement");
     }
 
+    // ── Store faults while looking up the held key, before any key agreement ───────────────────
+
+    public static TheoryData<string> LookupFaults => new() { "argument", "invalid-operation", "unavailable", "store-timeout" };
+
+    [Theory]
+    [MemberData(nameof(LookupFaults))]
+    public async Task A_store_fault_while_looking_up_a_held_recipient_key_fails_as_the_same_CryptoException(string faultName)
+    {
+        // Only a held kid is looked up, so whatever that lookup throws only a holder sees: it must read
+        // as the message no key opens. A store that refuses an alias with ArgumentException used to make
+        // this a MalformedMessageException, and a store timeout escaped as TaskCanceledException.
+        var world = await World.CreateAsync();
+        var packed = await world.PackAnoncryptToBobAsync();
+        var fault = Fault(faultName);
+        world.Store.BeforeGetInfo = (_, _) => throw fault;
+
+        var act = async () => await world.Client.UnpackAsync(packed, CancellationToken.None);
+
+        var failure = (await act.Should().ThrowExactlyAsync<CryptoException>()).Which;
+        failure.Message.Should().Be(UndecryptableMessage);
+        failure.InnerException.Should().BeSameAs(fault);
+        world.Store.DeriveCalls.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Unpack_cancelled_by_the_caller_while_the_store_looks_up_the_held_key_surfaces_as_cancellation()
+    {
+        var world = await World.CreateAsync();
+        var packed = await world.PackAnoncryptToBobAsync();
+        using var cts = new CancellationTokenSource();
+        world.Store.BeforeGetInfo = (_, ct) =>
+        {
+            cts.Cancel();
+            ct.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        };
+
+        var act = async () => await world.Client.UnpackAsync(packed, cts.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
     // ── Store round trips on receive ───────────────────────────────────────────────────────────
 
     [Fact]
