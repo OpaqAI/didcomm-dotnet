@@ -1,5 +1,6 @@
 using DidComm.Adapters.NetDid;
 using DidComm.Protocols.Rotation;
+using DidComm.TestSupport;
 using DataProofsDotnet.Jose.Encryption;
 using AwesomeAssertions;
 using NetCrypto;
@@ -129,5 +130,166 @@ public sealed class NetDidKeyStoreSecretsResolverTests
         var opaqueJwt = await FromPriorBuilder.BuildAsync(claims, new JwsSigner(signer!, kid));
 
         opaqueJwt.Should().Be(extractableJwt);
+    }
+
+    // ── What each key type is held for ────────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task ResolveSignerAsync_returns_null_for_a_key_that_can_only_agree_keys()
+    {
+        // An X25519 key cannot sign. The resolver says "not held for signing" rather than asking the
+        // store to sign with it, so the facade can fall through to another resolver.
+        var store = NewStore();
+        await GenerateAsync(store, "agree", KeyType.X25519);
+        var resolver = new NetDidKeyStoreSecretsResolver(store);
+
+        (await resolver.ResolveSignerAsync("agree")).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(KeyType.Ed25519)]
+    [InlineData(KeyType.Secp256k1)]
+    public async Task ResolveKeyAgreementAsync_returns_null_for_a_key_that_can_only_sign(KeyType keyType)
+    {
+        var store = NewStore();
+        await GenerateAsync(store, "sign", keyType);
+        var resolver = new NetDidKeyStoreSecretsResolver(store);
+
+        (await resolver.ResolveKeyAgreementAsync("sign")).Should().BeNull();
+    }
+
+    // ── Signing and key agreement, one case per curve ────────────────────────────────────────────
+
+    [Theory]
+    [InlineData(KeyType.Ed25519)]
+    [InlineData(KeyType.P256)]
+    [InlineData(KeyType.P384)]
+    [InlineData(KeyType.P521)]
+    [InlineData(KeyType.Secp256k1)]
+    public async Task The_store_signer_signs_with_the_held_key_for_each_signing_curve(KeyType keyType)
+    {
+        // NetCrypto's four-argument Verify reads a NIST-curve signature as DER, so this also pins that
+        // the P-256 / P-384 / P-521 signers return DER, the encoding NetCrypto 1.x's store signer
+        // returned (the JOSE layer converts it to the JWS form).
+        var store = NewStore();
+        await GenerateAsync(store, "k", keyType);
+        var info = (await store.GetInfoAsync("k"))!;
+        var resolver = new NetDidKeyStoreSecretsResolver(store);
+        var data = "signed by a key that never leaves the store"u8.ToArray();
+
+        var signer = await resolver.ResolveSignerAsync("k");
+        var signature = await signer!.SignAsync(data);
+
+        signer.PublicKey.ToArray().Should().Equal(info.PublicKey);
+        new DefaultCryptoProvider().Verify(keyType, info.PublicKey, data, signature).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(KeyType.P256, 32)]
+    [InlineData(KeyType.P384, 48)]
+    [InlineData(KeyType.P521, 66)]
+    public async Task A_NIST_curve_store_signature_is_DER_not_fixed_width(KeyType keyType, int coordinateBytes)
+    {
+        var store = NewStore();
+        await GenerateAsync(store, "k", keyType);
+        var resolver = new NetDidKeyStoreSecretsResolver(store);
+
+        var signer = await resolver.ResolveSignerAsync("k");
+        var signature = await signer!.SignAsync("x"u8.ToArray());
+
+        // A DER ECDSA signature is a SEQUENCE (0x30) of two INTEGERs (0x02), never exactly the
+        // 2 × coordinate width a fixed-width signature always has.
+        signature.Length.Should().NotBe(2 * coordinateBytes);
+        signature[0].Should().Be(0x30);
+        var lengthBytes = signature[1] == 0x81 ? 2 : 1;
+        signature[1 + lengthBytes].Should().Be(0x02);
+    }
+
+    [Theory]
+    [InlineData(KeyType.X25519)]
+    [InlineData(KeyType.P256)]
+    [InlineData(KeyType.P384)]
+    [InlineData(KeyType.P521)]
+    public async Task Store_key_agreement_gives_the_same_secret_as_in_process_ECDH_for_each_curve(KeyType keyType)
+    {
+        var keyGen = new DefaultKeyGenerator();
+        using var local = keyGen.Generate(keyType);
+        using var peer = keyGen.Generate(keyType);
+        var store = NewStore(keyGen);
+        await ImportAsync(store, "agree", local);
+        var resolver = new NetDidKeyStoreSecretsResolver(store);
+        var crv = JwkConversion.ToPublicJwk(keyType, local.PublicKey, "agree").Crv!;
+
+        var opaque = await resolver.ResolveKeyAgreementAsync("agree");
+        var inProcess = new RawEcdhKey(crv, local.PrivateKey, new JoseCryptoProvider());
+
+        opaque.Should().NotBeNull();
+        opaque!.Crv.Should().Be(crv);
+        (await opaque.DeriveAsync(peer.PublicKey)).Should().Equal(await inProcess.DeriveAsync(peer.PublicKey));
+    }
+
+    // ── A handle is tied to the key it was resolved for ──────────────────────────────────────────
+
+    [Fact]
+    public async Task A_signer_resolved_before_its_key_was_replaced_refuses_instead_of_signing_with_the_new_key()
+    {
+        var store = DelegatingKeyStore.OverNewInMemoryStore();
+        await store.GenerateAsync("k", KeyType.Ed25519);
+        var resolver = new NetDidKeyStoreSecretsResolver(store);
+        var signer = await resolver.ResolveSignerAsync("k");
+        await store.ReplaceKeyAsync("k");
+
+        var act = async () => await signer!.SignAsync("x"u8.ToArray());
+
+        await act.Should().ThrowAsync<KeyNotFoundException>();
+    }
+
+    [Fact]
+    public async Task A_key_agreement_handle_resolved_before_its_key_was_replaced_refuses_instead_of_using_the_new_key()
+    {
+        var store = DelegatingKeyStore.OverNewInMemoryStore();
+        await store.GenerateAsync("k", KeyType.X25519);
+        using var peer = new DefaultKeyGenerator().Generate(KeyType.X25519);
+        var resolver = new NetDidKeyStoreSecretsResolver(store);
+        var handle = await resolver.ResolveKeyAgreementAsync("k");
+        await store.ReplaceKeyAsync("k");
+
+        var act = async () => await handle!.DeriveAsync(peer.PublicKey);
+
+        await act.Should().ThrowAsync<KeyNotFoundException>();
+    }
+
+    // ── Store round trips ────────────────────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task Resolving_a_held_key_agreement_key_asks_the_store_once()
+    {
+        // A second lookup would make a held kid slower to resolve than an unheld one, which a sender
+        // can time (lesson L-026). The unheld case makes the same single call.
+        var store = DelegatingKeyStore.OverNewInMemoryStore();
+        await store.GenerateAsync("held", KeyType.X25519);
+        var resolver = new NetDidKeyStoreSecretsResolver(store);
+
+        var handle = await resolver.ResolveKeyAgreementAsync("held");
+        var heldCalls = (store.GetInfoCalls, store.ListKeysCalls, store.CreateSignerCalls, store.DeriveCalls);
+        var none = await resolver.ResolveKeyAgreementAsync("not-held");
+
+        handle.Should().NotBeNull();
+        none.Should().BeNull();
+        heldCalls.Should().Be((1, 0, 0, 0));
+        store.GetInfoCalls.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Resolving_a_held_signing_key_asks_the_store_for_its_info_once_and_one_signer()
+    {
+        var store = DelegatingKeyStore.OverNewInMemoryStore();
+        await store.GenerateAsync("held", KeyType.Ed25519);
+        var resolver = new NetDidKeyStoreSecretsResolver(store);
+
+        var signer = await resolver.ResolveSignerAsync("held");
+
+        signer.Should().NotBeNull();
+        (store.GetInfoCalls, store.ListKeysCalls, store.CreateSignerCalls).Should().Be((1, 0, 1));
     }
 }
