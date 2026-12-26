@@ -134,28 +134,50 @@ public sealed class NetDidKeyStoreSecretsResolverTests
 
     // ── What each key type is held for ────────────────────────────────────────────────────────────
 
-    [Fact]
-    public async Task ResolveSignerAsync_returns_null_for_a_key_that_can_only_agree_keys()
+    [Theory]
+    [InlineData(KeyType.X25519)]
+    [InlineData(KeyType.P521)]
+    [InlineData(KeyType.Bls12381G1)]
+    [InlineData(KeyType.Bls12381G2)]
+    public async Task ResolveSignerAsync_refuses_a_held_key_that_cannot_sign_a_DIDComm_message(KeyType keyType)
     {
-        // An X25519 key cannot sign. The resolver says "not held for signing" rather than asking the
-        // store to sign with it, so the facade can fall through to another resolver.
-        var store = NewStore();
-        await GenerateAsync(store, "agree", KeyType.X25519);
+        // X25519 only agrees keys, a BLS key signs only BBS, and the JOSE layer has no ES512 for P-521.
+        // The key is held, so "not held" (null) would be wrong: the facade would look the kid up again
+        // and report its public JWK as a key missing its 'd'. The message names the type, not the kid.
+        const string Kid = "did:example:alice#key-1";
+        var store = DelegatingKeyStore.OverNewInMemoryStore();
+        await store.GenerateAsync(Kid, keyType);
         var resolver = new NetDidKeyStoreSecretsResolver(store);
 
-        (await resolver.ResolveSignerAsync("agree")).Should().BeNull();
+        var resolve = () => resolver.ResolveSignerAsync(Kid);
+
+        var refused = (await resolve.Should().ThrowExactlyAsync<NotSupportedException>()).Which;
+        refused.Message.Should().Contain(keyType.ToString()).And.NotContain(Kid);
+        (store.GetInfoCalls, store.CreateSignerCalls).Should().Be((1, 0));
     }
 
     [Theory]
-    [InlineData(KeyType.Ed25519)]
-    [InlineData(KeyType.Secp256k1)]
-    public async Task ResolveKeyAgreementAsync_returns_null_for_a_key_that_can_only_sign(KeyType keyType)
+    [InlineData(KeyType.Ed25519, "Ed25519")]
+    [InlineData(KeyType.Secp256k1, "secp256k1")]
+    [InlineData(KeyType.Bls12381G1, "BLS12381G1")]
+    [InlineData(KeyType.Bls12381G2, "BLS12381G2")]
+    public async Task ResolveKeyAgreementAsync_gives_a_held_key_that_cannot_agree_keys_a_handle_on_its_own_curve_that_never_derives(
+        KeyType keyType, string crv)
     {
-        var store = NewStore();
-        await GenerateAsync(store, "sign", keyType);
+        // No envelope agrees keys on these curves, so the JOSE parser runs its decoy for this handle
+        // and never calls it. Returning null instead would make the facade look the kid up a second
+        // time, which only a held kid costs.
+        var store = DelegatingKeyStore.OverNewInMemoryStore();
+        await store.GenerateAsync("sign", keyType);
         var resolver = new NetDidKeyStoreSecretsResolver(store);
 
-        (await resolver.ResolveKeyAgreementAsync("sign")).Should().BeNull();
+        var handle = await resolver.ResolveKeyAgreementAsync("sign");
+
+        handle.Should().NotBeNull();
+        handle!.Crv.Should().Be(crv);
+        var derive = async () => await handle.DeriveAsync(new byte[32]);
+        (await derive.Should().ThrowExactlyAsync<KeyStoreException>()).Which.Error.Should().Be(KeyStoreError.Unsupported);
+        (store.GetInfoCalls, store.DeriveCalls).Should().Be((1, 0));
     }
 
     // ── Signing and key agreement, one case per curve ────────────────────────────────────────────
@@ -164,12 +186,11 @@ public sealed class NetDidKeyStoreSecretsResolverTests
     [InlineData(KeyType.Ed25519)]
     [InlineData(KeyType.P256)]
     [InlineData(KeyType.P384)]
-    [InlineData(KeyType.P521)]
     [InlineData(KeyType.Secp256k1)]
     public async Task The_store_signer_signs_with_the_held_key_for_each_signing_curve(KeyType keyType)
     {
         // NetCrypto's four-argument Verify reads a NIST-curve signature as DER, so this also pins that
-        // the P-256 / P-384 / P-521 signers return DER, the encoding NetCrypto 1.x's store signer
+        // the P-256 / P-384 signers return DER, the encoding NetCrypto 1.x's store signer
         // returned (the JOSE layer converts it to the JWS form).
         var store = NewStore();
         await GenerateAsync(store, "k", keyType);
@@ -187,7 +208,6 @@ public sealed class NetDidKeyStoreSecretsResolverTests
     [Theory]
     [InlineData(KeyType.P256, 32)]
     [InlineData(KeyType.P384, 48)]
-    [InlineData(KeyType.P521, 66)]
     public async Task A_NIST_curve_store_signature_is_DER_not_fixed_width(KeyType keyType, int coordinateBytes)
     {
         var store = NewStore();

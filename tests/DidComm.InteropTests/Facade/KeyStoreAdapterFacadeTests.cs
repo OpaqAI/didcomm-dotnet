@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
 using DidComm.Adapters.NetDid;
+using DidComm.Composition;
 using DidComm.Exceptions;
 using DidComm.Facade;
 using DidComm.InteropTests.Resolution;
@@ -13,6 +14,7 @@ using NetDid.Core.Model;
 using NetDid.Core.Serialization;
 using Xunit;
 using DpJwkConversion = DataProofsDotnet.Jose.JwkConversion;
+using JoseCryptoProvider = DataProofsDotnet.Jose.JoseCryptoProvider;
 
 namespace DidComm.InteropTests.Facade;
 
@@ -260,7 +262,65 @@ public sealed class KeyStoreAdapterFacadeTests
             world.Store.DeriveCalls - before.DeriveCalls).Should().Be((2, 1, 1));
     }
 
+    [Fact]
+    public async Task A_message_naming_a_held_signing_key_as_its_recipient_costs_one_lookup_and_fails_like_a_stranger_kid()
+    {
+        // Bob's signing kid is public (his DID document lists it), so any sender can name it in a JWE
+        // recipient entry. The store holds it, so it costs the one info lookup any held key costs; it
+        // cannot agree keys, so the message fails exactly as one for a kid the store does not hold.
+        // It used to cost a second lookup, the facade asking the resolver again for the same kid.
+        var world = await World.CreateAsync();
+        var forSigningKid = await PackAnoncryptLabelledAsync(World.BobSigningKid);
+        var forStrangerKid = await PackAnoncryptLabelledAsync(Bob + "#not-held");
+
+        var signing = await CountedUnpackFailureAsync(world, forSigningKid);
+        var stranger = await CountedUnpackFailureAsync(world, forStrangerKid);
+
+        signing.Failure.Should().BeOfType<CryptoException>();
+        signing.Failure.Message.Should().Be(stranger.Failure.Message).And.Be(UndecryptableMessage);
+        signing.Failure.GetType().Should().Be(stranger.Failure.GetType());
+        signing.Calls.Should().Be((1, 1, 0), "one listing, one info lookup, no key agreement");
+        stranger.Calls.Should().Be((0, 1, 0), "one listing and nothing else");
+    }
+
+    /// <summary>Unpack <paramref name="packed"/>, which must fail, and count the store calls it made: (info, list, derive).</summary>
+    private static async Task<(Exception Failure, (int GetInfo, int ListKeys, int Derive) Calls)> CountedUnpackFailureAsync(World world, string packed)
+    {
+        var before = (world.Store.GetInfoCalls, world.Store.ListKeysCalls, world.Store.DeriveCalls);
+        var act = async () => await world.Client.UnpackAsync(packed);
+        var failure = (await act.Should().ThrowAsync<Exception>()).Which;
+        return (failure, (world.Store.GetInfoCalls - before.GetInfoCalls, world.Store.ListKeysCalls - before.ListKeysCalls,
+            world.Store.DeriveCalls - before.DeriveCalls));
+    }
+
+    /// <summary>
+    /// An anoncrypt JWE whose only recipient entry is labelled <paramref name="kid"/> but wrapped for a
+    /// key no one in the test holds, as a sender who knows only a kid writes one.
+    /// </summary>
+    private static async Task<string> PackAnoncryptLabelledAsync(string kid)
+    {
+        var elsewhere = DelegatingKeyStore.OverNewInMemoryStore();
+        var key = await elsewhere.GenerateAsync(kid, KeyType.X25519);
+        var recipient = DpJwkConversion.ToPublicJwk(key.KeyType, key.PublicKey, kid);
+        return await EnvelopeWriter.PackEncryptedAsync(
+            new PackEncryptedParameters(NewMessage(), new[] { recipient }, "A256GCM"), new JoseCryptoProvider());
+    }
+
     // ── The two new ways a signed pack can fail through the store ──────────────────────────────
+
+    [Fact]
+    public async Task A_signed_pack_whose_P521_signing_key_is_in_the_store_says_the_key_cannot_sign_a_JWS()
+    {
+        // The JOSE layer has no ES512. The store holds the key, so the pack refuses before asking the
+        // store for a signer, and says which key type it cannot sign with (never the kid).
+        var world = await World.CreateAsync(aliceSigning: KeyType.P521);
+
+        var act = async () => await world.Client.PackSignedAsync(NewMessage(), Alice);
+
+        var refused = (await act.Should().ThrowExactlyAsync<NotSupportedException>()).Which;
+        refused.Message.Should().Contain(nameof(KeyType.P521)).And.NotContain(World.AliceSigningKid);
+        world.Store.CreateSignerCalls.Should().Be(0);
+    }
 
     [Fact]
     public async Task A_signed_pack_over_the_stores_signing_input_bound_throws_the_stores_ArgumentException()

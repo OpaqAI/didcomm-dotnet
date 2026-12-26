@@ -48,15 +48,24 @@ namespace DidComm.Adapters.NetDid;
 ///   <item><term>X25519</term><description>none / <c>ecdh-x25519</c></description></item>
 ///   <item><term>P-256</term><description><c>es256-der</c> / <c>ecdh-p256</c></description></item>
 ///   <item><term>P-384</term><description><c>es384-der</c> / <c>ecdh-p384</c></description></item>
-///   <item><term>P-521</term><description><c>es512-der</c> / <c>ecdh-p521</c></description></item>
+///   <item><term>P-521</term><description>none / <c>ecdh-p521</c></description></item>
 ///   <item><term>secp256k1</term><description><c>es256k</c> / none</description></item>
 /// </list>
 /// <para>
-/// The NIST curves sign in DER, the encoding NetCrypto's earlier key-store signer returned; the JOSE
-/// layer converts it to the fixed-width form a JWS carries. For a key whose type has no algorithm in
-/// a column, the matching resolve method returns <c>null</c>: the key is not held for that operation.
-/// A store that does not support the algorithm for a key fails the operation with its own
-/// <see cref="KeyStoreException"/>.
+/// P-256 and P-384 sign in DER, the encoding NetCrypto's earlier key-store signer returned; the JOSE
+/// layer converts it to the fixed-width form a JWS carries. A P-521 key cannot sign a DIDComm message:
+/// the JOSE layer has no ES512. A store that does not support the algorithm for a key fails the
+/// operation with its own <see cref="KeyStoreException"/>.
+/// </para>
+/// <para>
+/// <strong>A held key that cannot do the operation.</strong> <see cref="ResolveSignerAsync"/> throws
+/// <see cref="NotSupportedException"/> for a held key with no signing algorithm (X25519, P-521, BLS),
+/// so a signed pack says what is wrong. <see cref="ResolveKeyAgreementAsync"/> returns, for a held key
+/// with no key-agreement algorithm (Ed25519, secp256k1, BLS), a handle that names the key's own curve
+/// and never derives. No envelope agrees keys on that curve, so the JOSE layer runs its decoy and the
+/// message fails as for a key that is not held, after the same single store lookup. Returning
+/// <c>null</c> there would send the facade to <see cref="FindAsync"/> for the same kid: a second
+/// lookup that only a held kid costs, which a sender could time.
 /// </para>
 /// <para>
 /// <strong>Failures on send.</strong> The facade's pack methods pass the store's exceptions through
@@ -117,7 +126,13 @@ public sealed class NetDidKeyStoreSecretsResolver : ISecretsResolver, IOpaqueKey
         // the facade falls through to any extractable resolver instead of failing.
         var info = await _keyStore.GetInfoAsync(alias, ct).ConfigureAwait(false);
         if (info is null) return null;
-        if (SigningAlgorithm(info.KeyType) is not { } algorithm) return null;
+        if (SigningAlgorithm(info.KeyType) is not { } algorithm)
+        {
+            // Held, but not a key the JOSE layer can sign a JWS with. Saying so beats null, which would
+            // send the facade to FindAsync and report the public-only JWK as missing its 'd'.
+            throw new NotSupportedException(
+                $"A {info.KeyType} key has no DIDComm JWS algorithm, so it cannot sign a DIDComm message.");
+        }
         // Bound to the instance just read: a key that replaces it under the alias is never used.
         return await _keyStore.CreateSignerAsync(alias, info.InstanceId, algorithm, ct).ConfigureAwait(false);
     }
@@ -132,19 +147,31 @@ public sealed class NetDidKeyStoreSecretsResolver : ISecretsResolver, IOpaqueKey
         // slower than an unheld one, which a sender can time.
         var info = await _keyStore.GetInfoAsync(alias, ct).ConfigureAwait(false);
         if (info is null) return null;
-        if (KeyAgreement(info.KeyType) is not var (crv, algorithm)) return null;
-        return new KeyStoreEcdhKey(_keyStore, alias, info.InstanceId, algorithm, crv);
+        if (KeyAgreement(info.KeyType) is var (crv, algorithm))
+            return new KeyStoreEcdhKey(_keyStore, alias, info.InstanceId, algorithm, crv);
+        // Held, but its type cannot agree keys. A handle on its own curve keeps this to the one lookup
+        // above: the JOSE layer runs its decoy for it, as for a key that is not held.
+        return new NoKeyAgreementKey(CurveName(info.KeyType));
     }
 
-    /// <summary>The store algorithm this adapter signs with for <paramref name="keyType"/>, or <c>null</c> when DIDComm has no signing algorithm for it.</summary>
+    /// <summary>The store algorithm this adapter signs with for <paramref name="keyType"/>, or <c>null</c> when the JOSE layer has no JWS algorithm for it.</summary>
     private static KeyStoreAlgorithmId? SigningAlgorithm(KeyType keyType) => keyType switch
     {
         KeyType.Ed25519 => KeyStoreAlgorithms.Ed25519,
         KeyType.P256 => KeyStoreAlgorithms.Es256Der,
         KeyType.P384 => KeyStoreAlgorithms.Es384Der,
-        KeyType.P521 => KeyStoreAlgorithms.Es512Der,
         KeyType.Secp256k1 => KeyStoreAlgorithms.Es256K,
         _ => null,
+    };
+
+    /// <summary>The curve name a non-agreeing handle reports for <paramref name="keyType"/>: its JWK name where it has one.</summary>
+    private static string CurveName(KeyType keyType) => keyType switch
+    {
+        KeyType.Ed25519 => JoseAlgorithms.CrvEd25519,
+        KeyType.Secp256k1 => JoseAlgorithms.CrvSecp256k1,
+        KeyType.Bls12381G1 => "BLS12381G1",
+        KeyType.Bls12381G2 => "BLS12381G2",
+        _ => keyType.ToString(),
     };
 
     /// <summary>The JWK curve and store algorithm for key agreement with <paramref name="keyType"/>, or <c>null</c> when DIDComm has no key agreement for it.</summary>

@@ -49,6 +49,8 @@ public interface IOpaqueKeyResolver
     /// Return an opaque JWS signer for <paramref name="kid"/> (signs inside the secure boundary), or
     /// <c>null</c> when the key is not held opaquely. The returned <see cref="ISigner"/> MAY emit a
     /// raw EdDSA / compact-or-DER ECDSA signature; the JWS layer normalizes it to the JOSE wire form.
+    /// A resolver that holds the key but cannot sign a JWS with it (an X25519 key, say) may throw
+    /// <see cref="NotSupportedException"/> instead; the facade's pack methods pass it through.
     /// </summary>
     /// <param name="kid">Key identifier — typically a DID URL with a fragment.</param>
     /// <param name="ct">Cancellation token.</param>
@@ -61,7 +63,11 @@ public interface IOpaqueKeyResolver
     /// shared secret <c>Z</c> inside the secure boundary; the JWE layer performs all subsequent
     /// (public-data) KDF / key-wrap / AEAD. Implementations SHOULD resolve held-ness and the curve in a
     /// single backing lookup (the facade does not pre-fetch either), so the held receive path stays as
-    /// cheap as possible.
+    /// cheap as possible. For a held key that cannot do key agreement (an Ed25519 key, say), return a
+    /// handle that names the key's own curve rather than <c>null</c>: <c>null</c> sends the facade to
+    /// <see cref="ISecretsResolver.FindAsync"/> for the same kid, a second lookup that only a held kid
+    /// costs, while a handle on a curve no envelope agrees on makes the JOSE layer run its decoy, so
+    /// the message fails exactly as for a key that is not held.
     /// </summary>
     /// <param name="kid">Key identifier — typically a DID URL with a fragment.</param>
     /// <param name="ct">Cancellation token.</param>
