@@ -38,7 +38,8 @@ public interface IEcdhKeyWithPublicKey : IEcdhKey
     /// The public half of the key this handle derives with, as a public JWK: <c>kty</c>, <c>crv</c>,
     /// <c>x</c> (and <c>y</c> for an EC key), never <c>d</c>. It must describe the same key
     /// <see cref="IEcdhKey.DeriveAsync"/> uses; a handle that cannot say which key that is should not
-    /// implement this interface.
+    /// implement this interface. If reading it throws, the message still opens, with no recipient key
+    /// binding, and the library does not ask the resolver instead.
     /// </summary>
     Jwk PublicKey { get; }
 }

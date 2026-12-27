@@ -263,17 +263,9 @@ internal static class EnvelopeReader
                                 // attestation, so surface recipient evidence only when the resolved
                                 // public key matches the local key's public identity. Unproven means no
                                 // binding — not a rejection: a message encrypted to a still-held,
-                                // rotated-out key stays valid, it just carries no recipient provenance.
-                                //
-                                // The local key's public identity comes from the handle that decrypted the
-                                // message when the handle can state it: that is the key that did the work,
-                                // even if another key has replaced it under the alias since. Only a handle
-                                // that cannot say asks the resolver again by kid, which reads whatever key
-                                // the kid names now.
-                                var localPublic = recipientHandle is IEcdhKeyWithPublicKey decrypting
-                                    ? decrypting.PublicKey
-                                    : await recipientKeys.TryGetPublicIdentityAsync(recipientKid, ct).ConfigureAwait(false);
-                                var localThumbprint = localPublic is null ? null : SafeThumbprint(localPublic);
+                                // rotated-out key stays valid, it just carries no recipient provenance,
+                                // and the same goes for a local key that cannot be read (see the helper).
+                                var localThumbprint = await LocalRecipientThumbprintAsync(recipientHandle, recipientKeys, recipientKid, ct).ConfigureAwait(false);
                                 if (localThumbprint is not null
                                     && string.Equals(localThumbprint, captured.PublicKeyThumbprint, StringComparison.Ordinal))
                                 {
@@ -663,6 +655,35 @@ internal static class EnvelopeReader
         finally
         {
             CryptographicOperations.ZeroMemory(scalar);
+        }
+    }
+
+    /// <summary>
+    /// The thumbprint of the local key that decrypted the layer <paramref name="recipientKid"/> came
+    /// from, or <c>null</c> when it cannot be told. The key comes from <paramref name="handle"/> when
+    /// the handle states it: that is the key that did the work, even if another key has replaced it
+    /// under the alias since. Only a handle that cannot say asks the resolver again by kid, which reads
+    /// whatever key the kid names now.
+    /// </summary>
+    /// <remarks>
+    /// This runs after decryption and only gathers evidence for the recipient binding, where unproven
+    /// means no binding, not a rejection. So any fault reading the key (a handle's getter, the
+    /// resolver's lookup, its own timeout) gives <c>null</c> rather than escaping the unpack raw
+    /// (FR-API-07, FR-CONSIST-10). Only the caller's own cancellation propagates.
+    /// </remarks>
+    private static async Task<string?> LocalRecipientThumbprintAsync(
+        DpEnc.IEcdhKey? handle, KeyOperationResolver recipientKeys, string recipientKid, CancellationToken ct)
+    {
+        try
+        {
+            var localPublic = handle is IEcdhKeyWithPublicKey decrypting
+                ? decrypting.PublicKey
+                : await recipientKeys.TryGetPublicIdentityAsync(recipientKid, ct).ConfigureAwait(false);
+            return localPublic is null ? null : SafeThumbprint(localPublic);
+        }
+        catch (Exception ex) when (!IsCallerCancellation(ex, ct))
+        {
+            return null;
         }
     }
 

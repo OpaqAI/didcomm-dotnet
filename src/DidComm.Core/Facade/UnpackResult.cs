@@ -84,8 +84,10 @@ public sealed record UnpackResult(
     /// <summary>
     /// Same-document evidence for the recipient key that actually decrypted the envelope
     /// (<see cref="RecipientKid"/>), resolved exactly once after the decrypting kid was known
-    /// (#56). Null when the envelope was not encrypted, on the legacy key-service path, or when the
-    /// DID document lists a key other than the one that decrypted, our own rotation included
+    /// (#56). Null when the envelope was not encrypted, on the legacy key-service path, when the
+    /// DID document lists a key other than the one that decrypted, our own rotation included, or when
+    /// the local key that decrypted cannot be read, because its handle or the secrets resolver throws.
+    /// The message still opens then; only the caller's own cancellation cancels the unpack
     /// (FR-CONSIST-10).
     /// </summary>
     public VerifiedKeyBinding? RecipientKeyBinding { get; internal init; }

@@ -545,10 +545,123 @@ public sealed class KeyStoreAdapterFacadeTests
         resolver.PublicKeyReads.Should().Be(0);
     }
 
+    // ── A fault reading the local key after decryption: the message opens, with no binding ────────
+    //
+    // Once a message has decrypted, reading the local key that decrypted it only gathers evidence for
+    // RecipientKeyBinding. Unproven means no binding, not a rejection, so a fault there must not
+    // escape UnpackAsync (FR-API-07): the message opens as it would without provenance. Only the
+    // caller's own cancellation still cancels. In each world the document lists the key that
+    // decrypts, so without the fault the binding would be reported (the "none" rows).
+
+    [Theory]
+    [InlineData("none")]
+    [InlineData("invalid-operation")]
+    [InlineData("http")]
+    [InlineData("own-timeout")]
+    public async Task A_handle_whose_public_key_throws_opens_the_message_without_a_recipient_binding(string fault)
+    {
+        var (packed, receiver, resolver) = await PostDecryptionReceiverAsync(
+            statePublicKey: true, onPublicKeyRead: fault == "none" ? null : () => throw PostDecryptionFault(fault));
+
+        var result = await receiver.UnpackAsync(packed);
+
+        result.RecipientKid.Should().Be(Bob + "#agree");
+        if (fault == "none")
+            result.RecipientKeyBinding.Should().NotBeNull("the document lists the key that decrypted");
+        else
+            result.RecipientKeyBinding.Should().BeNull("the key that decrypted could not be read, so nothing is proven");
+        resolver.PublicKeyReads.Should().Be(1);
+        resolver.FindCalls.Should().Be(0, "a handle that states its key is not asked for again by kid, even when stating it fails");
+    }
+
+    [Theory]
+    [InlineData("none")]
+    [InlineData("invalid-operation")]
+    [InlineData("http")]
+    [InlineData("own-timeout")]
+    public async Task A_resolver_whose_lookup_after_decryption_throws_opens_the_message_without_a_recipient_binding(string fault)
+    {
+        var (packed, receiver, resolver) = await PostDecryptionReceiverAsync(
+            statePublicKey: false, onFind: fault == "none" ? null : _ => throw PostDecryptionFault(fault));
+
+        var result = await receiver.UnpackAsync(packed);
+
+        result.RecipientKid.Should().Be(Bob + "#agree");
+        if (fault == "none")
+            result.RecipientKeyBinding.Should().NotBeNull("the document lists the key that decrypted");
+        else
+            result.RecipientKeyBinding.Should().BeNull("the resolver could not say which key it holds, so nothing is proven");
+        resolver.FindCalls.Should().Be(1, "the lookup after decryption is the only one this resolver gets");
+    }
+
+    [Theory]
+    [InlineData(true)]  // the handle states its key: the cancellation comes from reading it
+    [InlineData(false)] // the handle does not: the cancellation comes from the lookup by kid
+    public async Task The_callers_own_cancellation_while_the_local_key_is_read_after_decryption_still_cancels(bool statePublicKey)
+    {
+        using var cts = new CancellationTokenSource();
+        void CancelAndThrow()
+        {
+            cts.Cancel();
+            throw new OperationCanceledException(cts.Token);
+        }
+
+        // Only the hook this handle reaches runs.
+        var (packed, receiver, resolver) = await PostDecryptionReceiverAsync(
+            statePublicKey, onFind: _ => CancelAndThrow(), onPublicKeyRead: CancelAndThrow);
+
+        var unpack = async () => await receiver.UnpackAsync(packed, cts.Token);
+
+        await unpack.Should().ThrowAsync<OperationCanceledException>();
+        (statePublicKey ? resolver.PublicKeyReads : resolver.FindCalls).Should().Be(1, "the cancellation happened at the recipient check");
+    }
+
+    /// <summary>
+    /// Bob holds one X25519 key in a store behind <see cref="PlainHandleResolver"/>; a message is packed
+    /// to it, and Bob's document lists that same key. <paramref name="onFind"/> and
+    /// <paramref name="onPublicKeyRead"/> run where the recipient check reads the local key.
+    /// </summary>
+    private static async Task<(string Packed, DidCommClient Receiver, PlainHandleResolver Resolver)> PostDecryptionReceiverAsync(
+        bool statePublicKey, Action<CancellationToken>? onFind = null, Action? onPublicKeyRead = null)
+    {
+        const string BobAgreementKid = Bob + "#agree";
+        var store = DelegatingKeyStore.OverNewInMemoryStore();
+        var held = await store.GenerateAsync(BobAgreementKid, KeyType.X25519);
+        var heldPublic = DpJwkConversion.ToPublicJwk(held.KeyType, held.PublicKey, BobAgreementKid);
+        var packed = await EnvelopeWriter.PackEncryptedAsync(
+            new PackEncryptedParameters(NewMessage(), new[] { heldPublic }, "A256GCM"), new JoseCryptoProvider());
+
+        var resolver = new PlainHandleResolver(new NetDidKeyStoreSecretsResolver(store), statePublicKey)
+        {
+            OnFind = onFind,
+            OnPublicKeyRead = onPublicKeyRead,
+        };
+        var receiver = new DidCommClient(
+            resolver,
+            new NetDidKeyService(new FixtureDidResolver(new Dictionary<string, DidDocument>(StringComparer.Ordinal)
+            {
+                [Bob] = DocumentWithAgreementKey(Bob, heldPublic),
+            })),
+            new DidCommOptions());
+        return (packed, receiver, resolver);
+    }
+
+    /// <summary>A fault a key store or key service can raise; <c>own-timeout</c> leaves the caller's token live.</summary>
+    private static Exception PostDecryptionFault(string kind) => kind switch
+    {
+        "invalid-operation" => new InvalidOperationException("The key store is unavailable."),
+        "http" => new HttpRequestException("The key service did not answer."),
+        "own-timeout" => new TaskCanceledException("The key service timed out."),
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, null),
+    };
+
     /// <summary>
     /// A custom opaque resolver over the key-store adapter. Its key-agreement handles either hide the
     /// adapter's public key (a plain <see cref="DataProofsDotnet.Jose.Encryption.IEcdhKey"/>) or
-    /// state it while counting the reads. Counts <see cref="ISecretsResolver.FindAsync"/> calls.
+    /// state it while counting the reads. Counts <see cref="ISecretsResolver.FindAsync"/> calls. On
+    /// receive this resolver's <see cref="FindAsync"/> runs only after decryption, so
+    /// <see cref="OnFind"/> and <see cref="OnPublicKeyRead"/> (either may throw) act at the recipient
+    /// check alone.
     /// </summary>
     private sealed class PlainHandleResolver : ISecretsResolver, IOpaqueKeyResolver
     {
@@ -567,9 +680,16 @@ public sealed class KeyStoreAdapterFacadeTests
 
         public int PublicKeyReads => Volatile.Read(ref _publicKeyReads);
 
+        /// <summary>Runs in each <see cref="FindAsync"/>, with its token, before the adapter is asked.</summary>
+        public Action<CancellationToken>? OnFind { get; init; }
+
+        /// <summary>Runs in each read of a stating handle's public key, before the key is returned.</summary>
+        public Action? OnPublicKeyRead { get; init; }
+
         public Task<Jwk?> FindAsync(string kid, CancellationToken ct = default)
         {
             Interlocked.Increment(ref _findCalls);
+            OnFind?.Invoke(ct);
             return _inner.FindAsync(kid, ct);
         }
 
@@ -585,7 +705,11 @@ public sealed class KeyStoreAdapterFacadeTests
             if (handle is null)
                 return null;
             return _statePublicKey && handle is IEcdhKeyWithPublicKey stating
-                ? new CountingStatingHandle(stating, () => Interlocked.Increment(ref _publicKeyReads))
+                ? new CountingStatingHandle(stating, () =>
+                {
+                    Interlocked.Increment(ref _publicKeyReads);
+                    OnPublicKeyRead?.Invoke();
+                })
                 : new PlainHandle(handle);
         }
 
