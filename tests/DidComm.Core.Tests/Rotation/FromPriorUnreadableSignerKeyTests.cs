@@ -5,6 +5,7 @@ using DidComm.Messages;
 using DidComm.Protocols.Rotation;
 using DidComm.Resolution;
 using DidComm.Tests.Envelopes;
+using DidComm.Tests.Protocols.Routing;
 using AwesomeAssertions;
 using Microsoft.IdentityModel.Tokens;
 using NetCrypto;
@@ -19,9 +20,10 @@ namespace DidComm.Tests.Rotation;
 /// A <c>from_prior</c> JWT is verified with the signing key that the prior DID's document publishes,
 /// and reading that key's bytes out of its JWK is done by didcomm itself, not by the JOSE parser. The
 /// prior DID's document is the sender's to publish, and a termination <c>from_prior</c> arrives on a
-/// message with no <c>from</c>, so anyone can hand the receiver a key that cannot be read. Each such
-/// key must come out of <see cref="FromPriorValidator"/> and <see cref="DidCommClient.UnpackAsync"/>
-/// as a <see cref="ConsistencyException"/> (the rotation is not authorized), never as a raw runtime
+/// message with no <c>from</c>, so anyone can hand the receiver a key that cannot be read, or a prior
+/// DID whose lookup fails (a did:web host that hangs). Each such key must come out of
+/// <see cref="FromPriorValidator"/> and <see cref="DidCommClient.UnpackAsync"/> as a
+/// <see cref="ConsistencyException"/> (the rotation is not authorized), never as a raw runtime
 /// exception (FR-ROT-01, FR-API-07).
 /// </summary>
 /// <remarks>
@@ -205,6 +207,88 @@ public sealed class FromPriorUnreadableSignerKeyTests
         result.FromPrior!.Iss.Should().Be(PriorDid);
     }
 
+    // ── The prior DID's key cannot be looked up ─────────────────────────────────────────────────
+
+    private static Exception LookupFault(string name) => name switch
+    {
+        "unreachable" => new HttpRequestException("the prior DID's host did not answer"),
+        "resolver-timeout" => new TaskCanceledException("the resolver's own request timed out"),
+        "invalid-operation" => new InvalidOperationException("the resolver is in a state it cannot do this in"),
+        _ => throw new ArgumentOutOfRangeException(nameof(name)),
+    };
+
+    [Theory]
+    [InlineData("unreachable", true)]
+    [InlineData("resolver-timeout", true)]
+    [InlineData("invalid-operation", true)]
+    [InlineData("unreachable", false)]
+    [InlineData("resolver-timeout", false)]
+    public async Task The_validator_refuses_a_rotation_whose_prior_key_lookup_faults_as_an_unauthorized_rotation(string fault, bool bindingKeyService)
+    {
+        // The built-in key service binds the key to the document it came from in one resolution; a
+        // custom IDidKeyService without that capability takes the two-call path. Both must type the
+        // lookup's faults. The caller has not cancelled, so a TaskCanceledException is the resolver's own.
+        var (priorPrivate, _) = PriorKey("well-formed");
+        var jwt = await RotationJwtAsync("well-formed", priorPrivate);
+        var failure = LookupFault(fault);
+        IDidKeyService keyService = bindingKeyService
+            ? new NetDidKeyService(new StaticResolver { BeforeResolve = (_, _) => throw failure })
+            : new ForwardTestEnvelopes.ThrowingKeyService(failure);
+
+        var validate = () => FromPriorValidator.ValidateAsync(jwt, NewDid, keyService, CancellationToken.None);
+
+        var refused = (await validate.Should().ThrowExactlyAsync<ConsistencyException>()).Which;
+        refused.InnerException.Should().BeSameAs(failure);
+        refused.Message.Should().NotContain(PriorDid, "the message names no wire value (#116)");
+    }
+
+    [Fact]
+    public async Task The_validator_lets_the_callers_own_cancellation_through_while_it_looks_up_the_prior_key()
+    {
+        var (priorPrivate, _) = PriorKey("well-formed");
+        var jwt = await RotationJwtAsync("well-formed", priorPrivate);
+        using var cts = new CancellationTokenSource();
+        var keyService = new NetDidKeyService(new StaticResolver
+        {
+            BeforeResolve = (_, ct) =>
+            {
+                cts.Cancel();
+                ct.ThrowIfCancellationRequested();
+                return Task.CompletedTask;
+            },
+        });
+
+        var validate = () => FromPriorValidator.ValidateAsync(jwt, NewDid, keyService, cts.Token);
+
+        await validate.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task The_validator_passes_a_typed_resolution_failure_for_the_prior_DID_through_unchanged()
+    {
+        // A prior DID that does not resolve is already a typed failure; it keeps its own type.
+        var (priorPrivate, _) = PriorKey("well-formed");
+        var jwt = await RotationJwtAsync("well-formed", priorPrivate);
+        var keyService = new NetDidKeyService(new StaticResolver());
+
+        var validate = () => FromPriorValidator.ValidateAsync(jwt, NewDid, keyService, CancellationToken.None);
+
+        await validate.Should().ThrowExactlyAsync<DidResolutionException>();
+    }
+
+    [Theory]
+    [InlineData("unreachable")]
+    [InlineData("resolver-timeout")]
+    public async Task Unpack_refuses_an_authcrypt_rotation_whose_prior_key_lookup_faults_with_ConsistencyException(string fault)
+    {
+        var failure = LookupFault(fault);
+        var (packed, receiver) = await AuthcryptRotationAsync("well-formed", priorLookupFault: failure);
+
+        var unpack = () => receiver.UnpackAsync(packed, CancellationToken.None);
+
+        (await unpack.Should().ThrowExactlyAsync<ConsistencyException>()).Which.InnerException.Should().BeSameAs(failure);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -266,7 +350,7 @@ public sealed class FromPriorUnreadableSignerKeyTests
     /// send this: it authcrypts from its own DID and names, as the prior DID, a document it controls
     /// (or the honest document of a peer whose encoder trimmed a coordinate).
     /// </summary>
-    private static async Task<(string Packed, DidCommClient Receiver)> AuthcryptRotationAsync(string variant)
+    private static async Task<(string Packed, DidCommClient Receiver)> AuthcryptRotationAsync(string variant, Exception? priorLookupFault = null)
     {
         var (priorPrivate, priorPublished) = PriorKey(variant);
         var newKeyAgreement = TestKeyMaterial.Generate(KeyType.X25519, NewDid + "#ka-1");
@@ -276,7 +360,10 @@ public sealed class FromPriorUnreadableSignerKeyTests
         var keyService = new NetDidKeyService(new StaticResolver(
             (PriorDid, Document(PriorDid, priorPublished, authentication: true)),
             (NewDid, Document(NewDid, newKeyAgreement.PublicJwk, keyAgreement: true)),
-            (Bob, Document(Bob, bobKeyAgreement.PublicJwk, keyAgreement: true))));
+            (Bob, Document(Bob, bobKeyAgreement.PublicJwk, keyAgreement: true)))
+        {
+            BeforeResolve = (did, _) => did == PriorDid && priorLookupFault is not null ? throw priorLookupFault : Task.CompletedTask,
+        });
         var sender = new DidCommClient(new DictionarySecretsLookup(new[] { newKeyAgreement.PrivateJwk }), keyService, new DidCommOptions());
         var receiver = new DidCommClient(new DictionarySecretsLookup(new[] { bobKeyAgreement.PrivateJwk }), keyService, new DidCommOptions());
 
@@ -312,12 +399,19 @@ public sealed class FromPriorUnreadableSignerKeyTests
         public StaticResolver(params (string Did, DidDocument Document)[] entries)
             => _documents = entries.ToDictionary(e => e.Did, e => e.Document, StringComparer.Ordinal);
 
-        public bool CanResolve(string did) => _documents.ContainsKey(did);
+        /// <summary>Runs before each resolution, with the DID; may throw.</summary>
+        public Func<string, CancellationToken, Task>? BeforeResolve { get; init; }
 
-        public Task<DidResolutionResult> ResolveAsync(string did, DidResolutionOptions? options = null, CancellationToken ct = default)
-            => Task.FromResult(_documents.TryGetValue(did, out var document)
+        public bool CanResolve(string did) => true;
+
+        public async Task<DidResolutionResult> ResolveAsync(string did, DidResolutionOptions? options = null, CancellationToken ct = default)
+        {
+            if (BeforeResolve is { } before)
+                await before(did, ct);
+            return _documents.TryGetValue(did, out var document)
                 ? new DidResolutionResult { DidDocument = document, ResolutionMetadata = new DidResolutionMetadata() }
-                : DidResolutionResult.NotFound(did));
+                : DidResolutionResult.NotFound(did);
+        }
     }
 
     /// <summary>Resolves did:peer through NetDid's did:peer method and everything else from a fixed set.</summary>

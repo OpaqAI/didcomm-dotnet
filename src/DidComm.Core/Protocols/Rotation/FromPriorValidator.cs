@@ -32,7 +32,9 @@ public static class FromPriorValidator
     /// <param name="keyService">DID resolver used to authorize the JWT signer key under <c>iss</c>.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <exception cref="ProtocolException">When the JWT is malformed, including a header <c>kid</c> longer than 4096 characters or with a DID part (everything before its first <c>/</c>, <c>;</c>, <c>?</c> or <c>#</c>) longer than 2048, or an <c>iss</c> or <c>sub</c> claim longer than 2048 (FR-API-09). Those errors never quote the value.</exception>
-    /// <exception cref="ConsistencyException">When the signature is invalid, the signer key the prior DID's document publishes cannot be read as a signing key (for example an EC coordinate that is not the curve's full width, an Ed25519 <c>x</c> that is not 32 bytes, or a point not on its curve), the kid is not authorized in the iss DID, sub does not match <paramref name="currentSenderDid"/> (FR-ROT-02), or the sub/from presence combination is invalid (a termination JWT on a message with <c>from</c>, or a rotation JWT on a message without it — FR-ROT-06/FR-ROT-02).</exception>
+    /// <exception cref="ConsistencyException">When the signature is invalid, the signer key the prior DID's document publishes cannot be read as a signing key (for example an EC coordinate that is not the curve's full width, an Ed25519 <c>x</c> that is not 32 bytes, or a point not on its curve) or cannot be looked up (the key service failed with an exception outside the <see cref="DidCommException"/> hierarchy, for example a resolver whose host does not answer or times out), the kid is not authorized in the iss DID, sub does not match <paramref name="currentSenderDid"/> (FR-ROT-02), or the sub/from presence combination is invalid (a termination JWT on a message with <c>from</c>, or a rotation JWT on a message without it — FR-ROT-06/FR-ROT-02).</exception>
+    /// <exception cref="DidResolutionException">When the key service reports that the prior DID cannot be resolved; a typed failure from the key service keeps its own type.</exception>
+    /// <exception cref="OperationCanceledException">When <paramref name="ct"/> is cancelled.</exception>
     /// <example>
     /// <code>
     /// // Rotation: sub == message.from (FR-ROT-02).
@@ -206,53 +208,21 @@ public static class FromPriorValidator
         // document changed between the calls could authorize a victim's key while the JWT was verified
         // with a replacement key under the same kid — forging an accepted rotation that hands the
         // attacker the prior DID's relationships. Resolve once and use that binding for both.
+        // The prior DID is the sender's to name, so its lookup can fail in any way its resolver can: a
+        // did:web host that does not answer (HttpRequestException), or one that hangs until the
+        // resolver's own timeout (TaskCanceledException while the caller's token is live). Typed
+        // failures (a DID that does not resolve) keep their type; anything else means the key that
+        // would authorize the rotation could not be found, so the rotation is not authorized. Only the
+        // caller's own cancellation propagates (L-077). The message names no wire value (#116).
         Jwk signerJwk;
-        if (keyService is IDidKeyBindingService bindingService)
+        try
         {
-            // The binding is looked up by kid, so the document resolved is the KID's subject rather
-            // than 'iss' as in the legacy shape. Bind the two before resolving: a kid naming some
-            // other DID can never authorize this rotation anyway, and rejecting it up front means an
-            // attacker-chosen kid cannot make us resolve an arbitrary DID first (FR-ROT-01).
-            if (!DidSubject.SameDidSubject(kid, claims.Iss))
-            {
-                throw new ConsistencyException(
-                    $"from_prior signer kid '{kid}' is not under the prior DID '{claims.Iss}' (FR-ROT-01).");
-            }
-
-            var binding = await bindingService.ResolveKeyBindingAsync(
-                kid, VerificationRelationship.Authentication, ct).ConfigureAwait(false)
-                ?? throw new ConsistencyException(
-                    $"from_prior signer kid '{kid}' is not authorized under '{claims.Iss}' authentication (FR-ROT-01).");
-
-            // The binding proves which document the key came from; the controller rule proves that
-            // document's subject really authorizes it for 'iss'.
-            try
-            {
-                AddressingConsistency.CheckCapturedBindingAuthorized(claims.Iss, binding);
-            }
-            catch (ConsistencyException ex)
-            {
-                throw new ConsistencyException(
-                    $"from_prior signer kid '{kid}' is not authorized under '{claims.Iss}' authentication (FR-ROT-01). {ex.Message}", ex);
-            }
-
-            signerJwk = binding.PublicJwk;
+            signerJwk = await ResolveSignerKeyAsync(kid, claims.Iss, keyService, ct).ConfigureAwait(false);
         }
-        else
+        catch (Exception ex) when (ex is not DidCommException && !(ex is OperationCanceledException && ct.IsCancellationRequested))
         {
-            // Legacy key services (no binding capability) keep the pre-1.4.0 two-resolution shape.
-            var authorized = await keyService.IsKeyAuthorizedAsync(
-                claims.Iss, kid, VerificationRelationship.Authentication, ct).ConfigureAwait(false);
-            if (!authorized)
-            {
-                throw new ConsistencyException(
-                    $"from_prior signer kid '{kid}' is not authorized under '{claims.Iss}' authentication (FR-ROT-01).");
-            }
-
-            var signerPubs = await keyService.GetVerificationMethodsAsync(
-                claims.Iss, VerificationRelationship.Authentication, ct).ConfigureAwait(false);
-            signerJwk = signerPubs.FirstOrDefault(k => string.Equals(k.Kid, kid, StringComparison.Ordinal))
-                ?? throw new ConsistencyException($"from_prior signer kid '{kid}' not present in resolved keys (FR-ROT-01).");
+            throw new ConsistencyException(
+                "from_prior signer key could not be looked up in the prior DID's document (FR-ROT-01).", ex);
         }
 
         // This is the one place on the unpack path where didcomm reads the key bytes out of a
@@ -304,6 +274,59 @@ public static class FromPriorValidator
         }
 
         return claims;
+    }
+
+    /// <summary>
+    /// The signing key <paramref name="kid"/> names, as the prior DID <paramref name="iss"/> publishes
+    /// it under its authentication relationship (FR-ROT-01).
+    /// </summary>
+    private static async Task<Jwk> ResolveSignerKeyAsync(string kid, string iss, IDidKeyService keyService, CancellationToken ct)
+    {
+        if (keyService is IDidKeyBindingService bindingService)
+        {
+            // The binding is looked up by kid, so the document resolved is the KID's subject rather
+            // than 'iss' as in the legacy shape. Bind the two before resolving: a kid naming some
+            // other DID can never authorize this rotation anyway, and rejecting it up front means an
+            // attacker-chosen kid cannot make us resolve an arbitrary DID first (FR-ROT-01).
+            if (!DidSubject.SameDidSubject(kid, iss))
+            {
+                throw new ConsistencyException(
+                    $"from_prior signer kid '{kid}' is not under the prior DID '{iss}' (FR-ROT-01).");
+            }
+
+            var binding = await bindingService.ResolveKeyBindingAsync(
+                kid, VerificationRelationship.Authentication, ct).ConfigureAwait(false)
+                ?? throw new ConsistencyException(
+                    $"from_prior signer kid '{kid}' is not authorized under '{iss}' authentication (FR-ROT-01).");
+
+            // The binding proves which document the key came from; the controller rule proves that
+            // document's subject really authorizes it for 'iss'.
+            try
+            {
+                AddressingConsistency.CheckCapturedBindingAuthorized(iss, binding);
+            }
+            catch (ConsistencyException ex)
+            {
+                throw new ConsistencyException(
+                    $"from_prior signer kid '{kid}' is not authorized under '{iss}' authentication (FR-ROT-01). {ex.Message}", ex);
+            }
+
+            return binding.PublicJwk;
+        }
+
+        // Legacy key services (no binding capability) keep the pre-1.4.0 two-resolution shape.
+        var authorized = await keyService.IsKeyAuthorizedAsync(
+            iss, kid, VerificationRelationship.Authentication, ct).ConfigureAwait(false);
+        if (!authorized)
+        {
+            throw new ConsistencyException(
+                $"from_prior signer kid '{kid}' is not authorized under '{iss}' authentication (FR-ROT-01).");
+        }
+
+        var signerPubs = await keyService.GetVerificationMethodsAsync(
+            iss, VerificationRelationship.Authentication, ct).ConfigureAwait(false);
+        return signerPubs.FirstOrDefault(k => string.Equals(k.Kid, kid, StringComparison.Ordinal))
+            ?? throw new ConsistencyException($"from_prior signer kid '{kid}' not present in resolved keys (FR-ROT-01).");
     }
 
     /// <summary>
