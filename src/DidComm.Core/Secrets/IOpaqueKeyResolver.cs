@@ -38,6 +38,8 @@ namespace DidComm.Secrets;
 /// layer cannot mask. Mitigate it where the threat applies — front the receive endpoint with
 /// authentication / a rate-limiter, and/or rely on the transport receive-rejection floor (a constant-time
 /// reject pad, issue #35). Implementations whose lookup latency is content-independent are unaffected.
+/// The public key an <see cref="IEcdhKeyWithPublicKey"/> handle states is read only after a message
+/// has decrypted, so it adds nothing to that prologue.
 /// </para>
 /// </remarks>
 /// <example>
@@ -68,6 +70,15 @@ public interface IOpaqueKeyResolver
     /// <see cref="ISecretsResolver.FindAsync"/> for the same kid, a second lookup that only a held kid
     /// costs, while a handle on a curve no envelope agrees on makes the JOSE layer run its decoy, so
     /// the message fails exactly as for a key that is not held.
+    /// <para>
+    /// Let the handle also implement <see cref="IEcdhKeyWithPublicKey"/>, so it states the public key
+    /// it derives with. After a message decrypts, the facade checks that key against the recipient's
+    /// DID document before it reports <c>RecipientKeyBinding</c>. With a stating handle it checks
+    /// the key that actually decrypted, and makes no further lookup. With a handle that does not state
+    /// its key, the facade asks <see cref="ISecretsResolver.FindAsync"/> for the kid again after
+    /// decryption. That costs one more lookup, and if the key under that kid changed in between, the
+    /// check compares the new key rather than the one that decrypted (FR-CONSIST-10).
+    /// </para>
     /// </summary>
     /// <param name="kid">Key identifier — typically a DID URL with a fragment.</param>
     /// <param name="ct">Cancellation token.</param>

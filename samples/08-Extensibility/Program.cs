@@ -139,6 +139,10 @@ public static class Program
         var ephemeral = new DefaultKeyGenerator().Generate(KeyType.X25519);
         var sharedSecret = await ecdh.DeriveAsync(ephemeral.PublicKey);
         narrator.Value("DeriveAsync shared-secret bytes", sharedSecret.Length);
+        // The handle can also say which public key it derives with: no private member, only the
+        // public JWK the facade compares with the DID document after a message decrypts.
+        narrator.Value("ECDH handle states its public key, without 'd'",
+            ecdh is IEcdhKeyWithPublicKey { PublicKey: { D: null } stated } && stated.X == surfaced?.X);
         narrator.Value("Signing kid resolves no ECDH handle", await kms.ResolveKeyAgreementAsync(alice.SigningKid) is null);
 
         // Now the same KMS drives the full facade: sign-then-encrypt out, authcrypt back in.
@@ -160,6 +164,8 @@ public static class Program
         var aliceView = await aliceClient.UnpackAsync(inbound.Message);
         narrator.Value("Alice unpacked content", aliceView.Message.Body?["content"]?.GetValue<string>());
         narrator.Value("Alice's receive was authenticated", aliceView.Authenticated);
+        narrator.Value("Alice's recipient key binding names the key that decrypted",
+            aliceView.RecipientKeyBinding is not null);
         return alice;
     }
 
@@ -413,26 +419,34 @@ public sealed class MockKmsSecretsResolver : ISecretsResolver, IOpaqueKeyResolve
     /// <param name="ct">Cancellation token.</param>
     public Task<IEcdhKey?> ResolveKeyAgreementAsync(string kid, CancellationToken ct = default)
         => Task.FromResult<IEcdhKey?>(_vault.TryGetValue(kid, out var pair) && pair.KeyType == KeyType.X25519
-            ? new MockKmsEcdhKey(pair, _crypto)
+            ? new MockKmsEcdhKey(kid, pair, _crypto)
             : null);
 
     /// <summary>
     /// The ECDH handle: self-describing curve + one derive callback. The JOSE layer feeds it
     /// peer public keys and receives raw shared secrets; everything after Z is public-data
-    /// math that stays outside the KMS.
+    /// math that stays outside the KMS. It also states its own public key
+    /// (<c>IEcdhKeyWithPublicKey</c>): after a message decrypts, the facade compares that key
+    /// with the recipient's DID document, so the recipient key binding it reports always names
+    /// the key that did the decrypting, even if the vault re-enrolled the kid in between.
     /// </summary>
-    private sealed class MockKmsEcdhKey : IEcdhKey
+    private sealed class MockKmsEcdhKey : IEcdhKeyWithPublicKey
     {
+        private readonly string _kid;
         private readonly KeyPair _pair;
         private readonly ICryptoProvider _crypto;
 
-        public MockKmsEcdhKey(KeyPair pair, ICryptoProvider crypto)
+        public MockKmsEcdhKey(string kid, KeyPair pair, ICryptoProvider crypto)
         {
+            _kid = kid;
             _pair = pair;
             _crypto = crypto;
         }
 
         public string Crv => "X25519";
+
+        // The public half only: the private scalar stays in the vault.
+        public Jwk PublicKey => DpJwkConversion.ToPublicJwk(_pair.KeyType, _pair.PublicKey, _kid);
 
         public ValueTask<byte[]> DeriveAsync(ReadOnlyMemory<byte> peerPublicKey, CancellationToken ct = default)
         {

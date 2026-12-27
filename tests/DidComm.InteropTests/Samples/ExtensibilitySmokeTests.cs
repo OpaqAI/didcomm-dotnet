@@ -30,6 +30,7 @@ public sealed class ExtensibilitySmokeTests
         transcript.Should().Contain("ResolveSignerAsync signature bytes = 64");
         transcript.Should().Contain("ResolveKeyAgreementAsync → Crv = X25519");
         transcript.Should().Contain("DeriveAsync shared-secret bytes = 32");
+        transcript.Should().Contain("ECDH handle states its public key, without 'd' = True");
         transcript.Should().Contain("Signing kid resolves no ECDH handle = True");
 
         // The KMS drives the facade in both directions.
@@ -37,6 +38,7 @@ public sealed class ExtensibilitySmokeTests
         transcript.Should().Contain("Bob sees NonRepudiation = True");
         transcript.Should().Contain("SenderKid is Alice's KMS key = True");
         transcript.Should().Contain("Alice unpacked content = Round trip complete.");
+        transcript.Should().Contain("Alice's recipient key binding names the key that decrypted = True");
 
         // FR-SEC-04: the bridge maps DID-URL kids to keystore aliases and stays opaque.
         transcript.Should().Contain("Bridge built with kidToAlias mapping = 2 entries");

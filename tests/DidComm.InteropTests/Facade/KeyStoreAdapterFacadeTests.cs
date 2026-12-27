@@ -7,6 +7,7 @@ using DidComm.Facade;
 using DidComm.InteropTests.Resolution;
 using DidComm.Messages;
 using DidComm.Resolution;
+using DidComm.Secrets;
 using DidComm.TestSupport;
 using AwesomeAssertions;
 using NetCrypto;
@@ -304,8 +305,8 @@ public sealed class KeyStoreAdapterFacadeTests
     public async Task Opening_a_message_for_a_held_key_makes_one_info_lookup_before_the_key_agreement()
     {
         // Before the key agreement: one listing (which kids are held) and one info lookup (the held
-        // key's handle). After the message has opened, one more info lookup reads the key's public half
-        // for the recipient provenance check; a message that does not open never gets that far.
+        // key's handle). Nothing after the message has opened: the handle carries the public key the
+        // recipient provenance check compares, so the store is not asked again.
         var world = await World.CreateAsync();
         var packed = await world.PackAnoncryptToBobAsync();
         var before = (world.Store.GetInfoCalls, world.Store.ListKeysCalls, world.Store.DeriveCalls);
@@ -320,7 +321,7 @@ public sealed class KeyStoreAdapterFacadeTests
 
         atAgreement.Should().Be((1, 1));
         (world.Store.GetInfoCalls - before.GetInfoCalls, world.Store.ListKeysCalls - before.ListKeysCalls,
-            world.Store.DeriveCalls - before.DeriveCalls).Should().Be((2, 1, 1));
+            world.Store.DeriveCalls - before.DeriveCalls).Should().Be((1, 1, 1));
     }
 
     [Fact]
@@ -369,9 +370,13 @@ public sealed class KeyStoreAdapterFacadeTests
 
     // ── Recipient provenance when the key under the alias changes during the unpack ─────────────
 
-    [Fact(Skip = "Source defect, reported in #146 (on main too): the recipient provenance check re-reads the alias after decryption, so a key that replaced the decrypting key in between is attested as the key that decrypted. Fix options are in the #146 fix hand-back.")]
+    [Fact]
     public async Task The_recipient_binding_is_not_reported_when_the_key_under_the_alias_changes_after_decryption()
         => await AssertRecipientProvenanceAsync(documentListsB: true, bReplacesAAfterDecryption: true);
+
+    [Fact]
+    public async Task The_recipient_binding_is_still_reported_for_the_key_that_decrypted_when_the_alias_changes_afterwards()
+        => await AssertRecipientProvenanceAsync(documentListsB: false, bReplacesAAfterDecryption: true);
 
     [Theory]
     [InlineData(false, false)] // document and store both A, nothing changes: the binding is reported
@@ -381,10 +386,10 @@ public sealed class KeyStoreAdapterFacadeTests
 
     /// <summary>
     /// The sender encrypts to Bob's key A, which the store holds. The receiver's view of Bob's document
-    /// lists either A or a new key B under the same kid. When asked, B replaces A in the store after the
-    /// message has decrypted and before the facade reads the key's public half for the recipient
-    /// provenance check. The binding may only be reported when the key the document lists is the key
-    /// that decrypted, which is A in every case.
+    /// lists either A or a new key B under the same kid. When asked, B replaces A in the store right
+    /// after the store has derived with A, so the message decrypts with A while the alias already
+    /// names B. The binding is reported exactly when the key the document lists is A, the key that
+    /// decrypted, and the facade asks the store nothing after the key agreement.
     /// </summary>
     private static async Task AssertRecipientProvenanceAsync(bool documentListsB, bool bReplacesAAfterDecryption)
     {
@@ -398,16 +403,15 @@ public sealed class KeyStoreAdapterFacadeTests
         var packed = await EnvelopeWriter.PackEncryptedAsync(
             new PackEncryptedParameters(NewMessage(), new[] { aPublic }, "A256GCM"), new JoseCryptoProvider());
 
-        var lookups = 0;
+        var swaps = 0;
         if (bReplacesAAfterDecryption)
         {
-            // The first info lookup builds the key-agreement handle; the second is the provenance read.
-            store.BeforeGetInfo = async (alias, _) =>
+            store.AfterDerive = async (request, _) =>
             {
-                if (Interlocked.Increment(ref lookups) != 2)
+                if (Interlocked.Increment(ref swaps) != 1)
                     return;
-                await store.DeleteKeyAsync(alias);
-                await store.ImportAsync(alias, b);
+                await store.DeleteKeyAsync(request.Alias);
+                await store.ImportAsync(request.Alias, b);
             };
         }
 
@@ -416,16 +420,232 @@ public sealed class KeyStoreAdapterFacadeTests
             new NetDidKeyStoreSecretsResolver(store),
             new NetDidKeyService(new FixtureDidResolver(new Dictionary<string, DidDocument>(StringComparer.Ordinal) { [Bob] = bobDocument })),
             new DidCommOptions());
+        var lookupsBefore = store.GetInfoCalls;
 
         var result = await receiver.UnpackAsync(packed);
 
         result.RecipientKid.Should().Be(BobAgreementKid);
         if (bReplacesAAfterDecryption)
-            lookups.Should().Be(2, "the swap happened between decryption and the provenance read");
+            swaps.Should().Be(1, "B replaced A once, after A had derived");
         if (documentListsB)
             result.RecipientKeyBinding.Should().BeNull("the document's key B never decrypted this message");
         else
             result.RecipientKeyBinding.Should().NotBeNull("the document's key A decrypted it");
+        store.GetInfoCalls.Should().Be(lookupsBefore + 1, "one lookup builds the key-agreement handle, and nothing is read again after decryption");
+    }
+
+    // ── A handle that cannot state its public key keeps the lookup after decryption ────────────
+
+    [Theory]
+    [InlineData(false)] // the document lists the key the store holds: the binding is reported
+    [InlineData(true)]  // the document lists another key: no binding
+    public async Task A_custom_handle_without_its_public_key_is_checked_by_asking_the_resolver_again(bool documentListsOtherKey)
+    {
+        const string BobAgreementKid = Bob + "#agree";
+        var store = DelegatingKeyStore.OverNewInMemoryStore();
+        var held = await store.GenerateAsync(BobAgreementKid, KeyType.X25519);
+        var other = new DefaultKeyGenerator().Generate(KeyType.X25519);
+        var heldPublic = DpJwkConversion.ToPublicJwk(held.KeyType, held.PublicKey, BobAgreementKid);
+        var otherPublic = DpJwkConversion.ToPublicJwk(KeyType.X25519, other.PublicKey, BobAgreementKid);
+        var packed = await EnvelopeWriter.PackEncryptedAsync(
+            new PackEncryptedParameters(NewMessage(), new[] { heldPublic }, "A256GCM"), new JoseCryptoProvider());
+
+        var resolver = new PlainHandleResolver(new NetDidKeyStoreSecretsResolver(store));
+        var receiver = new DidCommClient(
+            resolver,
+            new NetDidKeyService(new FixtureDidResolver(new Dictionary<string, DidDocument>(StringComparer.Ordinal)
+            {
+                [Bob] = DocumentWithAgreementKey(Bob, documentListsOtherKey ? otherPublic : heldPublic),
+            })),
+            new DidCommOptions());
+
+        var result = await receiver.UnpackAsync(packed);
+
+        result.RecipientKid.Should().Be(BobAgreementKid);
+        resolver.FindCalls.Should().Be(1, "a handle that does not state its key makes the facade ask the resolver once, after decryption");
+        if (documentListsOtherKey)
+            result.RecipientKeyBinding.Should().BeNull();
+        else
+            result.RecipientKeyBinding.Should().NotBeNull();
+    }
+
+    // ── Extractable keys: the handle states its key too ─────────────────────────────────────────
+
+    [Fact]
+    public async Task An_extractable_recipient_key_gets_the_binding_from_the_one_lookup_that_built_its_handle()
+    {
+        const string BobAgreementKid = Bob + "#agree";
+        var pair = new DefaultKeyGenerator().Generate(KeyType.X25519);
+        var resolver = new CountingExtractableResolver(DpJwkConversion.ToPrivateJwk(pair, BobAgreementKid));
+        var packed = await EnvelopeWriter.PackEncryptedAsync(
+            new PackEncryptedParameters(NewMessage(), new[] { DpJwkConversion.ToPublicJwk(KeyType.X25519, pair.PublicKey, BobAgreementKid) }, "A256GCM"),
+            new JoseCryptoProvider());
+        var receiver = new DidCommClient(
+            resolver,
+            new NetDidKeyService(new FixtureDidResolver(new Dictionary<string, DidDocument>(StringComparer.Ordinal)
+            {
+                [Bob] = DocumentWithAgreementKey(Bob, DpJwkConversion.ToPublicJwk(KeyType.X25519, pair.PublicKey, BobAgreementKid)),
+            })),
+            new DidCommOptions());
+
+        var result = await receiver.UnpackAsync(packed);
+
+        result.RecipientKeyBinding.Should().NotBeNull("the document lists the key that decrypted");
+        resolver.FindCalls.Should().Be(1, "the lookup that built the handle also gave its public key");
+    }
+
+    [Fact]
+    public async Task An_extractable_recipient_key_replaced_after_its_handle_was_built_gets_no_binding_for_the_new_key()
+    {
+        const string BobAgreementKid = Bob + "#agree";
+        var a = new DefaultKeyGenerator().Generate(KeyType.X25519);
+        var b = new DefaultKeyGenerator().Generate(KeyType.X25519);
+        var resolver = new CountingExtractableResolver(DpJwkConversion.ToPrivateJwk(a, BobAgreementKid))
+        {
+            // Once the handle has been built from A, the resolver names B for the kid.
+            AfterFind = r => r.Replace(DpJwkConversion.ToPrivateJwk(b, BobAgreementKid)),
+        };
+        var packed = await EnvelopeWriter.PackEncryptedAsync(
+            new PackEncryptedParameters(NewMessage(), new[] { DpJwkConversion.ToPublicJwk(KeyType.X25519, a.PublicKey, BobAgreementKid) }, "A256GCM"),
+            new JoseCryptoProvider());
+        var receiver = new DidCommClient(
+            resolver,
+            new NetDidKeyService(new FixtureDidResolver(new Dictionary<string, DidDocument>(StringComparer.Ordinal)
+            {
+                [Bob] = DocumentWithAgreementKey(Bob, DpJwkConversion.ToPublicJwk(KeyType.X25519, b.PublicKey, BobAgreementKid)),
+            })),
+            new DidCommOptions());
+
+        var result = await receiver.UnpackAsync(packed);
+
+        result.RecipientKid.Should().Be(BobAgreementKid);
+        result.RecipientKeyBinding.Should().BeNull("A decrypted; the document lists B");
+    }
+
+    [Fact]
+    public async Task A_message_no_held_key_opens_never_reads_a_handles_public_key()
+    {
+        // The decoy that stands in for a missing key never decrypts, so the provenance check, the only
+        // reader of a handle's public key, is never reached for it.
+        var store = DelegatingKeyStore.OverNewInMemoryStore();
+        await store.GenerateAsync(Bob + "#agree", KeyType.X25519);
+        var resolver = new PlainHandleResolver(new NetDidKeyStoreSecretsResolver(store), statePublicKey: true);
+        var receiver = new DidCommClient(
+            resolver,
+            new NetDidKeyService(new FixtureDidResolver(new Dictionary<string, DidDocument>(StringComparer.Ordinal))),
+            new DidCommOptions());
+        var forStranger = await PackAnoncryptLabelledAsync(Bob + "#not-held");
+        var wrappedForUs = await PackAnoncryptLabelledAsync(Bob + "#agree");
+
+        var stranger = async () => await receiver.UnpackAsync(forStranger);
+        var heldButNotOurs = async () => await receiver.UnpackAsync(wrappedForUs);
+
+        await stranger.Should().ThrowAsync<CryptoException>();
+        await heldButNotOurs.Should().ThrowAsync<CryptoException>();
+        resolver.PublicKeyReads.Should().Be(0);
+    }
+
+    /// <summary>
+    /// A custom opaque resolver over the key-store adapter. Its key-agreement handles either hide the
+    /// adapter's public key (a plain <see cref="DataProofsDotnet.Jose.Encryption.IEcdhKey"/>) or
+    /// state it while counting the reads. Counts <see cref="ISecretsResolver.FindAsync"/> calls.
+    /// </summary>
+    private sealed class PlainHandleResolver : ISecretsResolver, IOpaqueKeyResolver
+    {
+        private readonly NetDidKeyStoreSecretsResolver _inner;
+        private readonly bool _statePublicKey;
+        private int _findCalls;
+        private int _publicKeyReads;
+
+        public PlainHandleResolver(NetDidKeyStoreSecretsResolver inner, bool statePublicKey = false)
+        {
+            _inner = inner;
+            _statePublicKey = statePublicKey;
+        }
+
+        public int FindCalls => Volatile.Read(ref _findCalls);
+
+        public int PublicKeyReads => Volatile.Read(ref _publicKeyReads);
+
+        public Task<Jwk?> FindAsync(string kid, CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref _findCalls);
+            return _inner.FindAsync(kid, ct);
+        }
+
+        public Task<IReadOnlyList<string>> FindPresentAsync(IEnumerable<string> kids, CancellationToken ct = default)
+            => _inner.FindPresentAsync(kids, ct);
+
+        public Task<NetCrypto.ISigner?> ResolveSignerAsync(string kid, CancellationToken ct = default)
+            => _inner.ResolveSignerAsync(kid, ct);
+
+        public async Task<DataProofsDotnet.Jose.Encryption.IEcdhKey?> ResolveKeyAgreementAsync(string kid, CancellationToken ct = default)
+        {
+            var handle = await _inner.ResolveKeyAgreementAsync(kid, ct);
+            if (handle is null)
+                return null;
+            return _statePublicKey && handle is IEcdhKeyWithPublicKey stating
+                ? new CountingStatingHandle(stating, () => Interlocked.Increment(ref _publicKeyReads))
+                : new PlainHandle(handle);
+        }
+
+        private sealed class PlainHandle(DataProofsDotnet.Jose.Encryption.IEcdhKey inner) : DataProofsDotnet.Jose.Encryption.IEcdhKey
+        {
+            public string Crv => inner.Crv;
+
+            public ValueTask<byte[]> DeriveAsync(ReadOnlyMemory<byte> peerPublicKey, CancellationToken ct = default)
+                => inner.DeriveAsync(peerPublicKey, ct);
+        }
+
+        private sealed class CountingStatingHandle(IEcdhKeyWithPublicKey inner, Action onRead) : IEcdhKeyWithPublicKey
+        {
+            public string Crv => inner.Crv;
+
+            public Jwk PublicKey
+            {
+                get
+                {
+                    onRead();
+                    return inner.PublicKey;
+                }
+            }
+
+            public ValueTask<byte[]> DeriveAsync(ReadOnlyMemory<byte> peerPublicKey, CancellationToken ct = default)
+                => inner.DeriveAsync(peerPublicKey, ct);
+        }
+    }
+
+    /// <summary>
+    /// An extractable resolver holding one private JWK, counting <see cref="FindAsync"/> calls, with a
+    /// hook that runs after each lookup.
+    /// </summary>
+    private sealed class CountingExtractableResolver : ISecretsResolver
+    {
+        private Jwk _jwk;
+        private int _findCalls;
+
+        public CountingExtractableResolver(Jwk privateJwk) => _jwk = privateJwk;
+
+        public Action<CountingExtractableResolver>? AfterFind { get; init; }
+
+        public int FindCalls => Volatile.Read(ref _findCalls);
+
+        public void Replace(Jwk privateJwk) => Volatile.Write(ref _jwk, privateJwk);
+
+        public Task<Jwk?> FindAsync(string kid, CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref _findCalls);
+            var current = Volatile.Read(ref _jwk);
+            var found = string.Equals(current.Kid, kid, StringComparison.Ordinal) ? current : null;
+            AfterFind?.Invoke(this);
+            return Task.FromResult(found);
+        }
+
+        public Task<IReadOnlyList<string>> FindPresentAsync(IEnumerable<string> kids, CancellationToken ct = default)
+        {
+            var kid = Volatile.Read(ref _jwk).Kid;
+            return Task.FromResult<IReadOnlyList<string>>(kids.Where(k => string.Equals(k, kid, StringComparison.Ordinal)).ToArray());
+        }
     }
 
     private static DidDocument DocumentWithAgreementKey(string did, Jwk key)

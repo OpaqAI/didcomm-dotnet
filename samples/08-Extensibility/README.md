@@ -12,7 +12,10 @@ the DI surface.
   questions with PUBLIC-only JWKs (`D` is always null — the custody invariant), while the
   `IOpaqueKeyResolver` half performs the two private-key operations inside the "KMS
   boundary": `ResolveSignerAsync` (JWS signing) and `ResolveKeyAgreementAsync` (an
-  `IEcdhKey` handle deriving the raw shared secret Z). The sample calls both handles
+  `IEcdhKey` handle deriving the raw shared secret Z). The ECDH handle also implements
+  `IEcdhKeyWithPublicKey`: it states the public key it derives with, so after a message
+  decrypts the facade compares that key with Alice's DID document and reports a recipient key
+  binding that always names the key that decrypted. The sample calls both handles
   explicitly, then drives the facade through the same KMS — sign-then-encrypt out
   (`Authenticated`/`NonRepudiation` true at Bob), authcrypt back in (the receive path
   decrypts through the opaque ECDH handle).
@@ -62,9 +65,11 @@ DIDs change every run; the structure is stable:
     ResolveSignerAsync signature bytes = 64
     ResolveKeyAgreementAsync → Crv = X25519
     DeriveAsync shared-secret bytes = 32
+    ECDH handle states its public key, without 'd' = True
     Bob sees Authenticated = True
     Bob sees NonRepudiation = True
     Alice unpacked content = Round trip complete.
+    Alice's recipient key binding names the key that decrypted = True
 
 == Section 2 — The NetCrypto key-store bridge — NetDidKeyStoreSecretsResolver (FR-SEC-04) ==
     Bridge built with kidToAlias mapping = 2 entries

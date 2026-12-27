@@ -128,6 +128,9 @@ internal static class EnvelopeReader
         var shape = new List<LayerShape>();
         bool authenticated = false, nonRepudiation = false, anonymous = false, encrypted = false;
         string? contentEnc = null, keyWrap = null, sigAlg = null, signerKid = null, senderKid = null, recipientKid = null;
+        // The held handle that opened the layer recipientKid came from: set together with it, so for
+        // an anoncrypt(authcrypt) message both describe the inner layer. Never the decoy.
+        DpEnc.IEcdhKey? recipientHandle = null;
         IReadOnlyList<string> allRecipientKids = Array.Empty<string>();
 
         var current = packed;
@@ -261,7 +264,15 @@ internal static class EnvelopeReader
                                 // public key matches the local key's public identity. Unproven means no
                                 // binding — not a rejection: a message encrypted to a still-held,
                                 // rotated-out key stays valid, it just carries no recipient provenance.
-                                var localPublic = await recipientKeys.TryGetPublicIdentityAsync(recipientKid, ct).ConfigureAwait(false);
+                                //
+                                // The local key's public identity comes from the handle that decrypted the
+                                // message when the handle can state it: that is the key that did the work,
+                                // even if another key has replaced it under the alias since. Only a handle
+                                // that cannot say asks the resolver again by kid, which reads whatever key
+                                // the kid names now.
+                                var localPublic = recipientHandle is IEcdhKeyWithPublicKey decrypting
+                                    ? decrypting.PublicKey
+                                    : await recipientKeys.TryGetPublicIdentityAsync(recipientKid, ct).ConfigureAwait(false);
                                 var localThumbprint = localPublic is null ? null : SafeThumbprint(localPublic);
                                 if (localThumbprint is not null
                                     && string.Equals(localThumbprint, captured.PublicKeyThumbprint, StringComparison.Ordinal))
@@ -423,6 +434,7 @@ internal static class EnvelopeReader
                 {
                     DpEnc.JweParseResult jweResult;
                     string? decryptingKid;
+                    DpEnc.IEcdhKey? decryptingKey;
                     IReadOnlyList<string> envelopeKids;
                     try
                     {
@@ -468,6 +480,7 @@ internal static class EnvelopeReader
 
                         var (recipientKey, heldKid) = await ResolveRecipientKeyOrDecoyAsync(recipientKeys, candidateKids, cryptoProvider, ct).ConfigureAwait(false);
                         decryptingKid = heldKid;
+                        decryptingKey = heldKid is null ? null : recipientKey;
                         jweResult = await ParseJweAsync(parseInput, recipientKey, senderLookup, cryptoProvider, ct).ConfigureAwait(false);
                     }
                     catch (DataProofsDotnet.Jose.MalformedJoseException ex)
@@ -539,6 +552,7 @@ internal static class EnvelopeReader
                     contentEnc = jweResult.ContentEncryption;
                     keyWrap = jweResult.Algorithm;
                     recipientKid = jweResult.RecipientKid;
+                    recipientHandle = decryptingKey;
                     // From the peek of the envelope as received: the parser may have seen a reordered
                     // copy (above), and AllRecipientKids reports the envelope's own order.
                     allRecipientKids = envelopeKids;

@@ -54,6 +54,12 @@ public sealed class DelegatingKeyStore : ICapableKeyStore
     public Func<KeyAgreementRequest, CancellationToken, Task>? BeforeDerive { get; set; }
 
     /// <summary>
+    /// Runs after the real store has derived the shared secret and before it is handed back; may
+    /// replace the key, so that the key under the alias is different by the time the message decrypts.
+    /// </summary>
+    public Func<KeyAgreementRequest, CancellationToken, Task>? AfterDerive { get; set; }
+
+    /// <summary>
     /// When set, <see cref="DeriveSharedSecretAsync"/> throws it before returning a task, as a store
     /// whose method is not <c>async</c> does. <see cref="BeforeDerive"/> faults the returned task instead.
     /// </summary>
@@ -201,6 +207,9 @@ public sealed class DelegatingKeyStore : ICapableKeyStore
     {
         if (BeforeDerive is { } before)
             await before(request, ct).ConfigureAwait(false);
-        return await _inner.DeriveSharedSecretAsync(request, ct).ConfigureAwait(false);
+        var secret = await _inner.DeriveSharedSecretAsync(request, ct).ConfigureAwait(false);
+        if (AfterDerive is { } after)
+            await after(request, ct).ConfigureAwait(false);
+        return secret;
     }
 }
