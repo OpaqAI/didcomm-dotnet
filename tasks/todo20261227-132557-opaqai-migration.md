@@ -68,12 +68,12 @@ cannot ship until phase 4 is done.
 - [x] 16. `tasks/` stays as is: dated records.
 
 ### Phase 4: nuget.org (only the owner can sign in; before the 2.0.0 tag)
-- [ ] 17. Add `OpaqAI` as an owner of the six published packages, keep `moisesja`, accept the request.
-- [ ] 18. Create a Trusted Publishing policy: policy owner `OpaqAI`, repository owner `OpaqAI`,
+- [x] 17. Add `OpaqAI` as an owner of the six published packages, keep `moisesja`, accept the request.
+- [x] 18. Create a Trusted Publishing policy: policy owner `OpaqAI`, repository owner `OpaqAI`,
   repository `didcomm-dotnet`, workflow `release.yml`, environment `nuget-release`, scope "Push new
   packages and package versions", glob `DidComm.*`. The scope must allow new packages because of the
   three mediator ids.
-- [ ] 19. Delete the old `moisesja` policy.
+- [x] 19. Delete the old `moisesja` policy.
 - [ ] 20. After 2.0.0: check who owns the three new mediator packages and add the missing co-owner.
   NuGet's page does not say who becomes the owner.
 
@@ -83,7 +83,7 @@ cannot ship until phase 4 is done.
 - [x] 23. Fresh clone with submodules from the new address; old address redirects.
 - [x] 24. Every rewritten link resolves signed out, or is listed with the reason.
 - [x] 25. `git grep moisesja/` outside `tasks/` finds only intended lines.
-- [ ] 26. CI green on the PR, and one manual live-interop run in the new home. The owner merges.
+- [x] 26. CI green on the PR, and one manual live-interop run in the new home. The owner merges.
 
 Trusted Publishing itself cannot be tested before a real release.
 
@@ -105,7 +105,11 @@ to see drafts".
   `OpaqAI/didcomm-dotnet-fixtures`, because it also records the submodule.
 - **Links.** Every rewritten link resolves signed out, with two notes: the new-advisory form asks for
   a sign-in, and dataproofs GHSA-6fxh-mc39-94vc returns 404 because it was never published.
-- **Still open.** Phase 4 (nuget.org, owner only), and step 26: see the PR for CI and live interop.
+- **PR #149** merged 2026-12-27 (`eeeb35d`). CI passed on Ubuntu and Windows, and the manual live
+  interop run 52152982570 passed.
+- **nuget.org.** The owner reported steps 17 to 19 done on 2026-12-27. All six package pages list
+  `moisesja` and `OpaqAI`. The policy itself is visible only to its owner, so it was not checked here.
+- **Still open.** Step 20, after 2.0.0.
 - **Found on the way, not part of this change.** The `main` CI run for the PR #148 merge (52151022625,
   before the transfer) failed one test on Ubuntu:
   `WebSocketAcknowledgementMailboxTests.A_single_FetchAsync_then_an_immediate_container_dispose_...`.
