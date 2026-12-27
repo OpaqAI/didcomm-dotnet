@@ -1626,5 +1626,8 @@ Format per entry:
   stranger's own (here: the decoy key) and let the operation run on, rather than throwing at the
   fault. Test parity as a matrix: the same input in every key state against the absent-key state,
   with inputs the later checks refuse (malformed, header-refused) as well as well-formed ones, and
-  count the outward calls (DID resolutions, store calls), not just the exception. See [[L-026]],
-  [[L-077]], [[L-091]].
+  count the outward calls (DID resolutions, store calls), not just the exception. Run it on more than
+  one curve and with more than one held key, and fault a getter on a later read as well as the first:
+  the adversarial pass found the third-party parser reads the curve up to three times per pass and
+  chooses the key by the first answer, and that a failed lookup of one held key blocked a message
+  another held key opens. See [[L-026]], [[L-077]], [[L-091]].

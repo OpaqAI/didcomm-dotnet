@@ -476,6 +476,32 @@ public sealed class KeyStoreAdapterFacadeTests
         return (failure, world.DidResolutions - resolutionsBefore, world.Store.DeriveCalls - derivesBefore);
     }
 
+    [Theory]
+    [InlineData("anoncrypt")]
+    [InlineData("authcrypt")]
+    public async Task A_message_to_two_held_keys_opens_with_the_second_when_the_store_cannot_hand_over_the_first(string kind)
+    {
+        // Bob publishes two agreement keys, so a message to him is encrypted to both (FR-ENC-19). When the
+        // store's lookup of the first key fails, unpack decrypts once with the second, as a receiver that
+        // does not hold the first would (PR #148 review round 2, decided by the owner).
+        var world = await World.CreateAsync(bobHasSecondAgreementKey: true);
+        var packed = kind == "authcrypt"
+            ? (await world.Client.PackEncryptedAsync(NewMessage(), new PackEncryptedOptions(Recipients: new[] { Bob }, From: Alice))).Message
+            : await world.PackAnoncryptToBobAsync();
+        var lookedUp = new List<string>();
+        world.Store.BeforeGetInfo = (alias, _) =>
+        {
+            lookedUp.Add(alias);
+            return alias == World.BobAgreementKid ? throw Fault("store-timeout") : Task.CompletedTask;
+        };
+
+        var opened = await world.Client.UnpackAsync(packed, CancellationToken.None);
+
+        opened.AllRecipientKids.Should().Equal(World.BobAgreementKid, World.BobSecondAgreementKid);
+        lookedUp.Should().Equal(World.BobAgreementKid, World.BobSecondAgreementKid);
+        opened.RecipientKid.Should().Be(World.BobSecondAgreementKid);
+    }
+
     [Fact]
     public async Task Unpack_cancelled_by_the_caller_while_a_handle_reads_its_curve_surfaces_as_cancellation()
     {
@@ -1343,6 +1369,7 @@ public sealed class KeyStoreAdapterFacadeTests
         public const string AliceAgreementKid = Alice + "#agree";
         public const string BobSigningKid = Bob + "#sign";
         public const string BobAgreementKid = Bob + "#agree";
+        public const string BobSecondAgreementKid = Bob + "#agree-2";
 
         private readonly CountingDidResolver _didResolver;
 
@@ -1376,18 +1403,21 @@ public sealed class KeyStoreAdapterFacadeTests
         public static async Task<World> CreateAsync(
             KeyType aliceSigning = KeyType.Ed25519,
             KeyType aliceAgreement = KeyType.X25519,
-            KeyType bobAgreement = KeyType.X25519)
+            KeyType bobAgreement = KeyType.X25519,
+            bool bobHasSecondAgreementKey = false)
         {
             var store = DelegatingKeyStore.OverNewInMemoryStore();
             var aliceSign = await store.GenerateAsync(AliceSigningKid, aliceSigning);
             var aliceAgree = await store.GenerateAsync(AliceAgreementKid, aliceAgreement);
             var bobSign = await store.GenerateAsync(BobSigningKid, KeyType.Ed25519);
-            var bobAgree = await store.GenerateAsync(BobAgreementKid, bobAgreement);
+            var bobAgree = new List<StoredKeyInfo> { await store.GenerateAsync(BobAgreementKid, bobAgreement) };
+            if (bobHasSecondAgreementKey)
+                bobAgree.Add(await store.GenerateAsync(BobSecondAgreementKid, bobAgreement));
 
             var docs = new Dictionary<string, DidDocument>(StringComparer.Ordinal)
             {
                 [Alice] = Document(Alice, aliceSign, aliceAgree),
-                [Bob] = Document(Bob, bobSign, bobAgree),
+                [Bob] = Document(Bob, bobSign, bobAgree.ToArray()),
             };
             return new World(store, new CountingDidResolver(new FixtureDidResolver(docs)));
         }
@@ -1395,14 +1425,21 @@ public sealed class KeyStoreAdapterFacadeTests
         public async Task<string> PackAnoncryptToBobAsync()
             => (await Client.PackEncryptedAsync(NewMessage(), new PackEncryptedOptions(Recipients: new[] { Bob }))).Message;
 
-        private static DidDocument Document(string did, StoredKeyInfo signing, StoredKeyInfo agreement)
+        private static DidDocument Document(string did, StoredKeyInfo signing, params StoredKeyInfo[] agreements)
         {
+            var methods = new JsonArray(Method(did, signing));
+            var keyAgreement = new JsonArray();
+            foreach (var agreement in agreements)
+            {
+                methods.Add(Method(did, agreement));
+                keyAgreement.Add(agreement.Alias);
+            }
             var json = new JsonObject
             {
                 ["id"] = did,
                 ["authentication"] = new JsonArray(signing.Alias),
-                ["keyAgreement"] = new JsonArray(agreement.Alias),
-                ["verificationMethod"] = new JsonArray(Method(did, signing), Method(did, agreement)),
+                ["keyAgreement"] = keyAgreement,
+                ["verificationMethod"] = methods,
             };
             return DidDocumentSerializer.Deserialize(json.ToJsonString())!;
         }

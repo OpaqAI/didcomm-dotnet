@@ -241,12 +241,18 @@ by its sender alone.
   without the key got the parser's refusal: `MalformedMessageException` for an `apu` that is not
   base64url or for a `crit` header, or `CryptoException` with the parser's own message for an `apv`
   that does not match the recipients or for an authcrypt `apu` that is not its `skid`. On authcrypt
-  the holder also skipped the lookup of the sender's DID that a receiver without the key makes. Now,
-  after such a fault, the layer is decrypted with the same throwaway decoy key a receiver without
-  the key uses. The parser runs every check and the sender lookup, and the unpack ends exactly as it
-  does for that receiver. A well-formed message still fails as the uniform `CryptoException`, with
-  the fault as inner, as it already did after a fault of the key agreement. Only your own
-  cancellation still cancels the unpack. A key-agreement handle's curve is now also read once per
+  the holder also skipped the lookup of the sender's DID that a receiver without the key makes. Now
+  a failed lookup counts as a key that is not held: unpack decrypts with the next key you hold that
+  the message names, and when there is none, with the same throwaway decoy key a receiver without
+  the key uses. After a curve fault it uses that decoy. The parser runs every check and the sender
+  lookup, and the unpack ends exactly as it does for that receiver. A well-formed message no key
+  opens still fails as the uniform `CryptoException`, with the fault as inner, as it already did
+  after a fault of the key agreement. Only your own cancellation still cancels the unpack.
+  A message encrypted to two of your keys (FR-ENC-19 encrypts to every `keyAgreement` key) therefore
+  opens with the second when the store cannot hand over the first; it used to fail. A fault of the
+  first key's curve or key agreement still fails it: that comes after decryption with the key has
+  begun, and moving on would mean decrypting again and, on authcrypt, looking up the sender's DID
+  again. A key-agreement handle's curve is now also read once per
   message: the parser reads it several times and chooses the key by the first answer, so a custom
   handle whose curve failed or changed after that first read failed the parser's curve checks on
   P-256, P-384 and P-521, with a curve-mismatch message a receiver without the key never gets. Such a

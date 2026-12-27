@@ -504,17 +504,18 @@ internal static class EnvelopeReader
                         jweResult = await ParseJweAsync(parseInput, heldKeyForParser ?? recipientKey, senderLookup, cryptoProvider, ct).ConfigureAwait(false);
                     }
                     catch (DataProofsDotnet.Jose.JoseCryptoException ex) when (ex.Message == UndecryptableJwe
-                        && (lookupFault ?? heldKeyForParser?.Fault) is { } keyFault)
+                        && (heldKeyForParser?.Fault ?? lookupFault) is { } keyFault)
                     {
                         // Only a holder reaches its key's lookup, curve and key agreement, so a fault in
                         // any of them must end the unpack as for a stranger, or a sender could tell the two
                         // apart (L-026). After the fault the parse ran on as a stranger's does: with the
-                        // decoy after a lookup or curve fault, and to its uniform failure after a fault of
-                        // the key agreement, the last step that depends on the envelope. So whatever the
-                        // parser threw is the stranger's exception, mapped by the catches below: its own
-                        // rejection of a malformed envelope, or its refusal of a header. Only the uniform
-                        // failure is taken here, to keep the key's fault inside it for diagnosis; the type
-                        // and the message stay the stranger's.
+                        // next held key or the decoy after a lookup fault, with the decoy after a curve
+                        // fault, and to its uniform failure after a fault of the key agreement, the last
+                        // step that depends on the envelope. So whatever the parser threw is the
+                        // stranger's exception, mapped by the catches below: its own rejection of a
+                        // malformed envelope, or its refusal of a header. Only the uniform failure is taken
+                        // here, to keep the fault inside it for diagnosis (the key's own, else the first
+                        // failed lookup's); the type and the message stay the stranger's.
                         throw new CryptoException(UndecryptableJwe, keyFault);
                     }
                     catch (DataProofsDotnet.Jose.MalformedJoseException ex)
@@ -633,9 +634,9 @@ internal static class EnvelopeReader
     }
 
     /// <summary>
-    /// Resolve the ECDH key-agreement handle the encrypt layer is decrypted with: the first held
-    /// recipient kid's handle (opaque or extractable), or — when none is held or usable — a throwaway
-    /// decoy on a supported curve. The decoy keeps the per-layer work constant whether or not the
+    /// Resolve the ECDH key-agreement handle the encrypt layer is decrypted with: the handle (opaque or
+    /// extractable) of the first held recipient kid the resolver hands one over for, or — when none is
+    /// held or usable — a throwaway decoy on a supported curve. The decoy keeps the per-layer work constant whether or not the
     /// agent holds a recipient key (dataproofs #12); the parser additionally swaps in its own
     /// work-curve decoy when this handle's curve doesn't match the envelope, so the decoy here only
     /// needs to exist, not to match.
@@ -643,7 +644,7 @@ internal static class EnvelopeReader
     /// <returns>
     /// The handle plus the kid it belongs to — <c>null</c> for the decoy, which no real envelope can
     /// open, so a successful decrypt on a null kid fails the caller's recipient-label check — and the
-    /// fault of a held kid's lookup, if one failed: the decoy is returned then too.
+    /// first fault of a held kid's lookup, if one failed on the way.
     /// </returns>
     private static async Task<(DpEnc.IEcdhKey Key, string? Kid, Exception? LookupFault)> ResolveRecipientKeyOrDecoyAsync(
         KeyOperationResolver recipientKeys,
@@ -665,6 +666,7 @@ internal static class EnvelopeReader
         // report the earlier entry while we recorded the later one — a false rejection by the
         // recipient-label check below, on a legitimate message.
         var held = heldKids.Count == 0 ? null : new HashSet<string>(heldKids, StringComparer.Ordinal);
+        Exception? lookupFault = null;
         if (held is not null)
         {
             foreach (var kid in recipientKids)
@@ -679,17 +681,19 @@ internal static class EnvelopeReader
                 catch (Exception ex) when (!IsCallerCancellation(ex, ct))
                 {
                     // Only a held kid is looked up here, so whatever this lookup throws only a holder can
-                    // see (L-026). Stop here, as before, and decrypt with the decoy, as for a kid that is
-                    // not held: the parser then checks the whole envelope and fails as it does for a
-                    // stranger. The JWE branch keeps the fault inside the uniform failure.
-                    return (NewDecoyKey(cryptoProvider), null, ex);
+                    // see (L-026). Go on as for a kid that is not held, as for one whose key cannot agree
+                    // (a null handle): the next held kid the envelope names, else the decoy, with which
+                    // the parser checks the whole envelope and fails as it does for a stranger. The JWE
+                    // branch keeps the first fault inside the uniform failure.
+                    lookupFault ??= ex;
+                    continue;
                 }
                 if (handle is not null)
-                    return (handle, kid, null);
+                    return (handle, kid, lookupFault);
             }
         }
 
-        return (NewDecoyKey(cryptoProvider), null, null);
+        return (NewDecoyKey(cryptoProvider), null, lookupFault);
     }
 
     /// <summary>

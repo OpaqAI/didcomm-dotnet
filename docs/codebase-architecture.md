@@ -294,14 +294,16 @@ that every grantee references its granter directly (pack pins direct references 
    rejection so a peer cannot distinguish the cause. Inside, a fault of a DID resolver, secrets
    resolver or key store that unpack calls (the `from_prior` signer lookup included) comes out in
    the typed hierarchy (FR-API-07). On an encrypted layer, any fault while a held recipient key is
-   looked up or used, whatever its type, ends the unpack as it ends for an unheld key. After a
-   fault of the lookup, or of the handle's curve (the JWE parser reads a held key through an
+   looked up or used, whatever its type, ends the unpack as it ends for an unheld key. A failed
+   lookup counts as a key not held: the next held kid the envelope names is looked up, else the
+   decoy is used. After a fault of the handle's curve (the JWE parser reads a held key through an
    internal wrapper in `EnvelopeReader` that records the fault and reads the curve only once), the
-   layer is decrypted with the same decoy an unheld key gets, so the parser still checks the whole
-   envelope and refuses a malformed one with its own error. A fault of the key agreement comes
-   after the parser's last check of the envelope, and the wrapper hands it to the parser as its
-   uniform failure. A well-formed layer then fails as the same `CryptoException`, the fault kept
-   inside it for diagnosis. After decryption, a resolver fault while the message's keys are
+   layer is decrypted with the same decoy an unheld key gets. Either way the parser still checks
+   the whole envelope and refuses a malformed one with its own error. A fault of the key agreement
+   comes after the parser's last check of the envelope, and the wrapper hands it to the parser as
+   its uniform failure. A well-formed layer no key opens then fails as the same `CryptoException`,
+   the fault kept inside it for diagnosis. A curve or key-agreement fault is not retried with
+   another held kid: that would mean a second parse, and on authcrypt a second sender lookup. After decryption, a resolver fault while the message's keys are
    authorized (FR-CONSIST-06) is a `ConsistencyException`. Only the
    caller's own cancellation, decided by its token, surfaces as `OperationCanceledException`
    (#146).

@@ -751,6 +751,62 @@ public sealed class EnvelopeReaderTests
         handle.Reads.Should().Be(1);
     }
 
+    [Theory]
+    [InlineData("well-formed", "works")]
+    [InlineData("well-formed", "lookup-fails")]
+    [InlineData("well-formed", "cannot-agree")]
+    [InlineData("apu-not-base64url", "works")]
+    [InlineData("apu-not-base64url", "lookup-fails")]
+    public async Task When_the_first_held_kids_lookup_fails_the_next_held_kid_the_message_names_is_used(string envelope, string secondKey)
+    {
+        // The message names two keys the receiver holds. When the store cannot hand over the first one's
+        // key, unpack goes on to the second, as it does for a first key that cannot agree, and ends as a
+        // receiver without the first key does (PR #148 review round 2, decided by the owner).
+        var k1 = TestKeyMaterial.Generate(KeyType.X25519, "did:example:bob#k1");
+        var k2 = TestKeyMaterial.Generate(KeyType.X25519, "did:example:bob#k2");
+        var packed = await EnvelopeWriter.PackEncryptedAsync(
+            new PackEncryptedParameters(EmptyMessage(), new[] { k1.PublicJwk, k2.PublicJwk }, "A256GCM"), _crypto);
+        if (envelope == "apu-not-base64url")
+            packed = WithProtectedHeaderMember(packed, "apu", "not base64url!");
+        var k1Fault = new InvalidOperationException("the store's backend for k1 is down");
+        var k2Fault = new InvalidOperationException("the store's backend for k2 is down");
+        Func<Task<DpEnc.IEcdhKey?>> k2Lookup = secondKey switch
+        {
+            "works" => () => Task.FromResult<DpEnc.IEcdhKey?>(k2.PrivateJwk.ToEcdhKey(_crypto)),
+            "lookup-fails" => () => Task.FromException<DpEnc.IEcdhKey?>(k2Fault),
+            "cannot-agree" => () => Task.FromResult<DpEnc.IEcdhKey?>(null),
+            _ => throw new ArgumentOutOfRangeException(nameof(secondKey)),
+        };
+        var holder = new LookupResolver(new Dictionary<string, Func<Task<DpEnc.IEcdhKey?>>>
+        {
+            [k1.PublicJwk.Kid!] = () => Task.FromException<DpEnc.IEcdhKey?>(k1Fault),
+            [k2.PublicJwk.Kid!] = k2Lookup,
+        });
+        var withoutK1 = new LookupResolver(new Dictionary<string, Func<Task<DpEnc.IEcdhKey?>>>
+        {
+            [k2.PublicJwk.Kid!] = k2Lookup,
+        });
+
+        UnpackResult Unpack(ISecretsResolver secrets)
+            => EnvelopeReaderTestRunner.Unpack(packed, secrets, senderLookup: null, signerLookup: null, _crypto);
+
+        if (envelope == "well-formed" && secondKey == "works")
+        {
+            Unpack(holder).RecipientKid.Should().Be(k2.PublicJwk.Kid);
+            Unpack(withoutK1).RecipientKid.Should().Be(k2.PublicJwk.Kid);
+            holder.Lookups.Should().Equal(k1.PublicJwk.Kid, k2.PublicJwk.Kid);
+            return;
+        }
+        var stranger = Failure(() => Unpack(withoutK1));
+        var held = Failure(() => Unpack(holder));
+        held.GetType().Should().Be(stranger.GetType());
+        held.Message.Should().Be(stranger.Message);
+        if (envelope == "well-formed")
+            held.InnerException.Should().BeSameAs(k1Fault, "the first failed lookup stays readable for diagnosis");
+        else
+            held.Should().BeOfType<MalformedMessageException>();
+    }
+
     private static Exception Failure(Action unpack)
     {
         try
@@ -809,6 +865,26 @@ public sealed class EnvelopeReaderTests
         public Task<ISigner?> ResolveSignerAsync(string kid, CancellationToken ct = default) => Task.FromResult<ISigner?>(null);
         public Task<DpEnc.IEcdhKey?> ResolveKeyAgreementAsync(string kid, CancellationToken ct = default)
             => Task.FromResult<DpEnc.IEcdhKey?>(kid == _kid ? _handle : null);
+    }
+
+    // Reports every kid in its table as held; each key-agreement lookup runs that kid's entry. Records the
+    // kids looked up, in order.
+    private sealed class LookupResolver : ISecretsResolver, IOpaqueKeyResolver
+    {
+        private readonly IReadOnlyDictionary<string, Func<Task<DpEnc.IEcdhKey?>>> _lookups;
+        private readonly List<string> _looked = new();
+        public LookupResolver(IReadOnlyDictionary<string, Func<Task<DpEnc.IEcdhKey?>>> lookups) => _lookups = lookups;
+
+        public IReadOnlyList<string> Lookups => _looked;
+        public Task<Jwk?> FindAsync(string kid, CancellationToken ct = default) => Task.FromResult<Jwk?>(null);
+        public Task<IReadOnlyList<string>> FindPresentAsync(IEnumerable<string> kids, CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<string>>(kids.Where(_lookups.ContainsKey).ToArray());
+        public Task<ISigner?> ResolveSignerAsync(string kid, CancellationToken ct = default) => Task.FromResult<ISigner?>(null);
+        public Task<DpEnc.IEcdhKey?> ResolveKeyAgreementAsync(string kid, CancellationToken ct = default)
+        {
+            _looked.Add(kid);
+            return _lookups.TryGetValue(kid, out var lookup) ? lookup() : Task.FromResult<DpEnc.IEcdhKey?>(null);
+        }
     }
 
     // A handle whose curve is right on the first read; after it, each read throws (later is null) or
