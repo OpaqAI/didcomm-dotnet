@@ -23,7 +23,7 @@ If you find an apparent contradiction between the PRD and the spec, raise it as 
 ```bash
 # --recurse-submodules pulls the didcomm-dotnet-fixtures interop suite (PRD §13.3);
 # after a plain clone, run `git submodule update --init` instead.
-git clone --recurse-submodules https://github.com/moisesja/didcomm-dotnet.git
+git clone --recurse-submodules https://github.com/OpaqAI/didcomm-dotnet.git
 cd didcomm-dotnet
 
 dotnet restore
@@ -48,7 +48,7 @@ Your editor should pick these up automatically.
 
 ## Testing conventions
 
-Tests use **xUnit** with **AwesomeAssertions** for assertions and **NSubstitute** for mocking, matching the conventions in the sibling [NetDid](https://github.com/moisesja/net-did) project. AwesomeAssertions is the Apache-2.0 fork of FluentAssertions. Its API is the same, with `using AwesomeAssertions;` in place of `using FluentAssertions;`. Don't add FluentAssertions 8 or later: it is under a commercial license (#77).
+Tests use **xUnit** with **AwesomeAssertions** for assertions and **NSubstitute** for mocking, matching the conventions in the sibling [NetDid](https://github.com/OpaqAI/net-did) project. AwesomeAssertions is the Apache-2.0 fork of FluentAssertions. Its API is the same, with `using AwesomeAssertions;` in place of `using FluentAssertions;`. Don't add FluentAssertions 8 or later: it is under a commercial license (#77).
 
 ### Naming
 
@@ -70,7 +70,7 @@ Test file structure mirrors `src/` — e.g., `src/DidComm.Core/Envelopes/Anoncry
 
 ### Interop fixtures
 
-Cryptographic correctness is gated by the DIDComm v2.1 **Appendix A/B/C** test vectors plus harvested vectors from the reference implementations in Python, JVM, and Rust. These live in a separate [`didcomm-dotnet-fixtures`](https://github.com/moisesja/didcomm-dotnet-fixtures) repository wired in as a git submodule. See PRD §13.
+Cryptographic correctness is gated by the DIDComm v2.1 **Appendix A/B/C** test vectors plus harvested vectors from the reference implementations in Python, JVM, and Rust. These live in a separate [`didcomm-dotnet-fixtures`](https://github.com/OpaqAI/didcomm-dotnet-fixtures) repository wired in as a git submodule. See PRD §13.
 
 Every new envelope code path **MUST** be covered by at least one fixture before it merges. The data-driven runner in `tests/DidComm.InteropTests` enumerates fixtures as xUnit theories so coverage gaps fail CI loudly.
 

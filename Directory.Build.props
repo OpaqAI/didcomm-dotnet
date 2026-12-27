@@ -22,8 +22,8 @@
     <Company>didcomm-dotnet contributors</Company>
     <Copyright>Copyright (c) 2026 Moises E Jaramillo and didcomm-dotnet contributors</Copyright>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
-    <PackageProjectUrl>https://github.com/moisesja/didcomm-dotnet</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/moisesja/didcomm-dotnet</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/OpaqAI/didcomm-dotnet</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/OpaqAI/didcomm-dotnet</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageTags>didcomm;didcomm-v2;did;decentralized-identity;ssi;jwe;jws;messaging;dif</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>

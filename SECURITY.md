@@ -18,7 +18,7 @@ Once `v1.0.0` ships, the most recent minor release will receive security fixes; 
 
 ### How to report
 
-1. Use GitHub's [private vulnerability reporting](https://github.com/moisesja/didcomm-dotnet/security/advisories/new), or email the maintainer privately.
+1. Use GitHub's [private vulnerability reporting](https://github.com/OpaqAI/didcomm-dotnet/security/advisories/new), or email the maintainer privately.
 2. Include:
    - A description of the vulnerability and its impact
    - Steps to reproduce (a failing test or fixture is ideal)

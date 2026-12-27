@@ -290,6 +290,22 @@ race above stayed open for it. The review on PR #148 found this. Now the lookup 
 decryption decides on its own: a JWK without its public half gets no binding, and the kid is not
 looked up again.
 
+### Changed — the repository moved to OpaqAI
+
+- The repository moved from `github.com/moisesja/didcomm-dotnet` to
+  [`github.com/OpaqAI/didcomm-dotnet`](https://github.com/OpaqAI/didcomm-dotnet), sponsored by OpaqAI.
+  The interop fixtures moved with it, to
+  [`OpaqAI/didcomm-dotnet-fixtures`](https://github.com/OpaqAI/didcomm-dotnet-fixtures).
+- **What you may need to update.** Old clone URLs redirect, but old issue links may return 404 to
+  signed-out visitors. Point an existing clone at the new address with
+  `git remote set-url origin https://github.com/OpaqAI/didcomm-dotnet.git`, then run
+  `git submodule sync`.
+- From this release on, the packages' project, repository and SourceLink addresses name the new
+  location. Packages already published keep the old one.
+- Security reports go through GitHub private vulnerability reporting, which is now switched on;
+  `SECURITY.md` already pointed there.
+- Nothing else changes: package ids, namespaces, public API, license and copyright are the same.
+
 ### Changed — the recipient client gets past messages that do not open: it remembers them, opens up to sixteen of a delivery at once with no time limit per message, reserves every unpack, says which failed items a host must leave queued (`PickupItem.Inconclusive`), and the live stream schedules with its own timers (FR-PICK-11, #111; epic #88)
 
 **`DidComm.Core`: sender and signer keys are resolved asynchronously and honour cancellation.**
@@ -2643,7 +2659,7 @@ deferred to #111 are checked in skipped, their skip reason naming #111. Fix roun
       other; the blocked thread itself is the resolver's until it returns (blocking host code cannot
       be bounded).
 - **Known limits with slow senders, deferred to #111** (slow-sender hardening,
-  https://github.com/moisesja/didcomm-dotnet/issues/111; owner decision on #88, 2026-11-14). The
+  https://github.com/OpaqAI/didcomm-dotnet/issues/111; owner decision on #88, 2026-11-14). The
   budget bounds one delivery; these are about what it does not bound. Their reproductions are
   checked in as skipped tests naming #111. None loses a message.
   - **Slow messages are not remembered between fetches (ADV3-6, Medium).** A fetch of slow
@@ -2673,7 +2689,7 @@ deferred to #111 are checked in skipped, their skip reason naming #111. Fix roun
     at and above the interval, failed and timed-out steps, and an interval shorter than
     `RequestTimeout` (`PickupClientLiveSchedulingTests`).
   - **Found by the scoped break-it pass on the R1-1 fix (ADV-5); owner decision on #88
-    (https://github.com/moisesja/didcomm-dotnet/issues/88#issuecomment-6887124928):**
+    (https://github.com/OpaqAI/didcomm-dotnet/issues/88#issuecomment-6887124928):**
     - **Fixed before release — a clock step back could make a draining stream spin (ADV5-1, Low,
       introduced by the R1-1 fix).** After a failed step, a host clock stepped back into the
       back-off while a recovery drain ran left the drain gated by that back-off and the loop
@@ -2833,8 +2849,8 @@ gate (#98), Coordinate Mediation 2.0 (#99) and Pickup 4.0 (#100).
   thread.
 - **Direct push is deferred to #110.** The spec's optional third delivery step — pushing a stored
   message to an endpoint the host registered for its recipient — is not in this release, by [owner
-  decision](https://github.com/moisesja/didcomm-dotnet/issues/88#issuecomment-6871566704); it is
-  tracked in [#110](https://github.com/moisesja/didcomm-dotnet/issues/110). A host can push
+  decision](https://github.com/OpaqAI/didcomm-dotnet/issues/88#issuecomment-6871566704); it is
+  tracked in [#110](https://github.com/OpaqAI/didcomm-dotnet/issues/110). A host can push
   forwarded messages itself through its own `IForwardSink` (the #90 seam, with
   `AddRoutingMediator()`; `AddMediator()` refuses a host sink).
 - **Start-up checks** (FR-MED-07). In a generic host (`WebApplication`, `Host`) a hosted service
@@ -4371,7 +4387,7 @@ replay admission.
   public API and wire output do not change, and package validation is clean against 1.5.0.
   `DataProofsDotnet.Jose` has no source change in this release, and `DataProofsDotnet.Core` only
   adds an option that does nothing unless set. The advisory fixed in 2.0.0
-  ([GHSA-6fxh-mc39-94vc](https://github.com/moisesja/dataproofs-dotnet/security/advisories/GHSA-6fxh-mc39-94vc))
+  ([GHSA-6fxh-mc39-94vc](https://github.com/OpaqAI/dataproofs-dotnet/security/advisories/GHSA-6fxh-mc39-94vc))
   affects RDFC and bbs-2023 proofs, which didcomm does not use, so this is not a security update
   for didcomm.
 - **Releases publish through NuGet Trusted Publishing.** `release.yml` no longer reads a stored API
@@ -4803,7 +4819,7 @@ Two timing and misconfiguration notes from the #77 adversarial review, both meas
 ### Added — standalone fixture repo, cross-implementation harvest, published vectors (FR-IX-03/06/07/09, §13.3)
 
 - Fixtures moved out of the test tree into the standalone
-  [didcomm-dotnet-fixtures](https://github.com/moisesja/didcomm-dotnet-fixtures) repository,
+  [didcomm-dotnet-fixtures](https://github.com/OpaqAI/didcomm-dotnet-fixtures) repository,
   consumed as a git submodule at `tests/DidComm.InteropTests/fixtures` (the overdue Phase 0
   migration; PRD §13.3). CI and release checkouts init submodules.
 - 68 fixture manifests: the spec-v2.1 baseline plus static inbound vectors harvested from
@@ -5617,7 +5633,7 @@ contract (FR-ID-10) requires. DidComm is the foundation library that references
 
 ### Added — Opaque (non-extractable) signing & key agreement (`feat/opaque-keystore-crypto-45`)
 
-Closes **#45** (depends on, and ships after, `moisesja/dataproofs-dotnet#13`). DIDComm can now sign and
+Closes **#45** (depends on, and ships after, `OpaqAI/dataproofs-dotnet#13`). DIDComm can now sign and
 decrypt with private keys that **never leave a secure boundary** — HSM, cloud KMS, OS keychain, MPC, or
 a `NetCrypto.IKeyStore` — instead of requiring an extractable private `Jwk`. This unblocks
 non-extractable custody for downstream consumers (e.g. net-wallet-sdk's Messaging phase) whose invariant
@@ -5707,7 +5723,7 @@ caught — and the fix folds in — two further residuals.
 - **Root cause tracked upstream.** The local-crypto gap originates in `JweParser.Parse` /
   `FindPresent` (DataProofsDotnet.Jose), which fast-fails before ECDH when no recipient kid is held.
   The floor is a compensating edge control; the durable constant-time-recipient-selection fix is filed
-  upstream (`moisesja/dataproofs-dotnet#12`) and tracked here in #42.
+  upstream (`OpaqAI/dataproofs-dotnet#12`) and tracked here in #42.
 
 ### Security — protocol & transport hardening (`feat/security-protocol-hardening`)
 
@@ -7129,16 +7145,16 @@ Release` with TRX + cobertura coverage upload (NFR-08 scaffold).
 ### Upstream coordination
 
 - Filed and closed five net-did issues that defined the SSI crypto substrate
-  net-did 1.3.0 ships: moisesja/net-did#60 (raw ECDH), #61 (P-521), #62 (ECDSA
+  net-did 1.3.0 ships: OpaqAI/net-did#60 (raw ECDH), #61 (P-521), #62 (ECDSA
   IEEE P1363 format), #63 (off-curve EC point rejection — invalid-curve
   defense), #64 (Concat KDF).
 
-[Unreleased]: https://github.com/moisesja/didcomm-dotnet/compare/v1.5.1...HEAD
-[1.5.1]: https://github.com/moisesja/didcomm-dotnet/compare/v1.5.0...v1.5.1
-[1.5.0]: https://github.com/moisesja/didcomm-dotnet/compare/v1.4.1...v1.5.0
-[1.4.1]: https://github.com/moisesja/didcomm-dotnet/compare/v1.4.0...v1.4.1
-[1.4.0]: https://github.com/moisesja/didcomm-dotnet/compare/v1.3.0...v1.4.0
-[1.3.0]: https://github.com/moisesja/didcomm-dotnet/compare/v1.2.0...v1.3.0
-[1.2.0]: https://github.com/moisesja/didcomm-dotnet/compare/v1.1.0...v1.2.0
-[1.1.0]: https://github.com/moisesja/didcomm-dotnet/compare/v1.0.0...v1.1.0
-[0.1.0-preview.1]: https://github.com/moisesja/didcomm-dotnet/releases/tag/v0.1.0-preview.1
+[Unreleased]: https://github.com/OpaqAI/didcomm-dotnet/compare/v1.5.1...HEAD
+[1.5.1]: https://github.com/OpaqAI/didcomm-dotnet/compare/v1.5.0...v1.5.1
+[1.5.0]: https://github.com/OpaqAI/didcomm-dotnet/compare/v1.4.1...v1.5.0
+[1.4.1]: https://github.com/OpaqAI/didcomm-dotnet/compare/v1.4.0...v1.4.1
+[1.4.0]: https://github.com/OpaqAI/didcomm-dotnet/compare/v1.3.0...v1.4.0
+[1.3.0]: https://github.com/OpaqAI/didcomm-dotnet/compare/v1.2.0...v1.3.0
+[1.2.0]: https://github.com/OpaqAI/didcomm-dotnet/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/OpaqAI/didcomm-dotnet/compare/v1.0.0...v1.1.0
+[0.1.0-preview.1]: https://github.com/OpaqAI/didcomm-dotnet/releases/tag/v0.1.0-preview.1
