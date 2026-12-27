@@ -59,6 +59,12 @@ internal static class EnvelopeReader
     /// </summary>
     private const string UndecryptableJwe = "JWE could not be decrypted.";
 
+    /// <summary>
+    /// What unpack reports when a fault (not a typed failure) stopped a key of a decrypted message from
+    /// being checked against its DID document (FR-CONSIST-06). Names no wire value (#116).
+    /// </summary>
+    private const string KeysNotAuthorizable = "A key of this message could not be checked against its DID document (FR-CONSIST-06).";
+
     /// <summary>Unpack <paramref name="packed"/> into its inner plaintext + metadata.</summary>
     /// <param name="packed">A packed DIDComm message: plaintext JWM, signed JWS, or encrypted JWE.</param>
     /// <param name="recipientKeys">Resolves the recipient ECDH key-agreement handle (opaque or extractable) for the decrypt path, and answers held-ness for recipient selection.</param>
@@ -223,81 +229,98 @@ internal static class EnvelopeReader
                     // kept verbatim for custom key services without the binding capability. No strong
                     // provenance is attached on that path.
                     VerifiedKeyBinding? senderBinding = null, signerBinding = null, recipientBinding = null;
-                    if (bindingContext is { ProvenanceCapable: true })
+
+                    // Every check below can resolve a DID, and a resolver fails in ways of its own: a
+                    // did:web host that does not answer (HttpRequestException), or one that hangs until
+                    // the resolver's own timeout (TaskCanceledException while the caller's token is
+                    // live). Such a fault means a key could not be authorized, so it is the same
+                    // rejection as a key that is not authorized: ConsistencyException, with the fault as
+                    // the inner exception, never a raw exception from UnpackAsync (FR-API-07). A fault
+                    // never counts as authorized. Typed failures (a DID that does not resolve, a key that
+                    // is not authorized) keep their type, and only the caller's own cancellation
+                    // propagates (L-077). The message names no wire value (#116).
+                    try
                     {
-                        if (senderKid is not null)
+                        if (bindingContext is { ProvenanceCapable: true })
                         {
-                            // Fail closed: crypto surfaced an authenticated skid, so this operation's
-                            // sender lookup must have captured its binding — a miss means the key the
-                            // JOSE layer used cannot be tied to any resolved document.
-                            var captured = bindingContext.GetCaptured(senderKid, VerificationRelationship.KeyAgreement)
-                                ?? throw new ConsistencyException(
-                                    $"No same-document key binding was captured for authcrypt sender '{senderKid}' (FR-CONSIST-06, #56).");
-                            if (message.From is not null)
-                                AddressingConsistency.CheckCapturedBindingAuthorized(message.From, captured);
-                            // AuthorizedForDid records whether the controller rule actually ran: with no
-                            // plaintext 'from' there is no asserted identity to authorize against, so the
-                            // binding is key evidence only and must not read as an identity proof. Store
-                            // the DID *subject* that was compared, not 'from' verbatim: the rule compares
-                            // subjects, so that is the value actually checked, and the property is then a
-                            // bare DID on every path (the facade separately refuses a decorated 'from').
-                            senderBinding = new VerifiedKeyBinding(captured, DidSubject.DidSubjectOf(message.From));
-                        }
-
-                        if (encrypted && recipientKid is not null)
-                        {
-                            var recipientDid = DidSubject.DidSubjectOf(recipientKid);
-                            if (recipientDid is not null)
+                            if (senderKid is not null)
                             {
-                                var captured = await bindingContext.CaptureRecipientBindingAsync(recipientKid, ct).ConfigureAwait(false)
+                                // Fail closed: crypto surfaced an authenticated skid, so this operation's
+                                // sender lookup must have captured its binding — a miss means the key the
+                                // JOSE layer used cannot be tied to any resolved document.
+                                var captured = bindingContext.GetCaptured(senderKid, VerificationRelationship.KeyAgreement)
                                     ?? throw new ConsistencyException(
-                                        $"Key '{recipientKid}' is not present under 'keyAgreement' in the resolved DID Document of '{recipientDid}' (FR-CONSIST-06).");
-                                AddressingConsistency.CheckCapturedBindingAuthorized(recipientDid, captured);
+                                        $"No same-document key binding was captured for authcrypt sender '{senderKid}' (FR-CONSIST-06, #56).");
+                                if (message.From is not null)
+                                    AddressingConsistency.CheckCapturedBindingAuthorized(message.From, captured);
+                                // AuthorizedForDid records whether the controller rule actually ran: with no
+                                // plaintext 'from' there is no asserted identity to authorize against, so the
+                                // binding is key evidence only and must not read as an identity proof. Store
+                                // the DID *subject* that was compared, not 'from' verbatim: the rule compares
+                                // subjects, so that is the value actually checked, and the property is then a
+                                // bare DID on every path (the facade separately refuses a decorated 'from').
+                                senderBinding = new VerifiedKeyBinding(captured, DidSubject.DidSubjectOf(message.From));
+                            }
 
-                                // Unlike the sender/signer roles — where the resolved key IS the key the
-                                // JOSE layer used — the recipient key came from the local secrets
-                                // resolver, and the document was consulted separately. If our own
-                                // document rotated that kid to new material while we still hold the old
-                                // private key, the envelope decrypts fine but the resolved key is NOT
-                                // the key that decrypted it. Publishing its thumbprint would be a false
-                                // attestation, so surface recipient evidence only when the resolved
-                                // public key matches the local key's public identity. Unproven means no
-                                // binding — not a rejection: a message encrypted to a still-held,
-                                // rotated-out key stays valid, it just carries no recipient provenance,
-                                // and the same goes for a local key that cannot be read (see the helper).
-                                var localThumbprint = await LocalRecipientThumbprintAsync(recipientHandle, recipientKeys, recipientKid, ct).ConfigureAwait(false);
-                                if (localThumbprint is not null
-                                    && string.Equals(localThumbprint, captured.PublicKeyThumbprint, StringComparison.Ordinal))
+                            if (encrypted && recipientKid is not null)
+                            {
+                                var recipientDid = DidSubject.DidSubjectOf(recipientKid);
+                                if (recipientDid is not null)
                                 {
-                                    recipientBinding = new VerifiedKeyBinding(captured, recipientDid);
+                                    var captured = await bindingContext.CaptureRecipientBindingAsync(recipientKid, ct).ConfigureAwait(false)
+                                        ?? throw new ConsistencyException(
+                                            $"Key '{recipientKid}' is not present under 'keyAgreement' in the resolved DID Document of '{recipientDid}' (FR-CONSIST-06).");
+                                    AddressingConsistency.CheckCapturedBindingAuthorized(recipientDid, captured);
+
+                                    // Unlike the sender/signer roles — where the resolved key IS the key the
+                                    // JOSE layer used — the recipient key came from the local secrets
+                                    // resolver, and the document was consulted separately. If our own
+                                    // document rotated that kid to new material while we still hold the old
+                                    // private key, the envelope decrypts fine but the resolved key is NOT
+                                    // the key that decrypted it. Publishing its thumbprint would be a false
+                                    // attestation, so surface recipient evidence only when the resolved
+                                    // public key matches the local key's public identity. Unproven means no
+                                    // binding — not a rejection: a message encrypted to a still-held,
+                                    // rotated-out key stays valid, it just carries no recipient provenance,
+                                    // and the same goes for a local key that cannot be read (see the helper).
+                                    var localThumbprint = await LocalRecipientThumbprintAsync(recipientHandle, recipientKeys, recipientKid, ct).ConfigureAwait(false);
+                                    if (localThumbprint is not null
+                                        && string.Equals(localThumbprint, captured.PublicKeyThumbprint, StringComparison.Ordinal))
+                                    {
+                                        recipientBinding = new VerifiedKeyBinding(captured, recipientDid);
+                                    }
                                 }
                             }
-                        }
 
-                        if (signerKid is not null)
+                            if (signerKid is not null)
+                            {
+                                var captured = bindingContext.GetCaptured(signerKid, VerificationRelationship.Authentication)
+                                    ?? throw new ConsistencyException(
+                                        $"No same-document key binding was captured for signer '{signerKid}' (FR-CONSIST-06, #56).");
+                                if (message.From is not null)
+                                    AddressingConsistency.CheckCapturedBindingAuthorized(message.From, captured);
+                                signerBinding = new VerifiedKeyBinding(captured, DidSubject.DidSubjectOf(message.From));
+                            }
+                        }
+                        else if (resolverCheck is not null)
                         {
-                            var captured = bindingContext.GetCaptured(signerKid, VerificationRelationship.Authentication)
-                                ?? throw new ConsistencyException(
-                                    $"No same-document key binding was captured for signer '{signerKid}' (FR-CONSIST-06, #56).");
-                            if (message.From is not null)
-                                AddressingConsistency.CheckCapturedBindingAuthorized(message.From, captured);
-                            signerBinding = new VerifiedKeyBinding(captured, DidSubject.DidSubjectOf(message.From));
+                            if (senderKid is not null && message.From is not null)
+                                await AddressingConsistency.CheckResolverAuthorizationAsync(message.From, senderKid, "keyAgreement", resolverCheck, ct).ConfigureAwait(false);
+
+                            if (encrypted && recipientKid is not null)
+                            {
+                                var recipientDid = DidSubject.DidSubjectOf(recipientKid);
+                                if (recipientDid is not null)
+                                    await AddressingConsistency.CheckResolverAuthorizationAsync(recipientDid, recipientKid, "keyAgreement", resolverCheck, ct).ConfigureAwait(false);
+                            }
+
+                            if (signerKid is not null && message.From is not null)
+                                await AddressingConsistency.CheckResolverAuthorizationAsync(message.From, signerKid, "authentication", resolverCheck, ct).ConfigureAwait(false);
                         }
                     }
-                    else if (resolverCheck is not null)
+                    catch (Exception ex) when (!IsCallerCancellation(ex, ct) && ex is not DidCommException)
                     {
-                        if (senderKid is not null && message.From is not null)
-                            await AddressingConsistency.CheckResolverAuthorizationAsync(message.From, senderKid, "keyAgreement", resolverCheck, ct).ConfigureAwait(false);
-
-                        if (encrypted && recipientKid is not null)
-                        {
-                            var recipientDid = DidSubject.DidSubjectOf(recipientKid);
-                            if (recipientDid is not null)
-                                await AddressingConsistency.CheckResolverAuthorizationAsync(recipientDid, recipientKid, "keyAgreement", resolverCheck, ct).ConfigureAwait(false);
-                        }
-
-                        if (signerKid is not null && message.From is not null)
-                            await AddressingConsistency.CheckResolverAuthorizationAsync(message.From, signerKid, "authentication", resolverCheck, ct).ConfigureAwait(false);
+                        throw new ConsistencyException(KeysNotAuthorizable, ex);
                     }
 
                     // Preserve the exact verified plaintext and the trust fields established above
