@@ -78,14 +78,17 @@ one addition, `IEcdhKeyWithPublicKey`, is under Added below.
   same single lookup; the handle now refuses to derive instead of asking the store.
 - **On receive, one store round trip fewer than 1.5.1.** One `ListKeysAsync` (which recipient kids
   are held) and one `GetInfoAsync` for a held key's handle before the key agreement, and nothing
-  after the message opens. `ListKeysAsync` returns the metadata of every key in the store, so the
+  after the message opens. That holds when the lookup of the first held kid the message names
+  succeeds. Each lookup that fails adds one `GetInfoAsync`, for the next distinct held kid the
+  message names (see Fixed below). `ListKeysAsync` returns the metadata of every key in the store, so the
   cost of that call grows with the number of keys the store holds. 1.5.1 made a second
   `GetInfoAsync` there, to read the key's public half for the recipient check (#56). The handle now
   carries that public key itself (`IEcdhKeyWithPublicKey`, under Added below), so the check reads it
-  from the key that decrypted. Any fault of the store while it looks up or uses a held key, its own
-  timeout reported as `TaskCanceledException` included, comes out of `UnpackAsync` as the same
-  `CryptoException` a message that cannot be decrypted gives (see Fixed below). Only your own
-  cancellation surfaces as `OperationCanceledException`.
+  from the key that decrypted. When no held key can be looked up, or the store fails while it uses
+  one, its own timeout reported as `TaskCanceledException` included, `UnpackAsync` ends as it does
+  for a receiver without the key (see Fixed below): a message no key opens gives the same
+  `CryptoException` any message that cannot be decrypted gives, and a malformed one the parser's own
+  error. Only your own cancellation surfaces as `OperationCanceledException`.
 
 **What a signed pack can now throw through the adapter.** Pack passes your store's exceptions
 through unchanged, as it did before, so `KeyStoreException.Error` and `RetryAfter` stay readable.
@@ -259,7 +262,11 @@ by its sender alone.
   several times and chooses the key by the first answer, so a custom handle whose curve failed or
   changed after that first read failed the parser's curve checks on P-256, P-384 and P-521, with a
   curve-mismatch message a receiver without the key never gets. Such a key now decrypts. Found
-  while checking the fix above.
+  while checking the fix above. Each held kid is also looked up at most once per message, however
+  often the message names it: a message's recipient list comes from its sender and can repeat a
+  kid, and the change above first looked up a repeated kid again after its lookup failed, one more
+  store call per repeat. A repeated kid whose resolver gave no key-agreement handle was looked up
+  again on 1.5.1 too. Found in the third review on PR #148.
 
 ### Fixed — the recipient key binding names the key that decrypted, even when the key under its kid is replaced during the unpack (FR-CONSIST-10, #146)
 

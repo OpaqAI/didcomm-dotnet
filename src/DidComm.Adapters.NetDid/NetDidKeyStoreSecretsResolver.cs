@@ -84,17 +84,22 @@ namespace DidComm.Adapters.NetDid;
 /// <para>
 /// <strong>On receive.</strong> Opening a message costs one <see cref="ICapableKeyStore.ListKeysAsync"/>
 /// (which of its recipient kids are held; it returns the metadata of every key in the store, so its
-/// cost grows with the store's size) and, when one is, one
-/// <see cref="ICapableKeyStore.GetInfoAsync(string, CancellationToken)"/> for the held key's handle
-/// before the key agreement, and nothing more. The handle also carries the public key that lookup
+/// cost grows with the store's size), then one
+/// <see cref="ICapableKeyStore.GetInfoAsync(string, CancellationToken)"/> for each distinct held kid
+/// the message names, in the message's order, until one of those lookups succeeds. When the first
+/// succeeds, that is a single <c>GetInfoAsync</c>. All of them come before the key agreement, and none
+/// after the message opens. The handle also carries the public key that lookup
 /// read (<see cref="IEcdhKeyWithPublicKey"/>), so after the message opens the facade checks that key
 /// against the recipient's DID document without asking the store again: the check compares the key
-/// that decrypted, even if another key has replaced it under the alias by then. Any fault of the
-/// store while it looks up or uses a held key, including its own timeout reported as
-/// <see cref="TaskCanceledException"/>, surfaces from <c>UnpackAsync</c> as the
-/// same <c>CryptoException</c> that a message which cannot be decrypted gives, with the store's
-/// exception as its inner exception. Only the caller's own cancellation surfaces as
-/// <see cref="OperationCanceledException"/>.
+/// that decrypted, even if another key has replaced it under the alias by then. A fault of the store
+/// while it looks up a held key, including its own timeout reported as
+/// <see cref="TaskCanceledException"/>, counts as a key not held: the next distinct held kid is
+/// looked up, so a message another held key opens still opens, and a kid the message names twice is
+/// looked up once. When no held key is left, or the store fails while it agrees keys,
+/// <c>UnpackAsync</c> ends as it does for a receiver without the key: a message no key opens gives
+/// the same <c>CryptoException</c> that any message which cannot be decrypted gives, with the
+/// store's exception as its inner exception, and a malformed message gives the parser's own error
+/// for it. Only the caller's own cancellation surfaces as <see cref="OperationCanceledException"/>.
 /// </para>
 /// </remarks>
 /// <example>

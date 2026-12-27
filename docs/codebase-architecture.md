@@ -295,18 +295,18 @@ that every grantee references its granter directly (pack pins direct references 
    resolver or key store that unpack calls (the `from_prior` signer lookup included) comes out in
    the typed hierarchy (FR-API-07). On an encrypted layer, any fault while a held recipient key is
    looked up or used, whatever its type, ends the unpack as it ends for an unheld key. A failed
-   lookup counts as a key not held: the next held kid the envelope names is looked up, else the
-   decoy is used. After a fault of the handle's curve (the JWE parser reads a held key through an
-   internal wrapper in `EnvelopeReader` that records the fault and reads the curve only once), the
-   layer is decrypted with the same decoy an unheld key gets. Either way the parser still checks
-   the whole envelope and refuses a malformed one with its own error. A fault of the key agreement
-   comes after the parser's last check of the envelope, and the wrapper hands it to the parser as
-   its uniform failure. A well-formed layer no key opens then fails as the same `CryptoException`,
-   the fault kept inside it for diagnosis. A curve or key-agreement fault is not retried with
-   another held kid: that would mean a second parse, and on authcrypt a second sender lookup. After decryption, a resolver fault while the message's keys are
-   authorized (FR-CONSIST-06) is a `ConsistencyException`. Only the
-   caller's own cancellation, decided by its token, surfaces as `OperationCanceledException`
-   (#146).
+   lookup counts as a key not held: each distinct held kid is looked up once, in the envelope's
+   order, until one gives a handle, else the decoy is used. After a fault of the handle's curve
+   (the JWE parser reads a held key through an internal wrapper in `EnvelopeReader` that records
+   the fault and reads the curve only once), the layer is decrypted with the same decoy an unheld
+   key gets. Either way the parser still checks the whole envelope and refuses a malformed one with
+   its own error. A fault of the key agreement comes after the parser's last check of the envelope,
+   and the wrapper hands it to the parser as its uniform failure. A well-formed layer no key opens
+   then fails as the same `CryptoException`, the fault kept inside it for diagnosis. A curve or
+   key-agreement fault is not retried with another held kid: that would mean a second parse, and on
+   authcrypt a second sender lookup. After decryption, a resolver fault while the message's keys
+   are authorized (FR-CONSIST-06) is a `ConsistencyException`. Only the caller's own cancellation,
+   decided by its token, surfaces as `OperationCanceledException` (#146).
    Once a layer has decrypted, the recipient key binding is reported only if the recipient's DID
    document lists the public key that the decrypting handle states (`IEcdhKeyWithPublicKey`),
    with no further lookup. A handle unpack builds from a private JWK carries that JWK's public half,

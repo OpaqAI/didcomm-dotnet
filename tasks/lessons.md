@@ -1631,3 +1631,32 @@ Format per entry:
   the adversarial pass found the third-party parser reads the curve up to three times per pass and
   chooses the key by the first answer, and that a failed lookup of one held key blocked a message
   another held key opens. See [[L-026]], [[L-077]], [[L-091]].
+
+## L-093 — A loop that makes an outward call for each identifier a peer sent consumes each distinct identifier once.
+
+- **Lesson:** round 2 on PR #148 let a failed lookup of a held recipient kid fall through to the
+  next kid the envelope names. The loop skipped a kid only when it was not held, so a kid the
+  sender listed twice was looked up twice, and with a store that timed out on it, each repeat added
+  one serial call to the remote store. The sender chooses how many repeats there are. On 1.5.1 the
+  same loop already asked again for a repeated kid whose resolver gave no handle.
+- **Why:** an envelope's recipient list is wire input. A rule like "walk the list and ask the store"
+  makes the store's call count a function of what the sender wrote, not of how many keys we hold.
+- **How to apply:** when a loop over wire-supplied identifiers makes an outward call (a store, a
+  resolver, the network), remove each identifier from the candidate set as it is reached, so a
+  repeat costs nothing, and test the call count with a repeated identifier in each outcome the call
+  can have (fails once, always fails, gives nothing usable). Keep the wire list itself unchanged for
+  what is reported. See [[L-026]], [[L-092]].
+
+## L-094 — A change that adds a path re-reads every count and outcome the docs state for the old one.
+
+- **Lesson:** round 2 on PR #148 added a fallback (a failed lookup moves on to the next held kid) and
+  left the adapter remarks, the CHANGELOG and FR-SEC-06 saying a receive makes "one `GetInfoAsync`
+  … and nothing more", and that a store fault surfaces "as the same `CryptoException`". The first
+  became true only on the first key's success; the second missed that the fallback can now open the
+  message and that a malformed envelope keeps the parser's error.
+- **Why:** the docs were written for the path that existed. Adding a path doesn't change their
+  text, so nothing in the diff points at them.
+- **How to apply:** after adding a branch, a retry or a fallback, grep the docs and XML remarks for
+  the counts and outcomes of the code it changes ("one", "once", "nothing more", "the same
+  exception", "always") and re-check each against every path, including the new one. Write a count
+  together with the condition it holds under. See [[L-091]].
