@@ -5,7 +5,7 @@
     <Nullable>enable</Nullable>
     <LangVersion>latest</LangVersion>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-    <DidCommVersion>1.5.1</DidCommVersion>
+    <DidCommVersion>2.0.0</DidCommVersion>
     <!-- NFR-02: the public surface of every shipped package is 100% XML-documented, enforced by
          CS1591 + warnings-as-errors. Test/sample/tool projects re-suppress 1591 in their own
          Directory.Build.props — the doc mandate is for the shipped API, not scaffolding. -->
@@ -22,8 +22,8 @@
     <Company>didcomm-dotnet contributors</Company>
     <Copyright>Copyright (c) 2026 Moises E Jaramillo and didcomm-dotnet contributors</Copyright>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
-    <PackageProjectUrl>https://github.com/moisesja/didcomm-dotnet</PackageProjectUrl>
-    <RepositoryUrl>https://github.com/moisesja/didcomm-dotnet</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/OpaqAI/didcomm-dotnet</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/OpaqAI/didcomm-dotnet</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageTags>didcomm;didcomm-v2;did;decentralized-identity;ssi;jwe;jws;messaging;dif</PackageTags>
     <PackageReadmeFile>README.md</PackageReadmeFile>
@@ -41,6 +41,6 @@
   -->
   <PropertyGroup Condition="'$(IsPackable)' != 'false'">
     <EnablePackageValidation>true</EnablePackageValidation>
-    <PackageValidationBaselineVersion>1.5.0</PackageValidationBaselineVersion>
+    <PackageValidationBaselineVersion>1.5.1</PackageValidationBaselineVersion>
   </PropertyGroup>
 </Project>

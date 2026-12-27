@@ -85,4 +85,4 @@ DIDs change every run; the structure is stable:
 - [`samples/02-Cookbook`](../02-Cookbook/) section AA — the same refusal in reference-card
   form.
 - [`samples/08-Extensibility`](../08-Extensibility/) — the secrets side of the net-did
-  partnership (the `IKeyStore` bridge).
+  partnership (the bridge to a NetCrypto key store).

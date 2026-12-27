@@ -10,7 +10,9 @@ gated behind a reviewer-approved environment — see step 2 below.
 > **Status:** Published releases to date — `0.1.0-preview.1`, `1.0.0`, `1.1.0`, `1.2.0`,
 > `1.3.0`, `1.4.0`, `1.4.1`, `1.5.0`, `1.5.1`. The one-time setup below is done (the `nuget-release` reviewer
 > gate was added 2026-10-29, before 1.5.0, and Trusted Publishing replaced the stored API key on
-> 2026-11-02, before 1.5.1); cutting a release starts at [Cutting a release](#cutting-a-release).
+> 2026-11-02, before 1.5.1). The publishing policy was replaced on 2026-12-27, when the repository
+> moved to OpaqAI; 2.0.0 is the first release to use the new one. Cutting a release starts at
+> [Cutting a release](#cutting-a-release).
 
 ---
 
@@ -66,13 +68,14 @@ publishes them, once `PackageValidationBaselineVersion` in `Directory.Build.prop
 release, delete that line from all three `.csproj` files so the repo-wide default (`true`) applies to
 them too. Pushing a new package id needs a Trusted Publishing scope that allows new packages; the
 policy below uses one ("Push new packages and package versions"). A scope limited to new versions of
-existing packages would refuse the three new ids.
+existing packages would refuse the three new ids. After that release, check on nuget.org that all
+three list both `OpaqAI` and `moisesja` as owners, like the other six, and add the missing one.
 
 ---
 
 ## One-time setup
 
-Do this once per repository (you need **admin** on `moisesja/didcomm-dotnet`).
+Do this once per repository (you need **admin** on `OpaqAI/didcomm-dotnet`).
 
 ### 1. Create the Trusted Publishing policy
 
@@ -80,12 +83,20 @@ Publishing uses [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nug
 (OIDC), so no API key is stored and none can expire. The `publish` job exchanges a GitHub OIDC token
 for an API key that lasts one hour.
 
+The repository moved from `moisesja` to `OpaqAI` on 2026-12-27, and the policy was replaced the same
+day, because one that names the old owner no longer matches. What the current setup depends on:
+
+- The `OpaqAI` nuget.org organization owns the packages, together with `moisesja`. A policy covers only
+  packages that its owner owns.
+- The policy was created from the `moisesja` profile, which `release.yml` names as `user`. If that
+  account leaves the `OpaqAI` nuget.org organization, the policy goes inactive.
+
 On nuget.org, click your username → **Trusted Publishing** and add a policy (case-insensitive):
 
 | Field | Value |
 |---|---|
-| Policy owner | `moisesja` |
-| Repository Owner | `moisesja` |
+| Policy owner | `OpaqAI` |
+| Repository Owner | `OpaqAI` |
 | Repository | `didcomm-dotnet` |
 | Workflow File | `release.yml` (file name only, no path) |
 | Environment | `nuget-release` |
@@ -104,7 +115,8 @@ approval** once that environment has protection rules.
 
 1. Repo **Settings → Environments → New environment** → name it **`nuget-release`**.
 2. Add **Required reviewers** (yourself / the release approvers). This is the gate
-   that pauses each tag's run until a human approves the irreversible push.
+   that pauses each tag's run until a human approves the irreversible push. The environment lets
+   repository admins (today, the OpaqAI organization admins) skip the review.
 3. *(Optional)* Under **Deployment branches and tags**, restrict to the `v*` tag
    pattern so the environment can only be used by release tags.
 
@@ -133,7 +145,7 @@ No secret is needed.
    - Rename `## [Unreleased]` → `## [0.1.0-preview.1] - YYYY-MM-DD` (the release date).
    - Add a fresh empty `## [Unreleased]` above it.
    - Update the link footer: add
-     `[0.1.0-preview.1]: https://github.com/moisesja/didcomm-dotnet/releases/tag/v0.1.0-preview.1`
+     `[0.1.0-preview.1]: https://github.com/OpaqAI/didcomm-dotnet/releases/tag/v0.1.0-preview.1`
      and point `[Unreleased]` at
      `.../compare/v0.1.0-preview.1...HEAD`.
    - Land this through a normal PR (never commit to `main` directly).

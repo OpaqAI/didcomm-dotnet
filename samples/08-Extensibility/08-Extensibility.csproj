@@ -5,7 +5,7 @@
     <RootNamespace>DidComm.Samples.Extensibility</RootNamespace>
     <AssemblyName>DidComm.Samples.Extensibility</AssemblyName>
     <IsPackable>false</IsPackable>
-    <Description>didcomm-dotnet extension points end-to-end — a custom ISecretsResolver modeling a mock KMS whose keys sign and derive without ever surfacing private material (IOpaqueKeyResolver), the net-did IKeyStore→ISecretsResolver bridge (NetDidKeyStoreSecretsResolver) including the kidToAlias mapping, and a custom IDidCommTransport registered through DI (PRD §14.3 sample 08, tasks Y/Z, FR-SEC-01/04/06, FR-TRN-01).</Description>
+    <Description>didcomm-dotnet extension points end-to-end — a custom ISecretsResolver modeling a mock KMS whose keys sign and derive without ever surfacing private material (IOpaqueKeyResolver), the NetCrypto key-store (ICapableKeyStore)→ISecretsResolver bridge (NetDidKeyStoreSecretsResolver) including the kidToAlias mapping, and a custom IDidCommTransport registered through DI (PRD §14.3 sample 08, tasks Y/Z, FR-SEC-01/04/06, FR-TRN-01).</Description>
   </PropertyGroup>
 
   <ItemGroup>

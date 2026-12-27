@@ -5,8 +5,9 @@ name: Release
 # derived from the tag, overriding the dev-default DidCommVersion in Directory.Build.props.
 #
 # Publishing uses NuGet Trusted Publishing (OIDC), so no API key is stored. Prerequisite: a policy
-# on nuget.org for owner moisesja, repository didcomm-dotnet, workflow file release.yml and
-# environment nuget-release. Without it the login step fails and nothing is published.
+# on nuget.org, owned by OpaqAI, for repository owner OpaqAI, repository didcomm-dotnet, workflow
+# file release.yml and environment nuget-release. Without it the login step fails and nothing is
+# published.
 on:
   push:
     tags:
@@ -21,12 +22,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: true # didcomm-dotnet-fixtures (PRD §13.3)
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
 
@@ -48,7 +49,7 @@ jobs:
         run: dotnet pack DidComm.sln --configuration Release --no-build -p:DidCommVersion=${{ steps.version.outputs.version }} --output artifacts
 
       - name: Upload packages artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: nupkgs
           path: artifacts/*.*nupkg
@@ -68,12 +69,12 @@ jobs:
       id-token: write
     steps:
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
 
       - name: Download packages artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: nupkgs
           path: artifacts
@@ -84,7 +85,7 @@ jobs:
         id: nuget-login
         uses: NuGet/login@v1
         with:
-          user: moisesja # nuget.org profile name (the public package owner), not an email
+          user: moisesja # nuget.org profile name of the OpaqAI member who created the policy, not an email
 
       - name: Push to NuGet.org
         # Pushes the .nupkg files; the matching .snupkg symbol packages ride along automatically.

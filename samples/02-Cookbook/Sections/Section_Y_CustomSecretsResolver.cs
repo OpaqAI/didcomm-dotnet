@@ -20,8 +20,8 @@ namespace DidComm.Samples.Cookbook.Sections;
 /// Owns the key-custody seam. The library never stores private keys; it asks the
 /// <c>ISecretsResolver</c> you register. This section shows both ways to satisfy that
 /// contract: writing your own resolver (a tiny in-memory "mock KMS" — the same shape a
-/// Vault/HSM/cloud-KMS adapter takes), and reusing keys already held in a NetCrypto
-/// <c>IKeyStore</c> via the ready-made <c>NetDidKeyStoreSecretsResolver</c> bridge — which
+/// Vault/HSM/cloud-KMS adapter takes), and reusing keys already held in a NetCrypto key store
+/// (<c>ICapableKeyStore</c>) via the ready-made <c>NetDidKeyStoreSecretsResolver</c> bridge — which
 /// never exposes a private byte, yet still packs, signs, and unpacks.
 /// </summary>
 /// <remarks>
@@ -32,13 +32,13 @@ namespace DidComm.Samples.Cookbook.Sections;
 /// unpack doesn't need N round-trips to your KMS.
 /// </para>
 /// <para>
-/// The keystore bridge goes further: because <c>IKeyStore</c> exposes signing and ECDH as
+/// The keystore bridge goes further: because a key store exposes signing and ECDH as
 /// operations rather than key bytes, the bridge surfaces public-only JWKs (watch <c>D</c>
 /// come back null) and the facade routes the actual crypto through opaque handles — private
 /// scalars never leave the store (FR-SEC-06).
 /// </para>
 /// <para>
-/// Maps to PRD §14.2 task <strong>Y</strong> (FR-SEC-01/04/06 — custom resolver + net-did IKeyStore bridge).
+/// Maps to PRD §14.2 task <strong>Y</strong> (FR-SEC-01/04/06 — custom resolver + key-store bridge).
 /// </para>
 /// </remarks>
 public static class Section_Y_CustomSecretsResolver
@@ -47,7 +47,7 @@ public static class Section_Y_CustomSecretsResolver
     /// <param name="ctx">The shared cookbook context.</param>
     public static async Task RunAsync(CookbookContext ctx)
     {
-        ctx.Narrator.Section("Y", "Custom ISecretsResolver (mock KMS) & the net-did IKeyStore bridge");
+        ctx.Narrator.Section("Y", "Custom ISecretsResolver (mock KMS) & the NetCrypto key-store bridge");
 
         var keyService = ctx.ServiceProvider.GetRequiredService<IDidKeyService>();
 
@@ -71,15 +71,17 @@ public static class Section_Y_CustomSecretsResolver
         ctx.Narrator.Value("Mock-KMS round-trip Authenticated", kmsUnpacked.Authenticated);
         ctx.Narrator.Value("Mock-KMS FindAsync(unknown kid)", await mockKms.FindAsync("did:example:nobody#key-1") is null ? "null (not held — non-fatal on unpack)" : "held");
 
-        // --- Half 2: the net-did IKeyStore bridge -------------------------------------
-        // An app that already keeps keys in a NetCrypto IKeyStore doesn't write a resolver at
+        // --- Half 2: the key-store bridge ---------------------------------------------
+        // An app that already keeps keys in a NetCrypto key store doesn't write a resolver at
         // all: NetDidKeyStoreSecretsResolver adapts the store directly. Mint a fresh identity
         // whose key pairs go INTO a keystore (aliased by kid) instead of into a JWK map.
-        ctx.Narrator.Step("Bridge: mint an identity whose keys live in a NetCrypto IKeyStore, aliased by kid.");
+        // CapableInMemoryKeyStore is NetCrypto's store for tests and samples; an HSM or cloud KMS
+        // plugs in through the same ICapableKeyStore interface.
+        ctx.Narrator.Step("Bridge: mint an identity whose keys live in a NetCrypto key store, aliased by kid.");
         var vault = await MintKeystoreIdentityAsync(ctx.ServiceProvider);
-        var store = new InMemoryKeyStore(new DefaultKeyGenerator(), new DefaultCryptoProvider());
-        await store.ImportAsync(vault.KeyAgreementKid, vault.KeyAgreementPair);
-        await store.ImportAsync(vault.SigningKid, vault.SigningPair);
+        var store = new CapableInMemoryKeyStore(new DefaultKeyGenerator(), new DefaultCryptoProvider());
+        await ImportAsync(store, vault.KeyAgreementKid, vault.KeyAgreementPair);
+        await ImportAsync(store, vault.SigningKid, vault.SigningPair);
         var bridge = new NetDidKeyStoreSecretsResolver(store);
         ctx.Narrator.Value("Keystore identity", Truncate(vault.Did));
 
@@ -142,7 +144,19 @@ public static class Section_Y_CustomSecretsResolver
         ctx.Narrator.Value("Replay-bounded JWT via keystore handle", bounded.Length > 0);
         ctx.Narrator.Value("Termination JWT via keystore handle", farewell.Length > 0);
 
-        ctx.Narrator.Note("Write a resolver when your KMS speaks its own API; use NetDidKeyStoreSecretsResolver when keys already live in a NetCrypto IKeyStore — either way the library holds no keys (DD-02).");
+        ctx.Narrator.Note("Write a resolver when your KMS speaks its own API; use NetDidKeyStoreSecretsResolver when keys already live in a NetCrypto key store — either way the library holds no keys (DD-02).");
+    }
+
+    /// <summary>Copy one key pair into <paramref name="store"/> under <paramref name="alias"/>.</summary>
+    private static async Task ImportAsync(ICapableKeyStore store, string alias, KeyPair pair)
+    {
+        // The material is a copy of the private key made for this import, and the only handle to
+        // it. The store keeps a copy of its own, so `using` wipes this one even when the store
+        // refuses the import.
+        using var material = TransferableKeyMaterial.FromKeyPair(pair);
+        // Every import names a fresh operation id: a retry with the same id is answered from the
+        // store's record instead of importing twice.
+        await store.ImportAsync(new KeyImportRequest(new KeyOperationId(Guid.NewGuid().ToString("N")), alias, material));
     }
 
     private static Message NewMessage(string from, string to, string content) => new MessageBuilder()
@@ -185,7 +199,7 @@ public static class Section_Y_CustomSecretsResolver
     /// <summary>
     /// Mint a fresh <c>did:peer:2</c> like <see cref="DidComm.Samples.Shared.PeerIdentityFactory"/>
     /// does, but keep the raw <see cref="KeyPair"/>s so they can be imported into an
-    /// <see cref="IKeyStore"/> instead of being converted to private JWKs.
+    /// <see cref="ICapableKeyStore"/> instead of being converted to private JWKs.
     /// </summary>
     private static async Task<KeystoreIdentity> MintKeystoreIdentityAsync(IServiceProvider sp)
     {
