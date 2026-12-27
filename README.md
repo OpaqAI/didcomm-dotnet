@@ -348,7 +348,7 @@ didcomm-dotnet is delivered in six phases (see [PRD §12](docs/didcomm-dotnet_PR
 | **4** | Routing & mediation (Forward protocol, mediator-as-DID-endpoint, rewrapping) | ✅ Complete |
 | **5** | Transports (HTTPS + ASP.NET Core receive, WebSocket) | ✅ Complete |
 | **6** | Protocols, cross-message concerns, live interop, samples, release | ✅ Complete |
-| **7** | Mediator service: return route, Coordinate Mediation, Message Pickup, `AddMediator()`, the recipient client, sample 11 | ✅ Built — the client's slow-sender hardening (#111) was the last issue on the epic ([#88](https://github.com/moisesja/didcomm-dotnet/issues/88)) |
+| **7** | Mediator service: return route, Coordinate Mediation, Message Pickup, `AddMediator()`, the recipient client, sample 11 | ✅ Built — the client's slow-sender hardening (#111) was the last issue on the epic ([#88](https://github.com/OpaqAI/didcomm-dotnet/issues/88)) |
 
 Phase 6, in detail:
 
@@ -356,7 +356,7 @@ Phase 6, in detail:
 |---|---|
 | Built-in protocols, OOB 2.0, threading/ACKs, profiles & i18n | ✅ Done |
 | NuGet release pipeline (tag-driven, gated) | ✅ Done |
-| Fixture submodule + harvested vectors + published `didcomm-dotnet` vectors (FR-IX-03/06) | ✅ Done — [didcomm-dotnet-fixtures](https://github.com/moisesja/didcomm-dotnet-fixtures) |
+| Fixture submodule + harvested vectors + published `didcomm-dotnet` vectors (FR-IX-03/06) | ✅ Done — [didcomm-dotnet-fixtures](https://github.com/OpaqAI/didcomm-dotnet-fixtures) |
 | Live interop harness — both directions vs didcomm-python and didcomm-jvm over `did:peer`, nightly job (FR-IX-04/05/08) | ✅ Done — `tools/interop-live` |
 | Sample applications 03–10 and cookbook tasks A–J/L/Y/Z (FR-DX-04, §14.3) | ✅ Done |
 | Public-API coverage gate + §14.4 matrix (FR-DX-01, FR-DX-09) | ✅ Done — 572/585 members proven to execute at the Phase 6 close; 13 have no executable code |
@@ -404,7 +404,7 @@ didcomm-dotnet/
 
 > Interop fixtures (Appendix A/B/C, harvested didcomm-rust/-python/-jvm vectors, our own
 > published set) live in the standalone
-> [`didcomm-dotnet-fixtures`](https://github.com/moisesja/didcomm-dotnet-fixtures) repository,
+> [`didcomm-dotnet-fixtures`](https://github.com/OpaqAI/didcomm-dotnet-fixtures) repository,
 > wired in as a git submodule at `tests/DidComm.InteropTests/fixtures` (PRD §13.3). Clone with
 > `--recurse-submodules`, or run `git submodule update --init` after a plain clone.
 
@@ -429,4 +429,5 @@ This project follows the [Contributor Covenant](https://www.contributor-covenant
 
 ## License
 
-Licensed under the [Apache License 2.0](LICENSE). See also [NOTICE](NOTICE).
+Licensed under the [Apache License 2.0](LICENSE). See also [NOTICE](NOTICE). The project is sponsored by
+[OpaqAI](https://github.com/OpaqAI).

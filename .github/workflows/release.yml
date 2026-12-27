@@ -5,8 +5,9 @@ name: Release
 # derived from the tag, overriding the dev-default DidCommVersion in Directory.Build.props.
 #
 # Publishing uses NuGet Trusted Publishing (OIDC), so no API key is stored. Prerequisite: a policy
-# on nuget.org for owner moisesja, repository didcomm-dotnet, workflow file release.yml and
-# environment nuget-release. Without it the login step fails and nothing is published.
+# on nuget.org, owned by OpaqAI, for repository owner OpaqAI, repository didcomm-dotnet, workflow
+# file release.yml and environment nuget-release. Without it the login step fails and nothing is
+# published.
 on:
   push:
     tags:
@@ -84,7 +85,7 @@ jobs:
         id: nuget-login
         uses: NuGet/login@v1
         with:
-          user: moisesja # nuget.org profile name (the public package owner), not an email
+          user: moisesja # nuget.org profile name of the OpaqAI member who created the policy, not an email
 
       - name: Push to NuGet.org
         # Pushes the .nupkg files; the matching .snupkg symbol packages ride along automatically.

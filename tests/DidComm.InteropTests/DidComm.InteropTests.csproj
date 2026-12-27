@@ -50,7 +50,7 @@
 
   <!--
     ./fixtures is the didcomm-dotnet-fixtures git submodule (PRD §13.3):
-    https://github.com/moisesja/didcomm-dotnet-fixtures. Initialize submodules
+    https://github.com/OpaqAI/didcomm-dotnet-fixtures. Initialize submodules
     after cloning (git submodule update with the init flag); the data-driven
     runner (FR-IX-02) enumerates fixtures/manifest/**/*.json.
   -->
