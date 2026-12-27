@@ -485,6 +485,7 @@ public sealed class KeyStoreAdapterFacadeTests
         // store's lookup of the first key fails, unpack decrypts once with the second, as a receiver that
         // does not hold the first would (PR #148 review round 2, decided by the owner).
         var world = await World.CreateAsync(bobHasSecondAgreementKey: true);
+        var k2 = await world.PublicJwkAsync(World.BobSecondAgreementKid);
         var packed = kind == "authcrypt"
             ? (await world.Client.PackEncryptedAsync(NewMessage(), new PackEncryptedOptions(Recipients: new[] { Bob }, From: Alice))).Message
             : await world.PackAnoncryptToBobAsync();
@@ -494,12 +495,57 @@ public sealed class KeyStoreAdapterFacadeTests
             lookedUp.Add(alias);
             return alias == World.BobAgreementKid ? throw Fault("store-timeout") : Task.CompletedTask;
         };
+        var derivesBefore = world.Store.DeriveCalls;
 
         var opened = await world.Client.UnpackAsync(packed, CancellationToken.None);
 
         opened.AllRecipientKids.Should().Equal(World.BobAgreementKid, World.BobSecondAgreementKid);
         lookedUp.Should().Equal(World.BobAgreementKid, World.BobSecondAgreementKid);
+        (world.Store.DeriveCalls - derivesBefore).Should().Be(kind == "authcrypt" ? 2 : 1,
+            "one key agreement with the second key (authcrypt agrees twice: with the ephemeral and the sender key)");
         opened.RecipientKid.Should().Be(World.BobSecondAgreementKid);
+        AssertBoundTo(opened, k2);
+    }
+
+    [Theory]
+    [InlineData(true)]  // k1's first lookup fails, and a second one would hand over the key
+    [InlineData(false)] // every lookup of k1 fails
+    public async Task A_held_kid_the_message_names_twice_is_looked_up_once_even_after_its_lookup_failed(bool k1FailsOnlyOnce)
+    {
+        // The recipient list is the sender's, so it can name a kid more than once. Each distinct held kid
+        // is looked up once, in the list's order: a repeat of a kid whose lookup failed costs no second
+        // call to the store (PR #148 review round 3).
+        var world = await World.CreateAsync(bobHasSecondAgreementKey: true);
+        var k1 = await world.PublicJwkAsync(World.BobAgreementKid);
+        var k2 = await world.PublicJwkAsync(World.BobSecondAgreementKid);
+        var packed = await EnvelopeWriter.PackEncryptedAsync(
+            new PackEncryptedParameters(NewMessage(), new[] { k1, k1, k2 }, "A256GCM"), new JoseCryptoProvider());
+        var lookedUp = new List<string>();
+        var k1Lookups = 0;
+        world.Store.BeforeGetInfo = (alias, _) =>
+        {
+            lookedUp.Add(alias);
+            if (alias == World.BobAgreementKid && (++k1Lookups == 1 || !k1FailsOnlyOnce))
+                throw Fault("store-timeout");
+            return Task.CompletedTask;
+        };
+        var derivesBefore = world.Store.DeriveCalls;
+
+        var opened = await world.Client.UnpackAsync(packed, CancellationToken.None);
+
+        lookedUp.Should().Equal(World.BobAgreementKid, World.BobSecondAgreementKid);
+        (world.Store.DeriveCalls - derivesBefore).Should().Be(1);
+        opened.RecipientKid.Should().Be(World.BobSecondAgreementKid);
+        AssertBoundTo(opened, k2);
+        opened.AllRecipientKids.Should().Equal(World.BobAgreementKid, World.BobAgreementKid, World.BobSecondAgreementKid);
+    }
+
+    /// <summary>The recipient binding names <paramref name="key"/>: its kid and the thumbprint of its public key.</summary>
+    private static void AssertBoundTo(DidComm.Facade.UnpackResult opened, Jwk key)
+    {
+        opened.RecipientKeyBinding.Should().NotBeNull("the DID document lists the key that decrypted");
+        opened.RecipientKeyBinding!.Kid.Should().Be(key.Kid);
+        opened.RecipientKeyBinding.PublicKeyThumbprint.Should().Be(DataProofsDotnet.Jose.JwkThumbprint.ComputeBase64Url(key));
     }
 
     [Fact]
@@ -1389,6 +1435,13 @@ public sealed class KeyStoreAdapterFacadeTests
 
         /// <summary>How many DID resolutions this world's clients have made.</summary>
         public int DidResolutions => _didResolver.Resolutions;
+
+        /// <summary>The public JWK of the store's key under <paramref name="alias"/>, read through the store (one info lookup).</summary>
+        public async Task<Jwk> PublicJwkAsync(string alias)
+        {
+            var info = await Store.GetInfoAsync(alias) ?? throw new InvalidOperationException($"No key under {alias}.");
+            return DpJwkConversion.ToPublicJwk(info.KeyType, info.PublicKey, alias);
+        }
 
         /// <summary>
         /// A second receiver over the same store and DID documents, whose key-agreement handles run

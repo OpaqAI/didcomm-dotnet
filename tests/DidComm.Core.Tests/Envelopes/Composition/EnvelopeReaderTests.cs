@@ -807,6 +807,40 @@ public sealed class EnvelopeReaderTests
             held.Should().BeOfType<MalformedMessageException>();
     }
 
+    [Theory]
+    [InlineData("fails-once")]   // k1's first lookup fails, and a second one would hand over its key
+    [InlineData("always-fails")] // every lookup of k1 fails
+    [InlineData("cannot-agree")] // k1 is held but its key cannot agree (a null handle)
+    public async Task A_held_kid_the_message_names_twice_is_looked_up_once(string k1Lookup)
+    {
+        // The recipient list is the sender's, so it can name a kid more than once. Each distinct held kid
+        // is looked up once, in the list's order: a repeat of a kid already tried costs no second call to
+        // the store (PR #148 review round 3). The parser still sees every entry.
+        var k1 = TestKeyMaterial.Generate(KeyType.X25519, "did:example:bob#k1");
+        var k2 = TestKeyMaterial.Generate(KeyType.X25519, "did:example:bob#k2");
+        var packed = await EnvelopeWriter.PackEncryptedAsync(
+            new PackEncryptedParameters(EmptyMessage(), new[] { k1.PublicJwk, k1.PublicJwk, k2.PublicJwk }, "A256GCM"), _crypto);
+        var k1Lookups = 0;
+        var k2Handle = new CountingEcdhKey(k2.PrivateJwk.ToEcdhKey(_crypto));
+        var holder = new LookupResolver(new Dictionary<string, Func<Task<DpEnc.IEcdhKey?>>>
+        {
+            [k1.PublicJwk.Kid!] = () => (k1Lookup, ++k1Lookups) switch
+            {
+                ("cannot-agree", _) => Task.FromResult<DpEnc.IEcdhKey?>(null),
+                ("fails-once", > 1) => Task.FromResult<DpEnc.IEcdhKey?>(k1.PrivateJwk.ToEcdhKey(_crypto)),
+                _ => Task.FromException<DpEnc.IEcdhKey?>(new InvalidOperationException("the store's backend for k1 is down")),
+            },
+            [k2.PublicJwk.Kid!] = () => Task.FromResult<DpEnc.IEcdhKey?>(k2Handle),
+        });
+
+        var unpacked = EnvelopeReaderTestRunner.Unpack(packed, holder, senderLookup: null, signerLookup: null, _crypto);
+
+        holder.Lookups.Should().Equal(k1.PublicJwk.Kid, k2.PublicJwk.Kid);
+        k2Handle.Derives.Should().Be(1);
+        unpacked.RecipientKid.Should().Be(k2.PublicJwk.Kid);
+        unpacked.AllRecipientKids.Should().Equal(k1.PublicJwk.Kid, k1.PublicJwk.Kid, k2.PublicJwk.Kid);
+    }
+
     private static Exception Failure(Action unpack)
     {
         try
@@ -884,6 +918,21 @@ public sealed class EnvelopeReaderTests
         {
             _looked.Add(kid);
             return _lookups.TryGetValue(kid, out var lookup) ? lookup() : Task.FromResult<DpEnc.IEcdhKey?>(null);
+        }
+    }
+
+    // A working handle that counts its key agreements.
+    private sealed class CountingEcdhKey : DpEnc.IEcdhKey
+    {
+        private readonly DpEnc.IEcdhKey _inner;
+        private int _derives;
+        public CountingEcdhKey(DpEnc.IEcdhKey inner) => _inner = inner;
+        public int Derives => _derives;
+        public string Crv => _inner.Crv;
+        public ValueTask<byte[]> DeriveAsync(ReadOnlyMemory<byte> peerPublicKey, CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref _derives);
+            return _inner.DeriveAsync(peerPublicKey, ct);
         }
     }
 

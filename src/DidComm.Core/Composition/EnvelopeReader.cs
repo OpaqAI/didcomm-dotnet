@@ -635,7 +635,8 @@ internal static class EnvelopeReader
 
     /// <summary>
     /// Resolve the ECDH key-agreement handle the encrypt layer is decrypted with: the handle (opaque or
-    /// extractable) of the first held recipient kid the resolver hands one over for, or — when none is
+    /// extractable) of the first held recipient kid the resolver hands one over for (each distinct held
+    /// kid asked once, in the envelope's order), or — when none is
     /// held or usable — a throwaway decoy on a supported curve. The decoy keeps the per-layer work constant whether or not the
     /// agent holds a recipient key (dataproofs #12); the parser additionally swaps in its own
     /// work-curve decoy when this handle's curve doesn't match the envelope, so the decoy here only
@@ -671,7 +672,10 @@ internal static class EnvelopeReader
         {
             foreach (var kid in recipientKids)
             {
-                if (!held.Contains(kid))
+                // Consumed as it is reached: the list is the sender's and can name a kid more than once,
+                // and a repeat of a kid already tried (its lookup failed, or its key cannot agree) must not
+                // cost another call to the store. Each distinct held kid is looked up once, in wire order.
+                if (!held.Remove(kid))
                     continue;
                 DpEnc.IEcdhKey? handle;
                 try
