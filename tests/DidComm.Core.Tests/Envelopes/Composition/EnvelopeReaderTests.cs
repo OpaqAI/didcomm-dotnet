@@ -714,6 +714,43 @@ public sealed class EnvelopeReaderTests
             held.InnerException.Should().BeSameAs(fault, "the key's fault stays readable for diagnosis");
     }
 
+    public static TheoryData<KeyType, bool, bool> CurvesByLaterCurveRead()
+    {
+        var data = new TheoryData<KeyType, bool, bool>();
+        foreach (var keyType in new[] { KeyType.X25519, KeyType.P256, KeyType.P384, KeyType.P521 })
+        {
+            foreach (var authcrypt in new[] { false, true })
+            {
+                data.Add(keyType, authcrypt, false);
+                data.Add(keyType, authcrypt, true);
+            }
+        }
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(CurvesByLaterCurveRead))]
+    public async Task A_held_handles_curve_is_read_once_so_a_later_failure_or_change_does_not_matter(KeyType keyType, bool authcrypt, bool laterReadsThrow)
+    {
+        // The parser chooses the key by the first read of its curve and reads it again to check the
+        // epk and an authcrypt sender's key, and in an authcrypt's second parse. A handle whose curve
+        // later fails or changes used to fail those checks with a curve-mismatch message no stranger
+        // gets, on the NIST curves (PR #148 review round 2, adversarial pass). Read once, the key works.
+        var bob = TestKeyMaterial.Generate(keyType, "did:example:bob#k");
+        var alice = TestKeyMaterial.Generate(keyType, "did:example:alice#k");
+        var packed = await EnvelopeWriter.PackEncryptedAsync(authcrypt
+            ? new PackEncryptedParameters(EmptyMessage(), new[] { bob.PublicJwk }, "A256CBC-HS512",
+                SenderKey: alice.PrivateJwk.ToEcdhKey(_crypto), Skid: alice.PublicJwk.Kid)
+            : new PackEncryptedParameters(EmptyMessage(), new[] { bob.PublicJwk }, "A256GCM"), _crypto);
+        var handle = new CurveAfterFirstReadKey(bob.PrivateJwk.ToEcdhKey(_crypto), laterReadsThrow ? null : "X25519");
+
+        var unpacked = EnvelopeReaderTestRunner.Unpack(packed, new SingleHandleResolver(bob.PublicJwk.Kid!, handle),
+            senderLookup: authcrypt ? new DictionarySenderKeyLookup(new[] { alice.PublicJwk }) : null, signerLookup: null, _crypto);
+
+        unpacked.Authenticated.Should().Be(authcrypt);
+        handle.Reads.Should().Be(1);
+    }
+
     private static Exception Failure(Action unpack)
     {
         try
@@ -757,6 +794,35 @@ public sealed class EnvelopeReaderTests
             => _stage == "lookup"
                 ? Task.FromException<DpEnc.IEcdhKey?>(_fault)
                 : Task.FromResult<DpEnc.IEcdhKey?>(new ThrowingEcdhKey(_publicJwk.Crv!, _fault, curveThrows: _stage == "curve"));
+    }
+
+    // Reports one held kid, whose key-agreement handle is the given one.
+    private sealed class SingleHandleResolver : ISecretsResolver, IOpaqueKeyResolver
+    {
+        private readonly string _kid;
+        private readonly DpEnc.IEcdhKey _handle;
+        public SingleHandleResolver(string kid, DpEnc.IEcdhKey handle) { _kid = kid; _handle = handle; }
+
+        public Task<Jwk?> FindAsync(string kid, CancellationToken ct = default) => Task.FromResult<Jwk?>(null);
+        public Task<IReadOnlyList<string>> FindPresentAsync(IEnumerable<string> kids, CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<string>>(kids.Where(k => k == _kid).ToArray());
+        public Task<ISigner?> ResolveSignerAsync(string kid, CancellationToken ct = default) => Task.FromResult<ISigner?>(null);
+        public Task<DpEnc.IEcdhKey?> ResolveKeyAgreementAsync(string kid, CancellationToken ct = default)
+            => Task.FromResult<DpEnc.IEcdhKey?>(kid == _kid ? _handle : null);
+    }
+
+    // A handle whose curve is right on the first read; after it, each read throws (later is null) or
+    // reports later. Its key agreement always works.
+    private sealed class CurveAfterFirstReadKey : DpEnc.IEcdhKey
+    {
+        private readonly DpEnc.IEcdhKey _inner;
+        private readonly string? _later;
+        private int _reads;
+        public CurveAfterFirstReadKey(DpEnc.IEcdhKey inner, string? later) { _inner = inner; _later = later; }
+        public int Reads => _reads;
+        public string Crv => ++_reads == 1 ? _inner.Crv : _later ?? throw new InvalidOperationException("the handle lost its session");
+        public ValueTask<byte[]> DeriveAsync(ReadOnlyMemory<byte> peerPublicKey, CancellationToken ct = default)
+            => _inner.DeriveAsync(peerPublicKey, ct);
     }
 
     private sealed class ThrowingEcdhKey : DpEnc.IEcdhKey

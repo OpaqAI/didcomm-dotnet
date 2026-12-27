@@ -754,6 +754,13 @@ internal static class EnvelopeReader
     /// </summary>
     /// <remarks>
     /// <para>
+    /// The key's curve is read from the key once, and every later read gets that answer. The parser
+    /// reads the curve several times: to choose the key, to check the <c>epk</c> against it, to check
+    /// an authcrypt sender's key against it, and again in an authcrypt's second parse. It chooses the
+    /// key by the first answer, so a handle whose curve later fails or changes would otherwise fail
+    /// the envelope's curve checks with a message a stranger never gets.
+    /// </para>
+    /// <para>
     /// The parser reads the key's curve before it has checked the whole envelope (it decodes
     /// <c>apv</c> and <c>apu</c>, and asks for an authcrypt sender's key, after). So when the curve
     /// cannot be read, the wrapper stands in as a decoy from then on, as a receiver without the key
@@ -782,6 +789,10 @@ internal static class EnvelopeReader
         // The decoy this wrapper stands in as once the key's curve could not be read; null until then.
         private DpEnc.IEcdhKey? _decoy;
 
+        // The curve every read reports once the first read has answered: the key's, or the decoy's.
+        private bool _curveRead;
+        private string _curve = string.Empty;
+
         public HeldKeyForParser(DpEnc.IEcdhKey key, JoseCryptoProvider cryptoProvider, CancellationToken callerToken)
         {
             _key = key;
@@ -796,18 +807,26 @@ internal static class EnvelopeReader
         {
             get
             {
-                if (_decoy is not null)
-                    return _decoy.Crv;
-                try
+                if (!_curveRead)
                 {
-                    return _key.Crv;
+                    _curve = ReadCurve();
+                    _curveRead = true;
                 }
-                catch (Exception ex) when (!IsCallerCancellation(ex, _callerToken))
-                {
-                    Fault ??= ex;
-                    _decoy = NewDecoyKey(_cryptoProvider);
-                    return _decoy.Crv;
-                }
+                return _curve;
+            }
+        }
+
+        private string ReadCurve()
+        {
+            try
+            {
+                return _key.Crv;
+            }
+            catch (Exception ex) when (!IsCallerCancellation(ex, _callerToken))
+            {
+                Fault ??= ex;
+                _decoy = NewDecoyKey(_cryptoProvider);
+                return _decoy.Crv;
             }
         }
 

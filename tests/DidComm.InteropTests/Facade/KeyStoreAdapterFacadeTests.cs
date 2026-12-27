@@ -319,24 +319,29 @@ public sealed class KeyStoreAdapterFacadeTests
     // the same number of DID resolutions. A malformed envelope, or one the parser refuses from its
     // header, keeps the parser's rejection; a well-formed one fails as the uniform decryption failure,
     // with the key's fault inside for diagnosis. Found in the second review on PR #148: a lookup or
-    // curve fault used to end the unpack before the parser checked the rest of the envelope.
+    // curve fault used to end the unpack before the parser checked the rest of the envelope. On the
+    // NIST curves a handle whose curve fails only after the first read used to fail the parser's curve
+    // checks; the curve is now read once, so such a key decrypts.
 
-    public static TheoryData<string, string> EnvelopesByKeyState()
+    public static TheoryData<KeyType, string, string> EnvelopesByKeyState()
     {
-        var data = new TheoryData<string, string>();
-        foreach (var envelope in new[] { "anoncrypt", "authcrypt", "apu-not-base64url", "crit", "apv-mismatch", "authcrypt-apu-not-skid" })
+        var data = new TheoryData<KeyType, string, string>();
+        foreach (var curve in new[] { KeyType.X25519, KeyType.P256 })
         {
-            foreach (var keyState in new[] { "held", "lookup-timeout", "lookup-unavailable", "curve-invalid-operation", "curve-malformed", "derive-unavailable" })
-                data.Add(envelope, keyState);
+            foreach (var envelope in new[] { "anoncrypt", "authcrypt", "apu-not-base64url", "crit", "apv-mismatch", "authcrypt-apu-not-skid" })
+            {
+                foreach (var keyState in new[] { "held", "lookup-timeout", "lookup-unavailable", "curve-invalid-operation", "curve-malformed", "curve-fails-after-first-read", "derive-unavailable" })
+                    data.Add(curve, envelope, keyState);
+            }
         }
         return data;
     }
 
     [Theory]
     [MemberData(nameof(EnvelopesByKeyState))]
-    public async Task An_envelope_fails_with_the_strangers_exception_whatever_state_the_held_key_is_in(string envelope, string keyState)
+    public async Task An_envelope_fails_with_the_strangers_exception_whatever_state_the_held_key_is_in(KeyType curve, string envelope, string keyState)
     {
-        var world = await World.CreateAsync();
+        var world = await World.CreateAsync(aliceAgreement: curve, bobAgreement: curve);
         var packed = await EnvelopeAsync(world, envelope);
         var (receiver, fault) = ReceiverWithKeyIn(world, keyState);
 
@@ -354,16 +359,16 @@ public sealed class KeyStoreAdapterFacadeTests
         else
             stranger.Failure!.Message.Should().StartWith(expected.MessagePrefix);
 
-        if (keyState == "held" && envelope is "anoncrypt" or "authcrypt")
+        if (keyState is "held" or "curve-fails-after-first-read" && envelope is "anoncrypt" or "authcrypt")
         {
-            held.Failure.Should().BeNull("the working key decrypts a well-formed message");
+            held.Failure.Should().BeNull("the working key decrypts a well-formed message, and its curve is read once");
             return;
         }
         held.Failure.Should().NotBeNull();
         held.Failure!.GetType().Should().Be(stranger.Failure.GetType());
         held.Failure.Message.Should().Be(stranger.Failure.Message);
         held.DidResolutions.Should().Be(stranger.DidResolutions, "an authcrypt sender is looked up as for a stranger");
-        if (keyState.StartsWith("lookup-", StringComparison.Ordinal) || keyState.StartsWith("curve-", StringComparison.Ordinal))
+        if (keyState is "lookup-timeout" or "lookup-unavailable" or "curve-invalid-operation" or "curve-malformed")
             held.Derives.Should().Be(0, "a key that failed before the key agreement is never asked to agree");
 
         if (fault is null)
@@ -433,6 +438,16 @@ public sealed class KeyStoreAdapterFacadeTests
             {
                 var fault = DidCommFault(keyState == "curve-malformed" ? "malformed" : "invalid-operation");
                 return (world.ReceiverReadingCurve(() => throw fault), fault);
+            }
+            case "curve-fails-after-first-read":
+            {
+                var fault = DidCommFault("invalid-operation");
+                var reads = 0;
+                return (world.ReceiverReadingCurve(() =>
+                {
+                    if (Interlocked.Increment(ref reads) > 1)
+                        throw fault;
+                }), fault);
             }
             case "derive-unavailable":
             {

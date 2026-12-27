@@ -246,7 +246,11 @@ by its sender alone.
   the key uses. The parser runs every check and the sender lookup, and the unpack ends exactly as it
   does for that receiver. A well-formed message still fails as the uniform `CryptoException`, with
   the fault as inner, as it already did after a fault of the key agreement. Only your own
-  cancellation still cancels the unpack. Found in the second review on PR #148.
+  cancellation still cancels the unpack. A key-agreement handle's curve is now also read once per
+  message: the parser reads it several times and chooses the key by the first answer, so a custom
+  handle whose curve failed or changed after that first read failed the parser's curve checks on
+  P-256, P-384 and P-521, with a curve-mismatch message a receiver without the key never gets. Such a
+  key now decrypts. Found in the second review on PR #148.
 
 ### Fixed — the recipient key binding names the key that decrypted, even when the key under its kid is replaced during the unpack (FR-CONSIST-10, #146)
 
