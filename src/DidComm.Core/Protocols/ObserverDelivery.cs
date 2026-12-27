@@ -247,8 +247,8 @@ internal sealed class ObserverDelivery : IDisposable, IAsyncDisposable
                     ThrowIfShutdown();
                     OnFlushBarrierAdmission?.Invoke();
                     // Observation admission is capped at Capacity while the channel has Capacity+1
-                    // physical slots, and Flush calls are serialized. Shutdown completes the writer
-                    // under this same gate, so the barrier fits unless shutdown has begun.
+                    // physical slots, and Flush calls are serialized. Writer completion and
+                    // barrier admission share this same gate.
                     if (!observerChannel.Channel.Writer.TryWrite(
                             new WorkItem(Snapshot: null, Barrier: barrier)))
                     {
