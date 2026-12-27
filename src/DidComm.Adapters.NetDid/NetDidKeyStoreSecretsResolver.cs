@@ -29,7 +29,11 @@ namespace DidComm.Adapters.NetDid;
 /// <para>
 /// <strong>kid → alias.</strong> By default a DID-URL <c>kid</c> is used as the store alias
 /// unchanged, so a store that keys by DID URL needs nothing more. A store that keys differently passes
-/// a <c>kidToAlias</c> mapping to the constructor.
+/// a <c>kidToAlias</c> mapping to the constructor. A store may also limit the alias length:
+/// <see cref="CapableInMemoryKeyStore"/> refuses an alias over 512 UTF-8 bytes when a key is generated
+/// or imported, while a DIDComm kid may be up to 4,096 characters. If your kids can be that long, pass
+/// a stable, short mapping, such as a hex SHA-256 of the kid, and store each key under its mapped
+/// alias. The mapping must give the same alias for a kid every time, or a held key reads as unheld.
 /// </para>
 /// <para>
 /// <strong>Each handle is tied to one key.</strong> Every resolution reads the alias's current key
@@ -79,7 +83,8 @@ namespace DidComm.Adapters.NetDid;
 /// </para>
 /// <para>
 /// <strong>On receive.</strong> Opening a message costs one <see cref="ICapableKeyStore.ListKeysAsync"/>
-/// (which of its recipient kids are held) and, when one is, one
+/// (which of its recipient kids are held; it returns the metadata of every key in the store, so its
+/// cost grows with the store's size) and, when one is, one
 /// <see cref="ICapableKeyStore.GetInfoAsync(string, CancellationToken)"/> for the held key's handle
 /// before the key agreement, and nothing more. The handle also carries the public key that lookup
 /// read (<see cref="IEcdhKeyWithPublicKey"/>), so after the message opens the facade checks that key
@@ -120,11 +125,18 @@ public sealed class NetDidKeyStoreSecretsResolver : ISecretsResolver, IOpaqueKey
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    /// One <see cref="ICapableKeyStore.ListKeysAsync"/> per call, which returns the metadata of every
+    /// key in the store. The cost of a call therefore grows with the number of keys the store holds,
+    /// not with the number of kids asked about.
+    /// </remarks>
     public async Task<IReadOnlyList<string>> FindPresentAsync(IEnumerable<string> kids, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(kids);
         var keys = await _keyStore.ListKeysAsync(ct).ConfigureAwait(false);
-        var aliases = new HashSet<string>(keys.Select(static key => key.Alias), StringComparer.Ordinal);
+        var aliases = new HashSet<string>(keys.Count, StringComparer.Ordinal);
+        foreach (var key in keys)
+            aliases.Add(key.Alias);
         return kids.Where(kid => aliases.Contains(_kidToAlias(kid))).ToArray();
     }
 

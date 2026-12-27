@@ -968,6 +968,96 @@ public sealed class KeyStoreAdapterFacadeTests
         return DidDocumentSerializer.Deserialize(json.ToJsonString())!;
     }
 
+    // ── A kid longer than the store accepts as an alias ────────────────────────────────────────
+    //
+    // CapableInMemoryKeyStore refuses an alias longer than it advertises for Generate and Import,
+    // while a DIDComm kid may run to 4,096 characters. With the kid as the alias (the default), such
+    // a key cannot even be stored; a stable, short kidToAlias mapping, here a hash of the kid, fixes
+    // that for every operation.
+
+    private static string HashAlias(string kid)
+        => Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(kid)));
+
+    private static string LongKid(string did, string name) => did + "#" + name + "-" + new string('k', 600);
+
+    [Fact]
+    public async Task The_in_memory_store_refuses_a_kid_over_its_alias_limit_as_the_alias()
+    {
+        var store = DelegatingKeyStore.OverNewInMemoryStore();
+        var limit = (await store.GetCapabilitiesAsync()).Find(KeyType.X25519, KeyStoreOperation.Generate, null)!.MaxInputBytes;
+        var kid = LongKid(Bob, "agree");
+
+        var act = async () => await store.GenerateAsync(kid, KeyType.X25519);
+
+        limit.Should().Be(512);
+        System.Text.Encoding.UTF8.GetByteCount(kid).Should().BeGreaterThan(limit);
+        await act.Should().ThrowAsync<ArgumentException>();
+    }
+
+    [Fact]
+    public async Task A_kid_over_the_stores_alias_limit_signs_encrypts_and_opens_through_a_hash_alias_mapping()
+    {
+        var aliceSigningKid = LongKid(Alice, "sign");
+        var aliceAgreementKid = LongKid(Alice, "agree");
+        var bobAgreementKid = LongKid(Bob, "agree");
+        var store = DelegatingKeyStore.OverNewInMemoryStore();
+        var aliceSigning = await store.GenerateAsync(HashAlias(aliceSigningKid), KeyType.Ed25519);
+        var aliceAgreement = await store.GenerateAsync(HashAlias(aliceAgreementKid), KeyType.X25519);
+        var bobAgreement = await store.GenerateAsync(HashAlias(bobAgreementKid), KeyType.X25519);
+        var client = new DidCommClient(
+            new NetDidKeyStoreSecretsResolver(store, HashAlias),
+            new NetDidKeyService(new FixtureDidResolver(new Dictionary<string, DidDocument>(StringComparer.Ordinal)
+            {
+                [Alice] = DocumentWithKeys(Alice,
+                    authentication: DpJwkConversion.ToPublicJwk(aliceSigning.KeyType, aliceSigning.PublicKey, aliceSigningKid),
+                    keyAgreement: DpJwkConversion.ToPublicJwk(aliceAgreement.KeyType, aliceAgreement.PublicKey, aliceAgreementKid)),
+                [Bob] = DocumentWithKeys(Bob,
+                    authentication: null,
+                    keyAgreement: DpJwkConversion.ToPublicJwk(bobAgreement.KeyType, bobAgreement.PublicKey, bobAgreementKid)),
+            })),
+            new DidCommOptions());
+
+        var packed = (await client.PackEncryptedAsync(
+            NewMessage(), new PackEncryptedOptions(Recipients: new[] { Bob }, From: Alice, SignFrom: Alice))).Message;
+        var result = await client.UnpackAsync(packed);
+
+        result.SignerKid.Should().Be(aliceSigningKid);
+        result.SenderKid.Should().Be(aliceAgreementKid);
+        result.RecipientKid.Should().Be(bobAgreementKid);
+        result.RecipientKeyBinding.Should().NotBeNull("the store's key under the mapped alias is the key Bob's document lists");
+    }
+
+    private static DidDocument DocumentWithKeys(string did, Jwk? authentication, Jwk keyAgreement)
+    {
+        static JsonObject Method(string did, Jwk key)
+        {
+            var publicKeyJwk = new JsonObject { ["kty"] = key.Kty, ["crv"] = key.Crv, ["x"] = key.X };
+            if (key.Y is not null)
+                publicKeyJwk["y"] = key.Y;
+            return new JsonObject
+            {
+                ["id"] = key.Kid,
+                ["type"] = "JsonWebKey2020",
+                ["controller"] = did,
+                ["publicKeyJwk"] = publicKeyJwk,
+            };
+        }
+
+        var methods = new JsonArray(Method(did, keyAgreement));
+        var json = new JsonObject
+        {
+            ["id"] = did,
+            ["keyAgreement"] = new JsonArray(keyAgreement.Kid),
+        };
+        if (authentication is not null)
+        {
+            methods.Add(Method(did, authentication));
+            json["authentication"] = new JsonArray(authentication.Kid);
+        }
+        json["verificationMethod"] = methods;
+        return DidDocumentSerializer.Deserialize(json.ToJsonString())!;
+    }
+
     // ── The two new ways a signed pack can fail through the store ──────────────────────────────
 
     [Fact]
