@@ -310,23 +310,192 @@ public sealed class KeyStoreAdapterFacadeTests
         (world.Store.DeriveCalls - derivesBefore).Should().Be(1, "the fault came from the store's key agreement");
     }
 
-    [Fact]
-    public async Task A_malformed_envelope_for_a_held_key_still_fails_as_MalformedMessageException()
+    // ── The same envelope fails the same way whatever state the held key is in ──────────────────
+    //
+    // Only a receiver that holds the key reaches its store or its handle, so nothing a sender sees may
+    // depend on whether that lookup, the handle's curve or its key agreement failed. Each row unpacks
+    // one envelope with the key in one state, then deletes the key and unpacks the same envelope again,
+    // as a receiver without the key would. Both must throw the same type with the same message, after
+    // the same number of DID resolutions. A malformed envelope, or one the parser refuses from its
+    // header, keeps the parser's rejection; a well-formed one fails as the uniform decryption failure,
+    // with the key's fault inside for diagnosis. Found in the second review on PR #148: a lookup or
+    // curve fault used to end the unpack before the parser checked the rest of the envelope.
+
+    public static TheoryData<string, string> EnvelopesByKeyState()
     {
-        // The parser's own envelope errors are not the store's faults and keep their type. An 'apu'
-        // that is not base64url is refused after the parser has read the held handle's curve and
-        // before any key agreement.
+        var data = new TheoryData<string, string>();
+        foreach (var envelope in new[] { "anoncrypt", "authcrypt", "apu-not-base64url", "crit", "apv-mismatch", "authcrypt-apu-not-skid" })
+        {
+            foreach (var keyState in new[] { "held", "lookup-timeout", "lookup-unavailable", "curve-invalid-operation", "curve-malformed", "derive-unavailable" })
+                data.Add(envelope, keyState);
+        }
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(EnvelopesByKeyState))]
+    public async Task An_envelope_fails_with_the_strangers_exception_whatever_state_the_held_key_is_in(string envelope, string keyState)
+    {
         var world = await World.CreateAsync();
-        var jwe = JsonNode.Parse(await world.PackAnoncryptToBobAsync())!.AsObject();
+        var packed = await EnvelopeAsync(world, envelope);
+        var (receiver, fault) = ReceiverWithKeyIn(world, keyState);
+
+        var held = await UnpackOutcomeAsync(world, receiver, packed);
+        world.Store.BeforeGetInfo = null;
+        world.Store.BeforeDerive = null;
+        await world.Store.DeleteKeyAsync(World.BobAgreementKid);
+        var stranger = await UnpackOutcomeAsync(world, world.Client, packed);
+
+        // What a receiver without the key gets, so each row compares against a known failure.
+        var expected = StrangersFailure(envelope);
+        stranger.Failure.Should().BeOfType(expected.Type);
+        if (expected.MessagePrefix is null)
+            stranger.Failure!.Message.Should().Be(UndecryptableMessage);
+        else
+            stranger.Failure!.Message.Should().StartWith(expected.MessagePrefix);
+
+        if (keyState == "held" && envelope is "anoncrypt" or "authcrypt")
+        {
+            held.Failure.Should().BeNull("the working key decrypts a well-formed message");
+            return;
+        }
+        held.Failure.Should().NotBeNull();
+        held.Failure!.GetType().Should().Be(stranger.Failure.GetType());
+        held.Failure.Message.Should().Be(stranger.Failure.Message);
+        held.DidResolutions.Should().Be(stranger.DidResolutions, "an authcrypt sender is looked up as for a stranger");
+        if (keyState.StartsWith("lookup-", StringComparison.Ordinal) || keyState.StartsWith("curve-", StringComparison.Ordinal))
+            held.Derives.Should().Be(0, "a key that failed before the key agreement is never asked to agree");
+
+        if (fault is null)
+            return;
+        if (expected.MessagePrefix is null)
+            held.Failure.InnerException.Should().BeSameAs(fault, "the key's fault stays readable for diagnosis");
+        else
+            held.Failure.InnerException!.GetType().Should().Be(stranger.Failure.InnerException!.GetType(),
+                "the envelope is refused for its own fault, as for a stranger");
+    }
+
+    /// <summary>The exception a receiver without the key gets for <paramref name="envelope"/>; a null prefix means the uniform message.</summary>
+    private static (Type Type, string? MessagePrefix) StrangersFailure(string envelope) => envelope switch
+    {
+        "anoncrypt" or "authcrypt" => (typeof(CryptoException), null),
+        "apu-not-base64url" => (typeof(MalformedMessageException), "JWE member 'apu' is not valid base64url."),
+        "crit" => (typeof(MalformedMessageException), "JWE protected header marks an unsupported extension critical ('crit')."),
+        "apv-mismatch" => (typeof(CryptoException), "JWE 'apv' mismatch (FR-ENC-13)."),
+        "authcrypt-apu-not-skid" => (typeof(CryptoException), "ECDH-1PU 'apu' does not match base64url(skid) (FR-ENC-14)."),
+        _ => throw new ArgumentOutOfRangeException(nameof(envelope)),
+    };
+
+    /// <summary>A message to Bob, sent anoncrypted or authcrypted by Alice, with its protected header changed as <paramref name="envelope"/> names.</summary>
+    private static async Task<string> EnvelopeAsync(World world, string envelope)
+    {
+        var authcrypt = envelope.StartsWith("authcrypt", StringComparison.Ordinal);
+        var packed = authcrypt
+            ? (await world.Client.PackEncryptedAsync(NewMessage(), new PackEncryptedOptions(Recipients: new[] { Bob }, From: Alice))).Message
+            : await world.PackAnoncryptToBobAsync();
+        return envelope switch
+        {
+            "anoncrypt" or "authcrypt" => packed,
+            "apu-not-base64url" => WithProtectedHeader(packed, header => header["apu"] = "not base64url!"),
+            "crit" => WithProtectedHeader(packed, header => header["crit"] = new JsonArray("exp")),
+            "apv-mismatch" => WithProtectedHeader(packed, header => header["apv"] = System.Buffers.Text.Base64Url.EncodeToString(new byte[32])),
+            "authcrypt-apu-not-skid" => WithProtectedHeader(packed, header =>
+                header["apu"] = System.Buffers.Text.Base64Url.EncodeToString(System.Text.Encoding.UTF8.GetBytes("did:example:mallory#agree"))),
+            _ => throw new ArgumentOutOfRangeException(nameof(envelope)),
+        };
+    }
+
+    private static string WithProtectedHeader(string packed, Action<JsonObject> change)
+    {
+        var jwe = JsonNode.Parse(packed)!.AsObject();
         var header = JsonNode.Parse(System.Buffers.Text.Base64Url.DecodeFromChars(jwe["protected"]!.GetValue<string>()))!.AsObject();
-        header["apu"] = "not base64url!";
+        change(header);
         jwe["protected"] = System.Buffers.Text.Base64Url.EncodeToString(System.Text.Encoding.UTF8.GetBytes(header.ToJsonString()));
-        var derivesBefore = world.Store.DeriveCalls;
+        return jwe.ToJsonString();
+    }
 
-        var act = async () => await world.Client.UnpackAsync(jwe.ToJsonString());
+    /// <summary>A receiver of <paramref name="world"/>'s messages to Bob, with Bob's key in <paramref name="keyState"/>, and the fault it raises.</summary>
+    private static (DidCommClient Receiver, Exception? Fault) ReceiverWithKeyIn(World world, string keyState)
+    {
+        switch (keyState)
+        {
+            case "held":
+                return (world.Client, null);
+            case "lookup-timeout":
+            case "lookup-unavailable":
+            {
+                var fault = Fault(keyState == "lookup-timeout" ? "store-timeout" : "unavailable");
+                world.Store.BeforeGetInfo = (_, _) => throw fault;
+                return (world.Client, fault);
+            }
+            case "curve-invalid-operation":
+            case "curve-malformed":
+            {
+                var fault = DidCommFault(keyState == "curve-malformed" ? "malformed" : "invalid-operation");
+                return (world.ReceiverReadingCurve(() => throw fault), fault);
+            }
+            case "derive-unavailable":
+            {
+                var fault = Fault("unavailable");
+                world.Store.BeforeDerive = (_, _) => throw fault;
+                return (world.Client, fault);
+            }
+            default:
+                throw new ArgumentOutOfRangeException(nameof(keyState));
+        }
+    }
 
-        await act.Should().ThrowExactlyAsync<MalformedMessageException>();
-        (world.Store.DeriveCalls - derivesBefore).Should().Be(0);
+    /// <summary>Unpack <paramref name="packed"/> and report how it ended: its failure (null on success), DID resolutions and store key agreements.</summary>
+    private static async Task<(Exception? Failure, int DidResolutions, int Derives)> UnpackOutcomeAsync(World world, DidCommClient receiver, string packed)
+    {
+        var (resolutionsBefore, derivesBefore) = (world.DidResolutions, world.Store.DeriveCalls);
+        Exception? failure = null;
+        try
+        {
+            await receiver.UnpackAsync(packed, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            failure = ex;
+        }
+        return (failure, world.DidResolutions - resolutionsBefore, world.Store.DeriveCalls - derivesBefore);
+    }
+
+    [Fact]
+    public async Task Unpack_cancelled_by_the_caller_while_a_handle_reads_its_curve_surfaces_as_cancellation()
+    {
+        var world = await World.CreateAsync();
+        var packed = await world.PackAnoncryptToBobAsync();
+        using var cts = new CancellationTokenSource();
+        var receiver = world.ReceiverReadingCurve(() =>
+        {
+            cts.Cancel();
+            cts.Token.ThrowIfCancellationRequested();
+        });
+
+        var act = async () => await receiver.UnpackAsync(packed, cts.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task Unpack_of_a_malformed_envelope_cancelled_by_the_caller_while_the_store_looks_up_the_held_key_surfaces_as_cancellation()
+    {
+        // The caller's cancellation is not a fault of the key: it ends the unpack where it happens,
+        // before the parser would have refused the envelope.
+        var world = await World.CreateAsync();
+        var packed = await EnvelopeAsync(world, "apu-not-base64url");
+        using var cts = new CancellationTokenSource();
+        world.Store.BeforeGetInfo = (_, ct) =>
+        {
+            cts.Cancel();
+            ct.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        };
+
+        var act = async () => await world.Client.UnpackAsync(packed, cts.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
     }
 
     [Theory]
@@ -1160,15 +1329,34 @@ public sealed class KeyStoreAdapterFacadeTests
         public const string BobSigningKid = Bob + "#sign";
         public const string BobAgreementKid = Bob + "#agree";
 
-        private World(DelegatingKeyStore store, DidCommClient client)
+        private readonly CountingDidResolver _didResolver;
+
+        private World(DelegatingKeyStore store, CountingDidResolver didResolver)
         {
             Store = store;
-            Client = client;
+            _didResolver = didResolver;
+            Client = new DidCommClient(
+                new NetDidKeyStoreSecretsResolver(store),
+                new NetDidKeyService(didResolver),
+                new DidCommOptions());
         }
 
         public DelegatingKeyStore Store { get; }
 
         public DidCommClient Client { get; }
+
+        /// <summary>How many DID resolutions this world's clients have made.</summary>
+        public int DidResolutions => _didResolver.Resolutions;
+
+        /// <summary>
+        /// A second receiver over the same store and DID documents, whose key-agreement handles run
+        /// <paramref name="onCurveRead"/> (which may throw) each time their curve is read.
+        /// </summary>
+        public DidCommClient ReceiverReadingCurve(Action onCurveRead)
+            => new(
+                new PlainHandleResolver(new NetDidKeyStoreSecretsResolver(Store)) { OnCurveRead = onCurveRead },
+                new NetDidKeyService(_didResolver),
+                new DidCommOptions());
 
         public static async Task<World> CreateAsync(
             KeyType aliceSigning = KeyType.Ed25519,
@@ -1186,11 +1374,7 @@ public sealed class KeyStoreAdapterFacadeTests
                 [Alice] = Document(Alice, aliceSign, aliceAgree),
                 [Bob] = Document(Bob, bobSign, bobAgree),
             };
-            var client = new DidCommClient(
-                new NetDidKeyStoreSecretsResolver(store),
-                new NetDidKeyService(new FixtureDidResolver(docs)),
-                new DidCommOptions());
-            return new World(store, client);
+            return new World(store, new CountingDidResolver(new FixtureDidResolver(docs)));
         }
 
         public async Task<string> PackAnoncryptToBobAsync()
@@ -1221,6 +1405,22 @@ public sealed class KeyStoreAdapterFacadeTests
                 ["controller"] = did,
                 ["publicKeyJwk"] = publicKeyJwk,
             };
+        }
+    }
+
+    /// <summary>A DID resolver that counts the resolutions it is asked for.</summary>
+    private sealed class CountingDidResolver(NetDid.Core.IDidResolver inner) : NetDid.Core.IDidResolver
+    {
+        private int _resolutions;
+
+        public int Resolutions => Volatile.Read(ref _resolutions);
+
+        public bool CanResolve(string did) => inner.CanResolve(did);
+
+        public Task<DidResolutionResult> ResolveAsync(string did, DidResolutionOptions? options = null, CancellationToken ct = default)
+        {
+            Interlocked.Increment(ref _resolutions);
+            return inner.ResolveAsync(did, options, ct);
         }
     }
 }

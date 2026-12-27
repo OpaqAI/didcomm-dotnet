@@ -671,13 +671,81 @@ public sealed class EnvelopeReaderTests
         act.Should().Throw<CryptoException>();
     }
 
+    public static TheoryData<string, string> EnvelopesByHeldKeyFault()
+    {
+        var data = new TheoryData<string, string>();
+        foreach (var envelope in new[] { "well-formed", "apu-not-base64url", "crit" })
+        {
+            foreach (var stage in new[] { "lookup", "curve", "derive" })
+                data.Add(envelope, stage);
+        }
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(EnvelopesByHeldKeyFault))]
+    public async Task A_held_keys_fault_gives_the_exception_a_stranger_gets_for_the_same_envelope(string envelope, string stage)
+    {
+        // PR #148 review round 2: only a holder reaches its key's lookup, curve and key agreement, so a
+        // fault in any of them must end the unpack exactly as for a receiver without the key, the
+        // parser's own rejection of a malformed envelope included. A lookup or curve fault used to end
+        // it before the parser checked the rest of the envelope.
+        var bob = TestKeyMaterial.Generate(KeyType.X25519, "did:example:bob#x");
+        var packed = await EnvelopeWriter.PackEncryptedAsync(
+            new PackEncryptedParameters(EmptyMessage(), new[] { bob.PublicJwk }, "A256GCM"), _crypto);
+        packed = envelope switch
+        {
+            "well-formed" => packed,
+            "apu-not-base64url" => WithProtectedHeaderMember(packed, "apu", "not base64url!"),
+            "crit" => WithProtectedHeaderMember(packed, "crit", new System.Text.Json.Nodes.JsonArray("exp")),
+            _ => throw new ArgumentOutOfRangeException(nameof(envelope)),
+        };
+        var fault = new InvalidOperationException("the key store is in a state it cannot do this in");
+
+        var stranger = Failure(() => EnvelopeReaderTestRunner.Unpack(packed,
+            new DictionarySecretsLookup(Array.Empty<Jwk>()), senderLookup: null, signerLookup: null, _crypto));
+        var held = Failure(() => EnvelopeReaderTestRunner.Unpack(packed,
+            new FaultingOpaqueResolver(bob.PublicJwk, fault, stage), senderLookup: null, signerLookup: null, _crypto));
+
+        stranger.Should().BeOfType(envelope == "well-formed" ? typeof(CryptoException) : typeof(MalformedMessageException));
+        held.GetType().Should().Be(stranger.GetType());
+        held.Message.Should().Be(stranger.Message);
+        if (envelope == "well-formed")
+            held.InnerException.Should().BeSameAs(fault, "the key's fault stays readable for diagnosis");
+    }
+
+    private static Exception Failure(Action unpack)
+    {
+        try
+        {
+            unpack();
+        }
+        catch (Exception ex)
+        {
+            return ex;
+        }
+        throw new InvalidOperationException("The unpack was expected to fail.");
+    }
+
+    private static string WithProtectedHeaderMember(string packed, string name, System.Text.Json.Nodes.JsonNode value)
+    {
+        var jwe = System.Text.Json.Nodes.JsonNode.Parse(packed)!.AsObject();
+        var header = System.Text.Json.Nodes.JsonNode.Parse(
+            System.Buffers.Text.Base64Url.DecodeFromChars(jwe["protected"]!.GetValue<string>()))!.AsObject();
+        header[name] = value;
+        jwe["protected"] = System.Buffers.Text.Base64Url.EncodeToString(Encoding.UTF8.GetBytes(header.ToJsonString()));
+        return jwe.ToJsonString();
+    }
+
     // Reports the recipient kid as held and returns a key-agreement handle whose derive throws — modelling
     // a keystore key that vanishes (or an enclave that errors) between selection and the ECDH operation.
+    // With a stage of "lookup" the handle's lookup itself throws, and with "curve" reading its curve does.
     private sealed class FaultingOpaqueResolver : ISecretsResolver, IOpaqueKeyResolver
     {
         private readonly Jwk _publicJwk;
         private readonly Exception _fault;
-        public FaultingOpaqueResolver(Jwk publicJwk, Exception fault) { _publicJwk = publicJwk; _fault = fault; }
+        private readonly string _stage;
+        public FaultingOpaqueResolver(Jwk publicJwk, Exception fault, string stage = "derive") { _publicJwk = publicJwk; _fault = fault; _stage = stage; }
 
         public Task<Jwk?> FindAsync(string kid, CancellationToken ct = default)
             => Task.FromResult<Jwk?>(kid == _publicJwk.Kid ? _publicJwk : null);
@@ -686,14 +754,18 @@ public sealed class EnvelopeReaderTests
         public Task<ISigner?> ResolveSignerAsync(string kid, CancellationToken ct = default)
             => Task.FromResult<ISigner?>(null);
         public Task<DpEnc.IEcdhKey?> ResolveKeyAgreementAsync(string kid, CancellationToken ct = default)
-            => Task.FromResult<DpEnc.IEcdhKey?>(new ThrowingEcdhKey(_publicJwk.Crv!, _fault));
+            => _stage == "lookup"
+                ? Task.FromException<DpEnc.IEcdhKey?>(_fault)
+                : Task.FromResult<DpEnc.IEcdhKey?>(new ThrowingEcdhKey(_publicJwk.Crv!, _fault, curveThrows: _stage == "curve"));
     }
 
     private sealed class ThrowingEcdhKey : DpEnc.IEcdhKey
     {
         private readonly Exception _fault;
-        public ThrowingEcdhKey(string crv, Exception fault) { Crv = crv; _fault = fault; }
-        public string Crv { get; }
+        private readonly string _crv;
+        private readonly bool _curveThrows;
+        public ThrowingEcdhKey(string crv, Exception fault, bool curveThrows = false) { _crv = crv; _fault = fault; _curveThrows = curveThrows; }
+        public string Crv => _curveThrows ? throw _fault : _crv;
         public ValueTask<byte[]> DeriveAsync(ReadOnlyMemory<byte> peerPublicKey, CancellationToken ct = default)
             => throw _fault;
     }
