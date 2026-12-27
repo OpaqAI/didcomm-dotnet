@@ -25,8 +25,9 @@ All notable changes to didcomm-dotnet are documented here. Format follows
 The published packages now require **NetDid 5.0.0, NetCrypto 2.0.0, DataProofsDotnet.Jose 3.0.0,
 Microsoft.Extensions 10.0.16 and Polly 8.9.1**. NetCrypto 2.0.0 removes the key-store interface
 that `DidComm.Adapters.NetDid` took, so that package's constructor changes. That is the only
-change to didcomm's public API, and the reason the next release is a major: 2.0.0, as the owner
-decided. Package validation against 1.5.1 reports that one constructor and nothing else.
+breaking change to didcomm's public API, and the reason the next release is a major: 2.0.0, as the
+owner decided. Package validation against 1.5.1 reports that one constructor and nothing else. The
+one addition, `IEcdhKeyWithPublicKey`, is under Added below.
 
 **What breaks, and how to move over.**
 
@@ -66,10 +67,12 @@ decided. Package validation against 1.5.1 reports that one constructor and nothi
   signer. An Ed25519, secp256k1 or BLS key named as a JWE recipient gets a key-agreement handle on
   its own curve, as in 1.5.1, so the message fails as for a key the store does not hold, after the
   same single lookup; the handle now refuses to derive instead of asking the store.
-- **On receive, the same store round trips as 1.5.1.** One `ListKeysAsync` (which recipient kids
-  are held) and one `GetInfoAsync` for a held key's handle before the key agreement, then one more
-  `GetInfoAsync` after the message opens, which reads the key's public half for the recipient check
-  (#56). Any fault of the store while it looks up or uses a held key, its own timeout reported as
+- **On receive, one store round trip fewer than 1.5.1.** One `ListKeysAsync` (which recipient kids
+  are held) and one `GetInfoAsync` for a held key's handle before the key agreement, and nothing
+  after the message opens. 1.5.1 made a second `GetInfoAsync` there, to read the key's public half
+  for the recipient check (#56). The handle now carries that public key itself
+  (`IEcdhKeyWithPublicKey`, under Added below), so the check reads it from the key that decrypted.
+  Any fault of the store while it looks up or uses a held key, its own timeout reported as
   `TaskCanceledException` included, comes out of `UnpackAsync` as the same `CryptoException` a
   message that cannot be decrypted gives (see Fixed below). Only your own cancellation surfaces as
   `OperationCanceledException`.
@@ -132,6 +135,24 @@ through unchanged, as it did before, so `KeyStoreException.Error` and `RetryAfte
 - **The live-interop Python stack is unchanged.** `didcomm` 0.3.2 is already the latest
   didcomm-python, and the other lines are its frozen dependencies.
 
+### Added — `IEcdhKeyWithPublicKey`: a key-agreement handle can say which public key it derives with (#146)
+
+`DidComm.Secrets.IEcdhKeyWithPublicKey` extends DataProofsDotnet's `IEcdhKey` with one property,
+`Jwk PublicKey`. It holds the public half of the key the handle derives with: `kty`, `crv`, `x`, and
+`y` on the EC curves, never `d`. After a message decrypts, unpack checks the recipient's DID
+document against that key before it reports `RecipientKeyBinding`. So the check compares the key
+that actually decrypted, and needs no second lookup. As the owner decided, the handle states its
+own public key, rather than unpack looking the key up again by its kid.
+
+- `NetDidKeyStoreSecretsResolver`'s key-agreement handles implement it. So do the handles unpack
+  builds from a private JWK that an `ISecretsResolver`, such as `InMemorySecretsResolver`, returns.
+- The handles of your own `IOpaqueKeyResolver` may implement it too. A handle that does not keeps
+  the earlier behavior: after decryption, unpack asks `FindAsync` for the kid again, one more lookup
+  (see Fixed below for what that can miss).
+- Unpack reads the key only after the message has decrypted. A held and an unheld recipient kid
+  still cost the same work before the key agreement.
+- Sample 08's mock KMS implements it, and its transcript shows the stated key and the binding.
+
 ### Fixed — unpack failures that escaped as raw exceptions, or told a key holder from a stranger (#146)
 
 Found while testing the upgrade. Each starts from a received message; the first three can be caused
@@ -168,6 +189,22 @@ by its sender alone.
   held recipient kid's key-agreement handle ran where an `ArgumentException` (a store refusing an
   alias, say) became `MalformedMessageException`, which an unheld kid never gives. Every fault there
   other than your own cancellation now gives the same `CryptoException`, with the fault as inner.
+
+### Fixed — the recipient key binding names the key that decrypted, even when the key under its kid is replaced during the unpack (FR-CONSIST-10, #146)
+
+Found while testing the upgrade. Before unpack reports `RecipientKeyBinding`, it checks that the
+recipient's DID document lists the local key. It used to find that local key by asking the secrets
+resolver for the recipient kid again, after decryption. Suppose a receiver replaced its key under
+that kid in between, say a rotation that landed while a message was being unpacked, and its DID
+document already listed the new key. It got a `RecipientKeyBinding` for the new key, which never
+decrypted the message.
+
+The check now reads the public key from the handle that decrypted (`IEcdhKeyWithPublicKey`, under
+Added above). The binding names that key, or is absent when the document lists another. A key
+replaced after decryption no longer changes the answer either way. This holds for
+`NetDidKeyStoreSecretsResolver` and for every resolver that returns private JWKs. Handles from a
+custom `IOpaqueKeyResolver` that do not implement the new interface keep the old check, and the
+old race, until they implement it.
 
 ### Changed — the recipient client gets past messages that do not open: it remembers them, opens up to sixteen of a delivery at once with no time limit per message, reserves every unpack, says which failed items a host must leave queued (`PickupItem.Inconclusive`), and the live stream schedules with its own timers (FR-PICK-11, #111; epic #88)
 
