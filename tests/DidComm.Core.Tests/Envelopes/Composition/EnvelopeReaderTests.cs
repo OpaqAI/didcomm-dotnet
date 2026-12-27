@@ -814,7 +814,7 @@ public sealed class EnvelopeReaderTests
     public async Task A_held_kid_the_message_names_twice_is_looked_up_once(string k1Lookup)
     {
         // The recipient list is the sender's, so it can name a kid more than once. Each distinct held kid
-        // is looked up once, in the list's order: a repeat of a kid already tried costs no second call to
+        // is looked up once, in the list's order: a repeat of a kid already looked up costs no second call to
         // the store (PR #148 review round 3). The parser still sees every entry.
         var k1 = TestKeyMaterial.Generate(KeyType.X25519, "did:example:bob#k1");
         var k2 = TestKeyMaterial.Generate(KeyType.X25519, "did:example:bob#k2");

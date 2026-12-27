@@ -673,7 +673,7 @@ internal static class EnvelopeReader
             foreach (var kid in recipientKids)
             {
                 // Consumed as it is reached: the list is the sender's and can name a kid more than once,
-                // and a repeat of a kid already tried (its lookup failed, or its key cannot agree) must not
+                // and a repeat of a kid already looked up (its lookup failed, or gave no usable key) must not
                 // cost another call to the store. Each distinct held kid is looked up once, in wire order.
                 if (!held.Remove(kid))
                     continue;

@@ -1649,11 +1649,12 @@ Format per entry:
 
 ## L-094 — A change that adds a path re-reads every count and outcome the docs state for the old one.
 
-- **Lesson:** round 2 on PR #148 added a fallback (a failed lookup moves on to the next held kid) and
-  left the adapter remarks, the CHANGELOG and FR-SEC-06 saying a receive makes "one `GetInfoAsync`
-  … and nothing more", and that a store fault surfaces "as the same `CryptoException`". The first
-  became true only on the first key's success; the second missed that the fallback can now open the
-  message and that a malformed envelope keeps the parser's error.
+- **Lesson:** round 2 on PR #148 added a fallback (when a held kid's lookup fails, the next held kid
+  is looked up) and left the adapter remarks, the CHANGELOG and FR-SEC-06 saying a receive makes
+  "one `GetInfoAsync` … and nothing more", and that a store fault surfaces "as the same
+  `CryptoException`". The first became true only on the first key's success; the second missed
+  that the fallback can now open the message and that a malformed envelope keeps the parser's
+  error.
 - **Why:** the docs were written for the path that existed. Adding a path doesn't change their
   text, so nothing in the diff points at them.
 - **How to apply:** after adding a branch, a retry or a fallback, grep the docs and XML remarks for
