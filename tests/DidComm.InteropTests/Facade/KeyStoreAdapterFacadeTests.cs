@@ -367,6 +367,85 @@ public sealed class KeyStoreAdapterFacadeTests
             new PackEncryptedParameters(NewMessage(), new[] { recipient }, "A256GCM"), new JoseCryptoProvider());
     }
 
+    // ── Recipient provenance when the key under the alias changes during the unpack ─────────────
+
+    [Fact(Skip = "Source defect, reported in #146 (on main too): the recipient provenance check re-reads the alias after decryption, so a key that replaced the decrypting key in between is attested as the key that decrypted. Fix options are in the #146 fix hand-back.")]
+    public async Task The_recipient_binding_is_not_reported_when_the_key_under_the_alias_changes_after_decryption()
+        => await AssertRecipientProvenanceAsync(documentListsB: true, bReplacesAAfterDecryption: true);
+
+    [Theory]
+    [InlineData(false, false)] // document and store both A, nothing changes: the binding is reported
+    [InlineData(true, false)]  // the document lists B, the store still holds A: no binding
+    public async Task The_recipient_binding_is_reported_only_when_the_documents_key_decrypted(bool documentListsB, bool bReplacesAAfterDecryption)
+        => await AssertRecipientProvenanceAsync(documentListsB, bReplacesAAfterDecryption);
+
+    /// <summary>
+    /// The sender encrypts to Bob's key A, which the store holds. The receiver's view of Bob's document
+    /// lists either A or a new key B under the same kid. When asked, B replaces A in the store after the
+    /// message has decrypted and before the facade reads the key's public half for the recipient
+    /// provenance check. The binding may only be reported when the key the document lists is the key
+    /// that decrypted, which is A in every case.
+    /// </summary>
+    private static async Task AssertRecipientProvenanceAsync(bool documentListsB, bool bReplacesAAfterDecryption)
+    {
+        const string BobAgreementKid = Bob + "#agree";
+        var store = DelegatingKeyStore.OverNewInMemoryStore();
+        var a = await store.GenerateAsync(BobAgreementKid, KeyType.X25519);
+        var b = new DefaultKeyGenerator().Generate(KeyType.X25519);
+        var aPublic = DpJwkConversion.ToPublicJwk(a.KeyType, a.PublicKey, BobAgreementKid);
+        var bPublic = DpJwkConversion.ToPublicJwk(KeyType.X25519, b.PublicKey, BobAgreementKid);
+
+        var packed = await EnvelopeWriter.PackEncryptedAsync(
+            new PackEncryptedParameters(NewMessage(), new[] { aPublic }, "A256GCM"), new JoseCryptoProvider());
+
+        var lookups = 0;
+        if (bReplacesAAfterDecryption)
+        {
+            // The first info lookup builds the key-agreement handle; the second is the provenance read.
+            store.BeforeGetInfo = async (alias, _) =>
+            {
+                if (Interlocked.Increment(ref lookups) != 2)
+                    return;
+                await store.DeleteKeyAsync(alias);
+                await store.ImportAsync(alias, b);
+            };
+        }
+
+        var bobDocument = DocumentWithAgreementKey(Bob, documentListsB ? bPublic : aPublic);
+        var receiver = new DidCommClient(
+            new NetDidKeyStoreSecretsResolver(store),
+            new NetDidKeyService(new FixtureDidResolver(new Dictionary<string, DidDocument>(StringComparer.Ordinal) { [Bob] = bobDocument })),
+            new DidCommOptions());
+
+        var result = await receiver.UnpackAsync(packed);
+
+        result.RecipientKid.Should().Be(BobAgreementKid);
+        if (bReplacesAAfterDecryption)
+            lookups.Should().Be(2, "the swap happened between decryption and the provenance read");
+        if (documentListsB)
+            result.RecipientKeyBinding.Should().BeNull("the document's key B never decrypted this message");
+        else
+            result.RecipientKeyBinding.Should().NotBeNull("the document's key A decrypted it");
+    }
+
+    private static DidDocument DocumentWithAgreementKey(string did, Jwk key)
+    {
+        var publicKeyJwk = new JsonObject { ["kty"] = key.Kty, ["crv"] = key.Crv, ["x"] = key.X };
+        var json = new JsonObject
+        {
+            ["id"] = did,
+            ["keyAgreement"] = new JsonArray(key.Kid),
+            ["verificationMethod"] = new JsonArray(new JsonObject
+            {
+                ["id"] = key.Kid,
+                ["type"] = "JsonWebKey2020",
+                ["controller"] = did,
+                ["publicKeyJwk"] = publicKeyJwk,
+            }),
+        };
+        return DidDocumentSerializer.Deserialize(json.ToJsonString())!;
+    }
+
     // ── The two new ways a signed pack can fail through the store ──────────────────────────────
 
     [Fact]
