@@ -699,7 +699,14 @@ Inbound forward:
    the acknowledgement's own callback past the deadline, which then cancelled it and aborted a
    connection whose client already held its 202: silent loss (PR #130 review, P1). A client closing
    its connection while such callbacks ran cancelled it too, through `RequestAborted`. Neither can
-   happen now: after the hand-over the abort registration is disposed. The deadline is
+   happen now: after the hand-over the abort registration is disposed. A client can also hang up
+   between the server sending the 202 and the hand-over, a few microseconds later. An abort is
+   therefore decided by whether the server had taken the response: before the completion starts, or
+   while it is still waiting, it cancels; once it has finished, it does not; during the
+   `CompleteAsync()` call it is settled by what the call returns. Where the server cannot tell whether
+   the client got the 202, the forward is relayed (at-least-once, as above). The reverse holds too: when the acknowledgement was
+   cancelled on a live connection (a host's `UseRequestTimeouts` cancels `RequestAborted` without
+   closing it), the request is aborted instead of answered 202. The deadline is
    `ForwardResponseDeadline`, 10 s from the handler's return, on the container's `TimeProvider`
    (`TimeProvider.System` when none is registered). An honest client takes the empty 202 at once,
    and Kestrel's own default data rate (240 B/s after a 5 s grace) would end a lone stalled 202
@@ -708,7 +715,8 @@ Inbound forward:
    released, whatever the server then does — and aborts the request (`HttpContext.Abort()`), so the
    sender never receives that 202. The hand-over and the deadline are decided under one lock and
    the abort is made under it; a write that finished a moment before the deadline fired wins even
-   if its continuation has not handed it over yet (the deadline looks at the completion task). The
+   if its continuation has not handed it over yet (the deadline and an abort both look at the
+   completion task). The
    timer is disposed by the hand-over, a client abort or its own firing. The deadline is armed for
    every forward the handler judged, registered `next` or not, so the abort tells a sender nothing
    about registration (D7). Because the 202 is complete when the endpoint returns, middleware that

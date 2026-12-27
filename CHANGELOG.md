@@ -290,6 +290,22 @@ race above stayed open for it. The review on PR #148 found this. Now the lookup 
 decryption decides on its own: a JWK without its public half gets no binding, and the kid is not
 looked up again.
 
+### Fixed — a forward is no longer lost when its sender hangs up right after the 202
+
+- **What happened.** The mediator relays a forward once its `202` has been sent. A sender that read the
+  `202` and closed its connection within the next few microseconds made the mediator treat the `202`
+  as never delivered, so it dropped the forward (`Dropped-Unacknowledged`) although the sender had been
+  told it was accepted. Only HTTP/1.1 was affected: there, Kestrel reports a hang-up after an empty
+  response as an aborted request. It was rare: 2 of 27,009 senders that hung up at once, on two CPUs.
+  The mediator has not been released yet, so no published version has this.
+- **What changes.** Once the server has taken the `202`, a hang-up no longer drops the forward. One that
+  comes before, or while the `202` is still waiting on a client that does not read, drops it as before,
+  and the 10-second deadline is unchanged. When the server cannot tell which came first, it relays: a
+  sender that did not get its `202` and sends again can be relayed twice.
+- **The reverse, too.** With a host request timeout (`UseRequestTimeouts`) that fired just before the
+  `202` was sent, the forward was dropped and the `202` still went out. The connection is now closed
+  instead, so the sender knows to send again.
+
 ### Changed — the repository moved to OpaqAI
 
 - The repository moved from `github.com/moisesja/didcomm-dotnet` to

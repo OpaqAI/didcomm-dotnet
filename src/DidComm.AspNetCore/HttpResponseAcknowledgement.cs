@@ -38,6 +38,25 @@ namespace DidComm.AspNetCore;
 /// outlives its request by more than its due time. The timer callback never throws: one that throws
 /// would end the process.
 /// </para>
+/// <para>
+/// <strong>A client that hangs up right after its response.</strong> The client can read the response,
+/// and close its connection, before the line after <c>CompleteAsync</c> has run here. Kestrel does not
+/// cancel <c>RequestAborted</c> for that once it has written the last byte of a body, but an empty
+/// <c>202</c> has none, so it does. An abort is therefore decided like the deadline, by whether the
+/// server had taken the response: one that comes before the completion started, or while it is still
+/// waiting (a client that does not read), cancels; one that comes after it finished does not. An abort
+/// during the <c>CompleteAsync</c> call itself is settled by what that call returns. Where the server
+/// cannot tell whether the client got the response, the inbound counts as acknowledged: a sender that
+/// did not get its <c>202</c> may send again and be relayed twice, while dropping would lose a message
+/// its sender believes was accepted. One case is still dropped: a client that let more than the
+/// server's output buffer (64 KB by default) of pipelined responses pile up, then read them all and
+/// hung up before the server's write was marked finished. It looks the same as one that never read.
+/// </para>
+/// <para>
+/// <strong>A cancelled acknowledgement sends no 202.</strong> <c>RequestAborted</c> can be cancelled on
+/// a live connection: a host's request timeout does that. An empty response that was not sent by then
+/// is withdrawn by aborting the request, so its sender knows to send again.
+/// </para>
 /// </remarks>
 internal sealed class HttpResponseAcknowledgement
 {
@@ -49,7 +68,13 @@ internal sealed class HttpResponseAcknowledgement
     private TimeSpan _dueTime;
     private ResponseDeadlineLog? _log;
     private ILogger? _logger;
-    // The response's completion (Response.CompleteAsync), once the result has started it.
+    // The result is about to call, or has called, Response.CompleteAsync.
+    private bool _completing;
+    // Completing it is what sends the response, so until the server takes it, it can be withdrawn.
+    private bool _withoutBody;
+    // The request was aborted while that call had not returned yet: Writing settles it.
+    private bool _abortedInCall;
+    // The response's completion (Response.CompleteAsync), once that call has returned it.
     private Task? _writing;
     // The deadline has no say any more: the response was handed to the transport, the request was
     // aborted, the response completed, or the deadline fired.
@@ -122,11 +147,48 @@ internal sealed class HttpResponseAcknowledgement
         return new HandedOverResult(this, response);
     }
 
-    /// <summary>The response's completion has started; a deadline that finds it finished does not abort.</summary>
+    /// <summary>
+    /// The response is about to be completed. From here on an abort is decided by whether the server
+    /// has taken the response. When the acknowledgement was cancelled before this, a response without a
+    /// body has not left yet: it is withdrawn (the request is aborted) and must not be completed.
+    /// </summary>
+    /// <param name="withoutBody">Whether the response has no body, so that completing it is what sends it.</param>
+    /// <returns><c>false</c> when the response was withdrawn.</returns>
+    internal bool Completing(bool withoutBody)
+    {
+        // Cancelled already, even when the callback is still to run.
+        if (_context.RequestAborted.IsCancellationRequested)
+            OnRequestAborted();
+        lock (_gate)
+        {
+            if (!_deadlineOver)
+            {
+                _completing = true;
+                _withoutBody = withoutBody;
+                return true;
+            }
+        }
+        if (!withoutBody)
+            return true; // the body has gone out by now; there is nothing left to withdraw
+        Withdraw();
+        return false;
+    }
+
+    /// <summary>
+    /// The call that completes the response has returned <paramref name="completion"/>. A deadline or an
+    /// abort that finds it finished changes nothing; an abort made during the call cancels now if it is
+    /// still waiting.
+    /// </summary>
     internal void Writing(Task completion)
     {
+        bool abortedBeforeItWasTaken;
         lock (_gate)
+        {
             _writing = completion;
+            abortedBeforeItWasTaken = _abortedInCall && !completion.IsCompleted;
+        }
+        if (abortedBeforeItWasTaken)
+            OnRequestAborted();
     }
 
     /// <summary>The response has been handed to the transport: the deadline is over and the inbound is acknowledged.</summary>
@@ -136,19 +198,16 @@ internal sealed class HttpResponseAcknowledgement
         lock (_gate)
         {
             if (_deadlineOver)
-                return; // the deadline aborted the request, or the request was aborted: already cancelled
+                return; // the deadline or an abort came before the server took the response: already cancelled
             _deadlineOver = true;
             deadline = _deadline;
             _deadline = null;
         }
         deadline?.Dispose();
-        // From here no abort can take the acknowledgement back. Disposing the registration waits for
-        // an abort callback already running; one that never ran is checked for on the token itself.
+        // The server has taken the response, so an abort by now (the client read it and hung up) does
+        // not take the acknowledgement back: OnRequestAborted leaves a finished write alone.
         _abortRegistration.Dispose();
-        if (_context.RequestAborted.IsCancellationRequested)
-            _acknowledged.TrySetCanceled();
-        else
-            _acknowledged.TrySetResult();
+        _acknowledged.TrySetResult();
     }
 
     private void OnResponseCompleted()
@@ -170,14 +229,45 @@ internal sealed class HttpResponseAcknowledgement
     private void OnRequestAborted()
     {
         ITimer? deadline;
+        bool withdraw;
         lock (_gate)
         {
+            if (_deadlineOver)
+                return; // decided already: handed over, or cancelled by the deadline or an earlier abort
+            if (_completing && _writing is null)
+            {
+                _abortedInCall = true;
+                return; // CompleteAsync has not returned: Writing settles it (or the deadline does)
+            }
+            // The server took the response before the client hung up: HandedOver acknowledges it.
+            if (_writing is { IsCompletedSuccessfully: true })
+                return;
             _deadlineOver = true;
+            withdraw = _completing && _withoutBody;
             deadline = _deadline;
             _deadline = null;
         }
         deadline?.Dispose();
         _acknowledged.TrySetCanceled();
+        if (withdraw)
+            Withdraw();
+    }
+
+    /// <summary>
+    /// Abort the request of a cancelled acknowledgement, so that its response never goes out. The
+    /// cancelled token does not mean that the connection is closed: a host's request timeout
+    /// (<c>UseRequestTimeouts</c>) cancels it on a live one.
+    /// </summary>
+    private void Withdraw()
+    {
+        try
+        {
+            _context.Abort();
+        }
+        catch (Exception)
+        {
+            // The server refused the abort; the acknowledgement is cancelled all the same.
+        }
     }
 
     private void OnDeadline()
@@ -230,6 +320,8 @@ internal sealed class HttpResponseAcknowledgement
                 if (!httpContext.Response.HasStarted && httpContext.Response.ContentLength is null)
                     httpContext.Response.ContentLength = 0;
                 await httpContext.Response.StartAsync().ConfigureAwait(false);
+                if (!owner.Completing(withoutBody: httpContext.Response.ContentLength == 0))
+                    return;
                 var completion = httpContext.Response.CompleteAsync();
                 owner.Writing(completion);
                 await completion.ConfigureAwait(false);

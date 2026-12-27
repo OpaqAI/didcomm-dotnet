@@ -231,8 +231,9 @@ public static class DidCommEndpointRouteBuilderExtensions
     /// <see cref="ForwardHandler"/>, the endpoint completes the <c>202</c> itself, and the
     /// acknowledgement completes as soon as the server has taken the whole response for the
     /// connection — not later, when completion callbacks run: a slow <c>Response.OnCompleted</c>
-    /// callback of other middleware, or the client closing its connection while such callbacks run,
-    /// can no longer take the acknowledgement back. If the server has not taken the 202 within 10
+    /// callback of other middleware, or the client closing its connection after that, cannot take the
+    /// acknowledgement back. A request cancelled before that (a host's request timeout, for example)
+    /// is aborted rather than answered 202. If the server has not taken the 202 within 10
     /// seconds of the handler's return (a client that does not read its responses, so the write
     /// cannot finish), the acknowledgement is cancelled — the forward is dropped as
     /// <c>Dropped-Unacknowledged</c> and its place in the handler's queue bound is released — and the
