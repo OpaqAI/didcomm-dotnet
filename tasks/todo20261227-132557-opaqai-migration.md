@@ -39,33 +39,33 @@ cannot ship until phase 4 is done.
 ## Plan
 
 ### Phase 1: transfer (needs the owner's go-ahead)
-- [ ] 1. Take a fresh settings snapshot of both repositories, and back up the three draft advisories
+- [x] 1. Take a fresh settings snapshot of both repositories, and back up the three draft advisories
   outside the repository.
-- [ ] 2. Transfer `didcomm-dotnet` to OpaqAI.
-- [ ] 3. Transfer `didcomm-dotnet-fixtures` to OpaqAI (proposed; the owner decides).
+- [x] 2. Transfer `didcomm-dotnet` to OpaqAI.
+- [x] 3. Transfer `didcomm-dotnet-fixtures` to OpaqAI (the owner: "test vectors move too").
 - [ ] 4. Never create a repository or fork at either old address: that deletes the redirect.
 
 ### Phase 2: compare and restore
-- [ ] 5. Compare settings, issues, assignees, milestones, tags and advisories with the snapshot.
+- [x] 5. Compare settings, issues, assignees, milestones, tags and advisories with the snapshot.
   Restore what the transfer dropped to its earlier value. Ask about anything that cannot be restored
   exactly.
-- [ ] 6. Turn on private vulnerability reporting, as on crypto-dotnet.
-- [ ] 7. Delete the expired `NUGET_API_KEY` secret.
-- [ ] 8. Point local `origin` at the new address (all worktrees share it; no checkout changes).
+- [x] 6. Turn on private vulnerability reporting, as on crypto-dotnet.
+- [x] 7. Delete the expired `NUGET_API_KEY` secret.
+- [x] 8. Point local `origin` at the new address (all worktrees share it; no checkout changes).
 
 ### Phase 3: pull request on OpaqAI/didcomm-dotnet
-- [ ] 9. `Directory.Build.props`: `PackageProjectUrl`, `RepositoryUrl`.
-- [ ] 10. Links to this repository in `CHANGELOG.md`, `CONTRIBUTING.md`, `NOTICE`, `README.md`,
+- [x] 9. `Directory.Build.props`: `PackageProjectUrl`, `RepositoryUrl`.
+- [x] 10. Links to this repository in `CHANGELOG.md`, `CONTRIBUTING.md`, `NOTICE`, `README.md`,
   `RELEASING.md`, `SECURITY.md`, the PRD, the cookbook and `tools/interop-live/README.md`. Old
   `/issues/<n>` links return 404 to signed-out visitors, so redirects are not enough.
-- [ ] 11. If the fixtures move: `.gitmodules`, the InteropTests project comment, and its links.
-- [ ] 12. Links to siblings that already moved (net-did, dataproofs-dotnet). `zcap-dotnet` has not
+- [x] 11. If the fixtures move: `.gitmodules`, the InteropTests project comment, and its links.
+- [x] 12. Links to siblings that already moved (net-did, dataproofs-dotnet). `zcap-dotnet` has not
   moved and stays.
-- [ ] 13. `RELEASING.md` and the `release.yml` comments: the new policy values. `user: moisesja`
+- [x] 13. `RELEASING.md` and the `release.yml` comments: the new policy values. `user: moisesja`
   stays; it is the nuget.org profile that creates the policy.
-- [ ] 14. `README.md`: one line saying OpaqAI sponsors the project, as in the siblings.
-- [ ] 15. `CHANGELOG.md`: a note about the move under `[Unreleased]`.
-- [ ] 16. `tasks/` stays as is: dated records.
+- [x] 14. `README.md`: one line saying OpaqAI sponsors the project, as in the siblings.
+- [x] 15. `CHANGELOG.md`: a note about the move under `[Unreleased]`.
+- [x] 16. `tasks/` stays as is: dated records.
 
 ### Phase 4: nuget.org (only the owner can sign in; before the 2.0.0 tag)
 - [ ] 17. Add `OpaqAI` as an owner of the six published packages, keep `moisesja`, accept the request.
@@ -78,15 +78,36 @@ cannot ship until phase 4 is done.
   NuGet's page does not say who becomes the owner.
 
 ### Phase 5: verification
-- [ ] 21. Warnings-as-errors build, full tests, samples.
-- [ ] 22. Pack all nine packages; check the address in each nuspec and in SourceLink.
-- [ ] 23. Fresh clone with submodules from the new address; old address redirects.
-- [ ] 24. Every rewritten link resolves signed out, or is listed with the reason.
-- [ ] 25. `git grep moisesja/` outside `tasks/` finds only intended lines.
+- [x] 21. Warnings-as-errors build, full tests, samples.
+- [x] 22. Pack all nine packages; check the address in each nuspec and in SourceLink.
+- [x] 23. Fresh clone with submodules from the new address; old address redirects.
+- [x] 24. Every rewritten link resolves signed out, or is listed with the reason.
+- [x] 25. `git grep moisesja/` outside `tasks/` finds only intended lines.
 - [ ] 26. CI green on the PR, and one manual live-interop run in the new home. The owner merges.
 
 Trusted Publishing itself cannot be tested before a real release.
 
 ## Review
 
-(to be filled in)
+2026-12-27. The owner answered both open questions: "test vectors move too" and "It is OK for joshkrag
+to see drafts".
+
+- **Transfer.** Both repositories arrived with their ids unchanged, and the old addresses redirect.
+- **Compared with the snapshot.** Nothing was dropped: secret scanning, push protection, the
+  `nuget-release` environment, 148 issues and PRs, milestones, tags, labels and the three draft
+  advisories all match. The only difference is access: OpaqAI members now have it, and `joshkrag` is
+  an admin.
+- **Changed on GitHub.** Private vulnerability reporting is on. `NUGET_API_KEY` is deleted; the 1.5.1
+  run log confirms it had expired. Only the tags up to v1.5.0 refer to it.
+- **Build and tests (macOS, Release).** 0 warnings, 0 errors. 12,968 tests passed, 0 failed, 18
+  skipped. All 11 samples exit 0.
+- **Packages.** All nine name `OpaqAI/didcomm-dotnet` in the nuspec. SourceLink names it and
+  `OpaqAI/didcomm-dotnet-fixtures`, because it also records the submodule.
+- **Links.** Every rewritten link resolves signed out, with two notes: the new-advisory form asks for
+  a sign-in, and dataproofs GHSA-6fxh-mc39-94vc returns 404 because it was never published.
+- **Still open.** Phase 4 (nuget.org, owner only), and step 26: see the PR for CI and live interop.
+- **Found on the way, not part of this change.** The `main` CI run for the PR #148 merge (52151022625,
+  before the transfer) failed one test on Ubuntu:
+  `WebSocketAcknowledgementMailboxTests.A_single_FetchAsync_then_an_immediate_container_dispose_...`.
+  Its precondition found 0 queued messages instead of 1 after `ForwardHandler.FlushAsync`. The same
+  code passed on the PR branch, so it is intermittent.
