@@ -189,6 +189,15 @@ by its sender alone.
   held recipient kid's key-agreement handle ran where an `ArgumentException` (a store refusing an
   alias, say) became `MalformedMessageException`, which an unheld kid never gives. Every fault there
   other than your own cancellation now gives the same `CryptoException`, with the fault as inner.
+- **A fault reading your own key after a message decrypts no longer fails the unpack.** Once a
+  message has decrypted, unpack reads the key that decrypted it, to decide whether to report
+  `RecipientKeyBinding`. On 1.5.1 too, a fault there escaped `UnpackAsync` raw, against FR-API-07,
+  with whatever type the store or resolver threw: `InvalidOperationException`,
+  `HttpRequestException`, or `TaskCanceledException` for its own timeout. Now the message opens as
+  it would without that evidence, with `RecipientKeyBinding` null. This applies whether the fault
+  comes from a key-agreement handle reading its public key (`IEcdhKeyWithPublicKey`) or from a
+  custom resolver looking the kid up again. Unpack never reports a binding it could not check, and
+  only your own cancellation still cancels the unpack.
 
 ### Fixed — the recipient key binding names the key that decrypted, even when the key under its kid is replaced during the unpack (FR-CONSIST-10, #146)
 

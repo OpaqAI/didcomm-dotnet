@@ -299,7 +299,8 @@ that every grantee references its granter directly (pack pins direct references 
    Once a layer has decrypted, the recipient key binding is reported only if the recipient's DID
    document lists the public key that the decrypting handle states (`IEcdhKeyWithPublicKey`),
    with no further lookup. Only a custom handle that states none makes unpack ask the secrets
-   resolver for the kid's key again (FR-CONSIST-10, #146).
+   resolver for the kid's key again. A fault reading that key, other than the caller's own
+   cancellation, leaves the binding out and the message still opens (FR-CONSIST-10, #146).
    `Message.Validate` runs right after the
    plaintext is deserialized and, first of all, refuses an `id`, `thid` or `pthid` longer than 512
    characters (`IdentifierLimits.MaxMessageIdLength`, FR-MSG-02/11), quoting no value. So no later
