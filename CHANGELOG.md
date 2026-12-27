@@ -200,9 +200,9 @@ by its sender alone.
 - **A fault looking up a held recipient key reads like any undecryptable message.** The lookup of a
   held recipient kid's key-agreement handle ran where an `ArgumentException` (a store refusing an
   alias, say) became `MalformedMessageException`, which an unheld kid never gives. Every fault there
-  other than your own cancellation now ends the unpack as it ends for an unheld kid (see the last
-  entry of this section): a message no key opens gives the same `CryptoException`, with the fault
-  as inner.
+  other than your own cancellation now ends the unpack as it ends for an unheld kid (see "A fault of
+  a held key no longer hides a malformed envelope" below): a message no key opens gives the same
+  `CryptoException`, with the fault as inner.
 - **A fault reading your own key after a message decrypts no longer fails the unpack.** Once a
   message has decrypted, unpack reads the key that decrypted it, to decide whether to report
   `RecipientKeyBinding`. On 1.5.1 too, a fault there escaped `UnpackAsync` raw, against FR-API-07,
@@ -247,16 +247,19 @@ by its sender alone.
   the key uses. After a curve fault it uses that decoy. The parser runs every check and the sender
   lookup, and the unpack ends exactly as it does for that receiver. A well-formed message no key
   opens still fails as the uniform `CryptoException`, with the fault as inner, as it already did
-  after a fault of the key agreement. Only your own cancellation still cancels the unpack.
-  A message encrypted to two of your keys (FR-ENC-19 encrypts to every `keyAgreement` key) therefore
-  opens with the second when the store cannot hand over the first; it used to fail. A fault of the
-  first key's curve or key agreement still fails it: that comes after decryption with the key has
-  begun, and moving on would mean decrypting again and, on authcrypt, looking up the sender's DID
-  again. A key-agreement handle's curve is now also read once per
-  message: the parser reads it several times and chooses the key by the first answer, so a custom
-  handle whose curve failed or changed after that first read failed the parser's curve checks on
-  P-256, P-384 and P-521, with a curve-mismatch message a receiver without the key never gets. Such a
-  key now decrypts. Found in the second review on PR #148.
+  after a fault of the key agreement. Only your own cancellation still cancels the unpack. Found in
+  the second review on PR #148.
+- **A message to two of your keys opens with the second when the store cannot hand over the
+  first.** A sender encrypts to every `keyAgreement` key you publish (FR-ENC-19), so either key
+  opens the message. When the lookup of the first failed, unpack failed the message; it now
+  decrypts once with the second, as a receiver without the first key does. A fault of the first
+  key's curve or key agreement still fails the message: that comes after decryption with the key
+  has begun, and moving on would mean decrypting again and, on authcrypt, looking up the sender's
+  DID again. Also, a key-agreement handle's curve is now read once per message. The parser reads it
+  several times and chooses the key by the first answer, so a custom handle whose curve failed or
+  changed after that first read failed the parser's curve checks on P-256, P-384 and P-521, with a
+  curve-mismatch message a receiver without the key never gets. Such a key now decrypts. Found
+  while checking the fix above.
 
 ### Fixed — the recipient key binding names the key that decrypted, even when the key under its kid is replaced during the unpack (FR-CONSIST-10, #146)
 
