@@ -44,11 +44,12 @@
          3.0.0 (#146) is a major because it floors NetCrypto at 2.0.0 and because
          JwkConversion.FromMultikey refuses BLS12-381 G2 keys; didcomm uses neither the key-store
          types it lost nor BLS. Jose's public API only adds. What reaches didcomm is narrower key
-         input: an EC JWK whose coordinate is not full width, an Ed25519 or X25519 JWK whose x is not
-         32 bytes, and an EC key that is not a point on its curve are refused when a JWS or JWE key is
-         converted, the epk and the ECDH-1PU sender key included. JweParser and JwsParser report those
-         as JoseCryptoException or MalformedJoseException, which EnvelopeReader already maps to
-         didcomm's typed exceptions. -->
+         input: an EC JWK whose coordinate is not full width is now refused when a key is converted
+         (an Ed25519 or X25519 x that is not 32 bytes, and an EC point off its curve, already were).
+         In a JWS or JWE, the epk and the ECDH-1PU sender key included, JweParser and JwsParser report
+         it as JoseCryptoException or MalformedJoseException, which EnvelopeReader maps to didcomm's
+         typed exceptions. The from_prior signer key is converted by FromPriorValidator itself, which
+         reports it as ConsistencyException. -->
     <PackageVersion Include="DataProofsDotnet.Jose" Version="3.0.0" />
     <!-- ASP.NET Core (transports). Test/sample-only; on the same 10.0.x servicing line as
          Microsoft.Extensions below. 11.0.1 exists but ships only a net11.0 asset, so it cannot run

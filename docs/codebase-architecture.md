@@ -291,7 +291,12 @@ that every grantee references its granter directly (pack pins direct references 
    type must be in `AcceptedMediaTypes` (discarded otherwise); a body that cannot be classified is
    refused by the unpack as before (transports.md L66, L79; #110).
 3. `DidCommClient.UnpackAsync` opens the envelope; every unpack failure collapses to one opaque
-   rejection so a peer cannot distinguish the cause. `Message.Validate` runs right after the
+   rejection so a peer cannot distinguish the cause. Inside, a fault of a DID resolver, secrets
+   resolver or key store that unpack calls (the `from_prior` signer lookup included) comes out in
+   the typed hierarchy (FR-API-07). On an encrypted layer, any fault while a held recipient key is
+   looked up or used is the same `CryptoException` an unheld key gives. Only the caller's own
+   cancellation, decided by its token, surfaces as `OperationCanceledException` (#146).
+   `Message.Validate` runs right after the
    plaintext is deserialized and, first of all, refuses an `id`, `thid` or `pthid` longer than 512
    characters (`IdentifierLimits.MaxMessageIdLength`, FR-MSG-02/11), quoting no value. So no later
    step, store or log line sees a longer one. The two stores keyed by them, the dispatcher's thread

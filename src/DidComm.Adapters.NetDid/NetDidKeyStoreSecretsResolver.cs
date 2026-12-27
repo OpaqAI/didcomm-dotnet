@@ -75,10 +75,19 @@ namespace DidComm.Adapters.NetDid;
 /// input is longer than the store advertises for the key's Sign capability
 /// (<see cref="ArgumentException"/> with <see cref="ArgumentException.ParamName"/> <c>data</c>).
 /// <see cref="CapableInMemoryKeyStore"/> advertises 1,048,576 bytes, which a signed message reaches at
-/// a payload of about 786 KB. On receive, a <see cref="KeyStoreException"/> or
-/// <see cref="KeyNotFoundException"/> from the store surfaces from <c>UnpackAsync</c> as the same
-/// <c>CryptoException</c> that a message which cannot be decrypted gives, with the store's exception
-/// as its inner exception.
+/// a payload of about 786 KB.
+/// </para>
+/// <para>
+/// <strong>On receive.</strong> Opening a message costs one <see cref="ICapableKeyStore.ListKeysAsync"/>
+/// (which of its recipient kids are held) and, when one is, one
+/// <see cref="ICapableKeyStore.GetInfoAsync(string, CancellationToken)"/> for the held key's handle
+/// before the key agreement. After the message opens, one more <c>GetInfoAsync</c> reads the key's
+/// public half, so the facade can check that the key the recipient's DID document lists is the key
+/// that decrypted. Any fault of the store while it looks up or uses a held key, including its own
+/// timeout reported as <see cref="TaskCanceledException"/>, surfaces from <c>UnpackAsync</c> as the
+/// same <c>CryptoException</c> that a message which cannot be decrypted gives, with the store's
+/// exception as its inner exception. Only the caller's own cancellation surfaces as
+/// <see cref="OperationCanceledException"/>.
 /// </para>
 /// </remarks>
 /// <example>
