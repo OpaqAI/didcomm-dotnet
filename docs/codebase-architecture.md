@@ -294,12 +294,17 @@ that every grantee references its granter directly (pack pins direct references 
    rejection so a peer cannot distinguish the cause. Inside, a fault of a DID resolver, secrets
    resolver or key store that unpack calls (the `from_prior` signer lookup included) comes out in
    the typed hierarchy (FR-API-07). On an encrypted layer, any fault while a held recipient key is
-   looked up or used is the same `CryptoException` an unheld key gives. Only the caller's own
-   cancellation, decided by its token, surfaces as `OperationCanceledException` (#146).
+   looked up or used, whatever its type, is the same `CryptoException` an unheld key gives: the
+   JWE parser sees a held key through an internal wrapper in `EnvelopeReader` that records such a
+   fault and hands the parser its uniform failure instead. After decryption, a resolver fault
+   while the message's keys are authorized (FR-CONSIST-06) is a `ConsistencyException`. Only the
+   caller's own cancellation, decided by its token, surfaces as `OperationCanceledException`
+   (#146).
    Once a layer has decrypted, the recipient key binding is reported only if the recipient's DID
    document lists the public key that the decrypting handle states (`IEcdhKeyWithPublicKey`),
-   with no further lookup. Only a custom handle that states none makes unpack ask the secrets
-   resolver for the kid's key again. A fault reading that key, other than the caller's own
+   with no further lookup. A handle unpack builds from a private JWK carries that JWK's public half,
+   or none, and then there is no binding. Only a custom handle that states none makes unpack ask the
+   secrets resolver for the kid's key again. A fault reading that key, other than the caller's own
    cancellation, leaves the binding out and the message still opens (FR-CONSIST-10, #146).
    `Message.Validate` runs right after the
    plaintext is deserialized and, first of all, refuses an `id`, `thid` or `pthid` longer than 512
