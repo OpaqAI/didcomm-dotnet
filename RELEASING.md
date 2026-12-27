@@ -10,9 +10,9 @@ gated behind a reviewer-approved environment — see step 2 below.
 > **Status:** Published releases to date — `0.1.0-preview.1`, `1.0.0`, `1.1.0`, `1.2.0`,
 > `1.3.0`, `1.4.0`, `1.4.1`, `1.5.0`, `1.5.1`. The one-time setup below is done (the `nuget-release` reviewer
 > gate was added 2026-10-29, before 1.5.0, and Trusted Publishing replaced the stored API key on
-> 2026-11-02, before 1.5.1), except that the move to OpaqAI needs a
-> [new publishing policy](#1-create-the-trusted-publishing-policy) before 2.0.0; cutting a release
-> starts at [Cutting a release](#cutting-a-release).
+> 2026-11-02, before 1.5.1). The publishing policy was replaced on 2026-12-27, when the repository
+> moved to OpaqAI; 2.0.0 is the first release to use the new one. Cutting a release starts at
+> [Cutting a release](#cutting-a-release).
 
 ---
 
@@ -83,14 +83,13 @@ Publishing uses [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nug
 (OIDC), so no API key is stored and none can expire. The `publish` job exchanges a GitHub OIDC token
 for an API key that lasts one hour.
 
-The repository moved from `moisesja` to `OpaqAI` on 2026-12-27. A policy that names the old owner no
-longer matches, so before the first release from the new address (2.0.0):
+The repository moved from `moisesja` to `OpaqAI` on 2026-12-27, and the policy was replaced the same
+day, because one that names the old owner no longer matches. What the current setup depends on:
 
-- Add the `OpaqAI` nuget.org organization as an owner of the six packages published before the move,
-  and keep `moisesja`. A policy covers only packages that its owner owns.
-- Create the policy below while signed in as `moisesja`, the profile `release.yml` names as `user`. If
-  that account leaves the `OpaqAI` nuget.org organization, the policy goes inactive.
-- Delete the old policy, which names `moisesja` as the repository owner.
+- The `OpaqAI` nuget.org organization owns the packages, together with `moisesja`. A policy covers only
+  packages that its owner owns.
+- The policy was created from the `moisesja` profile, which `release.yml` names as `user`. If that
+  account leaves the `OpaqAI` nuget.org organization, the policy goes inactive.
 
 On nuget.org, click your username → **Trusted Publishing** and add a policy (case-insensitive):
 
