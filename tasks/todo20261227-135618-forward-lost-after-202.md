@@ -41,14 +41,14 @@ Not in a published version: `ForwardHandler` and `HttpResponseAcknowledgement` a
 In `src/DidComm.AspNetCore/HttpResponseAcknowledgement.cs` only. Decide by when the server took the
 response, not by when our next line runs:
 
-- [ ] 1. Record, under the existing lock, that the completion is about to start. An abort seen before
+- [x] 1. Record, under the existing lock, that the completion is about to start. An abort seen before
   that point cancels, as today.
-- [ ] 2. An abort after the completion has finished is ignored: the server took the `202`, so the
+- [x] 2. An abort after the completion has finished is ignored: the server took the `202`, so the
   forward is relayed.
-- [ ] 3. An abort while the completion is still waiting (a client that does not read) cancels, as today.
-- [ ] 4. An abort during the `CompleteAsync()` call itself is settled when the call returns: finished
+- [x] 3. An abort while the completion is still waiting (a client that does not read) cancels, as today.
+- [x] 4. An abort during the `CompleteAsync()` call itself is settled when the call returns: finished
   means taken, still waiting means cancelled.
-- [ ] 5. `HandedOver` no longer cancels because `RequestAborted` is set by then.
+- [x] 5. `HandedOver` no longer cancels because `RequestAborted` is set by then.
 
 When the server cannot tell whether the sender got the `202`, this relays. The worst case is a
 duplicate if the sender retries, which the design already accepts (D4b); dropping loses the message.
@@ -56,20 +56,20 @@ The 10-second deadline and the 1,024-forward bound do not change.
 
 ## Tests
 
-- [ ] 6. Kestrel, deterministic: hold the server after `CompleteAsync` until the hang-up is seen. The
+- [x] 6. Kestrel, deterministic: hold the server after `CompleteAsync` until the hang-up is seen. The
   forward is relayed exactly once. It must fail without the fix.
-- [ ] 7. `HttpResponseAcknowledgementTests`: one test per case in 1 to 5, plus a failed write and the
+- [x] 7. `HttpResponseAcknowledgementTests`: one test per case in 1 to 5, plus a failed write and the
   deadline firing around an abort.
-- [ ] 8. Existing tests stay unchanged, above all D4a, D4c and D4e (an abort before the `202` never
+- [x] 8. Existing tests stay unchanged, above all D4a, D4c and D4e (an abort before the `202` never
   relays) and the deadline tests.
-- [ ] 9. Rerun the two-CPU Linux probe with at least 100,000 posts. At the old rate about 7 would be
+- [x] 9. Rerun the two-CPU Linux probe with at least 100,000 posts. At the old rate about 7 would be
   dropped; expect 0.
 
 ## Finish
 
-- [ ] 10. Update the class remarks, `docs/codebase-architecture.md` (forward acknowledgement) and
+- [x] 10. Update the class remarks, `docs/codebase-architecture.md` (forward acknowledgement) and
   `CHANGELOG.md`.
-- [ ] 11. Warnings-as-errors build, full test suite, samples, then a PR. The owner merges.
+- [x] 11. Warnings-as-errors build, full test suite, samples, then a PR. The owner merges.
 
 ## Other CI failures checked
 
@@ -81,4 +81,27 @@ The 10-second deadline and the 1,024-forward bound do not change.
 
 ## Review
 
-(to be filled in)
+2026-12-27. The owner approved the plan ("approved, go ahead with the lost message fix") and asked for
+nothing to be done on PR #147; it was not touched.
+
+- **Tests first.** With the new hook present but empty, the Kestrel test and the three unit tests for
+  "the server had taken the response" failed; the cases that must still cancel passed.
+- **Real hang-ups, two-CPU Linux containers, old and fixed build side by side.** Old: 10 of 102,018
+  accepted forwards lost. Fixed: 0 of 102,018. Final code, after the review below: 0 of 90,883 (two of
+  six containers stopped short because the Mac slept).
+- **Independent review** (one read-only agent). No deadlock, stuck state or gain for a hostile client.
+  Its findings, each checked before acting on it:
+  1. The new Kestrel test could fail at random from the same race: its precondition also required the
+     request not to be aborted yet. Fixed.
+  2. An older gap in the same file: a request cancelled on a live connection (`UseRequestTimeouts`)
+     after the handler returned dropped the forward and still sent the 202. Reproduced on Kestrel, then
+     fixed: the request is aborted instead. Not in the plan above; added because it breaks the same
+     promise.
+  3. A completion that is still pending although the client has read everything is still dropped. It
+     needs more than 64 KB of unread pipelined responses, and looks the same as a client that never
+     reads. Accepted and written in the class remarks. Measured: over HTTP/1.1, and over HTTPS with
+     HTTP/1.1 and HTTP/2, all 13,114 empty 202s were finished when `CompleteAsync` returned, so
+     ordinary clients are not exposed.
+  4. One doc sentence claimed too much. Reworded.
+- **Verification on the final code.** Build with warnings as errors: 0 warnings. 12,982 tests passed, 0
+  failed, 18 skipped. 11 samples exit 0. CI green on Ubuntu and Windows.
