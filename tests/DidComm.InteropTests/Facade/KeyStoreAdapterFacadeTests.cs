@@ -254,7 +254,107 @@ public sealed class KeyStoreAdapterFacadeTests
 
         var failure = (await act.Should().ThrowExactlyAsync<CryptoException>()).Which;
         failure.Message.Should().Be(UndecryptableMessage);
+        // A hostile peer key makes the decoy's key agreement fail the same way, so even the inner
+        // exception is the parser's own failure, as a stranger's is.
+        failure.InnerException.Should().BeOfType<DataProofsDotnet.Jose.JoseCryptoException>();
         world.Store.DeriveCalls.Should().Be(1, "the fault came from the store's key agreement");
+    }
+
+    // ── A store that throws one of didcomm's own exceptions ────────────────────────────────────
+    //
+    // A store (or a custom handle over one) may throw a DidComm exception of its own while it agrees
+    // keys, such as CryptoException("key unavailable"). Only a holder reaches the store, so whatever it
+    // throws must come out as the failure a stranger gets: the same type and the same message, with
+    // the store's exception inside.
+
+    public static TheoryData<string, bool> DidCommFaultsDuringKeyAgreement()
+    {
+        var data = new TheoryData<string, bool>();
+        foreach (var fault in new[] { "consistency", "crypto", "malformed" })
+        {
+            data.Add(fault, false);
+            data.Add(fault, true);
+        }
+        return data;
+    }
+
+    private static Exception DidCommFault(string name) => name switch
+    {
+        "consistency" => new ConsistencyException("the store's own consistency check failed"),
+        "crypto" => new CryptoException("key unavailable"),
+        "malformed" => new MalformedMessageException("the store refused the peer key"),
+        "invalid-operation" => new InvalidOperationException("the handle has no curve yet"),
+        _ => throw new ArgumentOutOfRangeException(nameof(name)),
+    };
+
+    [Theory]
+    [MemberData(nameof(DidCommFaultsDuringKeyAgreement))]
+    public async Task A_stores_own_DidComm_exception_during_key_agreement_comes_out_as_the_strangers_failure(string faultName, bool authcrypt)
+    {
+        var world = await World.CreateAsync();
+        var packed = authcrypt
+            ? (await world.Client.PackEncryptedAsync(NewMessage(), new PackEncryptedOptions(Recipients: new[] { Bob }, From: Alice))).Message
+            : await world.PackAnoncryptToBobAsync();
+        var forStranger = await PackAnoncryptLabelledAsync(Bob + "#not-held");
+        var stranger = (await CountedUnpackFailureAsync(world, forStranger)).Failure;
+        var fault = DidCommFault(faultName);
+        var derivesBefore = world.Store.DeriveCalls;
+        world.Store.BeforeDerive = (_, _) => throw fault;
+
+        var act = async () => await world.Client.UnpackAsync(packed);
+
+        var failure = (await act.Should().ThrowExactlyAsync<CryptoException>()).Which;
+        failure.Message.Should().Be(UndecryptableMessage).And.Be(stranger.Message);
+        failure.GetType().Should().Be(stranger.GetType());
+        failure.InnerException.Should().BeSameAs(fault, "the store's exception stays readable for diagnosis");
+        (world.Store.DeriveCalls - derivesBefore).Should().Be(1, "the fault came from the store's key agreement");
+    }
+
+    [Fact]
+    public async Task A_malformed_envelope_for_a_held_key_still_fails_as_MalformedMessageException()
+    {
+        // The parser's own envelope errors are not the store's faults and keep their type. An 'apu'
+        // that is not base64url is refused after the parser has read the held handle's curve and
+        // before any key agreement.
+        var world = await World.CreateAsync();
+        var jwe = JsonNode.Parse(await world.PackAnoncryptToBobAsync())!.AsObject();
+        var header = JsonNode.Parse(System.Buffers.Text.Base64Url.DecodeFromChars(jwe["protected"]!.GetValue<string>()))!.AsObject();
+        header["apu"] = "not base64url!";
+        jwe["protected"] = System.Buffers.Text.Base64Url.EncodeToString(System.Text.Encoding.UTF8.GetBytes(header.ToJsonString()));
+        var derivesBefore = world.Store.DeriveCalls;
+
+        var act = async () => await world.Client.UnpackAsync(jwe.ToJsonString());
+
+        await act.Should().ThrowExactlyAsync<MalformedMessageException>();
+        (world.Store.DeriveCalls - derivesBefore).Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData("consistency")]
+    [InlineData("crypto")]
+    [InlineData("malformed")]
+    [InlineData("invalid-operation")]
+    public async Task A_custom_handle_whose_curve_cannot_be_read_fails_as_the_strangers_failure(string faultName)
+    {
+        // The JOSE layer reads the handle's curve before it agrees keys, and only a holder has a handle.
+        const string BobAgreementKid = Bob + "#agree";
+        var store = DelegatingKeyStore.OverNewInMemoryStore();
+        var held = await store.GenerateAsync(BobAgreementKid, KeyType.X25519);
+        var packed = await EnvelopeWriter.PackEncryptedAsync(
+            new PackEncryptedParameters(NewMessage(), new[] { DpJwkConversion.ToPublicJwk(held.KeyType, held.PublicKey, BobAgreementKid) }, "A256GCM"),
+            new JoseCryptoProvider());
+        var fault = DidCommFault(faultName);
+        var receiver = new DidCommClient(
+            new PlainHandleResolver(new NetDidKeyStoreSecretsResolver(store)) { OnCurveRead = () => throw fault },
+            new NetDidKeyService(new FixtureDidResolver(new Dictionary<string, DidDocument>(StringComparer.Ordinal))),
+            new DidCommOptions());
+
+        var act = async () => await receiver.UnpackAsync(packed);
+
+        var failure = (await act.Should().ThrowExactlyAsync<CryptoException>()).Which;
+        failure.Message.Should().Be(UndecryptableMessage);
+        failure.InnerException.Should().BeSameAs(fault);
+        store.DeriveCalls.Should().Be(0, "the curve could not be read, so no key agreement ran");
     }
 
     // ── Store faults while looking up the held key, before any key agreement ───────────────────
@@ -751,6 +851,9 @@ public sealed class KeyStoreAdapterFacadeTests
         /// <summary>Runs in each <see cref="FindAsync"/>, with its token, before the adapter is asked.</summary>
         public Action<CancellationToken>? OnFind { get; init; }
 
+        /// <summary>Runs in each read of a plain handle's curve, before the curve is returned.</summary>
+        public Action? OnCurveRead { get; init; }
+
         /// <summary>Runs in each read of a stating handle's public key, before the key is returned.</summary>
         public Action? OnPublicKeyRead { get; init; }
 
@@ -778,12 +881,19 @@ public sealed class KeyStoreAdapterFacadeTests
                     Interlocked.Increment(ref _publicKeyReads);
                     OnPublicKeyRead?.Invoke();
                 })
-                : new PlainHandle(handle);
+                : new PlainHandle(handle, OnCurveRead);
         }
 
-        private sealed class PlainHandle(DataProofsDotnet.Jose.Encryption.IEcdhKey inner) : DataProofsDotnet.Jose.Encryption.IEcdhKey
+        private sealed class PlainHandle(DataProofsDotnet.Jose.Encryption.IEcdhKey inner, Action? onCurveRead) : DataProofsDotnet.Jose.Encryption.IEcdhKey
         {
-            public string Crv => inner.Crv;
+            public string Crv
+            {
+                get
+                {
+                    onCurveRead?.Invoke();
+                    return inner.Crv;
+                }
+            }
 
             public ValueTask<byte[]> DeriveAsync(ReadOnlyMemory<byte> peerPublicKey, CancellationToken ct = default)
                 => inner.DeriveAsync(peerPublicKey, ct);

@@ -450,6 +450,7 @@ internal static class EnvelopeReader
                     DpEnc.JweParseResult jweResult;
                     string? decryptingKid;
                     DpEnc.IEcdhKey? decryptingKey;
+                    HeldKeyForParser? heldKeyForParser = null;
                     IReadOnlyList<string> envelopeKids;
                     try
                     {
@@ -496,7 +497,20 @@ internal static class EnvelopeReader
                         var (recipientKey, heldKid) = await ResolveRecipientKeyOrDecoyAsync(recipientKeys, candidateKids, cryptoProvider, ct).ConfigureAwait(false);
                         decryptingKid = heldKid;
                         decryptingKey = heldKid is null ? null : recipientKey;
-                        jweResult = await ParseJweAsync(parseInput, recipientKey, senderLookup, cryptoProvider, ct).ConfigureAwait(false);
+                        // The parser sees a held key through a wrapper that turns any fault of the key
+                        // itself into the parser's uniform failure, and records it; see the first catch.
+                        // The decoy needs none: it is our own in-process key.
+                        heldKeyForParser = decryptingKey is null ? null : new HeldKeyForParser(decryptingKey, ct);
+                        jweResult = await ParseJweAsync(parseInput, heldKeyForParser ?? recipientKey, senderLookup, cryptoProvider, ct).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (heldKeyForParser?.Fault is { } keyFault && !IsCallerCancellation(ex, ct))
+                    {
+                        // A fault of the held key (its store, its curve, its key agreement), of any type:
+                        // DidComm's own exceptions included, which the catch-all below lets through. Only a
+                        // holder reaches the key, so this must be the failure a stranger gets, the same
+                        // type and the same message, or a sender could tell the two apart (L-026). The
+                        // key's own exception stays inside for diagnosis.
+                        throw new CryptoException(UndecryptableJwe, keyFault);
                     }
                     catch (DataProofsDotnet.Jose.MalformedJoseException ex)
                     {
@@ -712,6 +726,72 @@ internal static class EnvelopeReader
         catch (Exception ex) when (!IsCallerCancellation(ex, ct))
         {
             return null;
+        }
+    }
+
+    /// <summary>
+    /// A held recipient key as the JWE parser sees it. A fault of the key that the parser would not
+    /// turn into its uniform decryption failure is recorded in <see cref="Fault"/> and reported to
+    /// the parser as a <see cref="CryptographicException"/>, which it does turn into that failure.
+    /// Whatever exception the key throws, the unpack then fails as for a stranger (see the JWE branch).
+    /// The caller's own cancellation is not a fault and passes through. The wrapper makes no call of
+    /// its own to the key or its store. The recipient provenance check reads the key itself, not this
+    /// wrapper.
+    /// </summary>
+    /// <remarks>
+    /// A <see cref="CryptographicException"/> or <see cref="ArgumentException"/> from the key agreement
+    /// is left to the parser, which already reports it as its uniform failure. Anyone can cause one with
+    /// a hostile peer key (a small-order point), and the decoy's key agreement then fails the same way,
+    /// so the holder's failure, inner exception included, must stay exactly the stranger's. Reading the
+    /// curve has no stranger counterpart (the decoy's curve never fails), so every fault there is
+    /// recorded.
+    /// </remarks>
+    private sealed class HeldKeyForParser : DpEnc.IEcdhKey
+    {
+        private readonly DpEnc.IEcdhKey _key;
+        private readonly CancellationToken _callerToken;
+
+        public HeldKeyForParser(DpEnc.IEcdhKey key, CancellationToken callerToken)
+        {
+            _key = key;
+            _callerToken = callerToken;
+        }
+
+        /// <summary>The first fault of the key, or <c>null</c> while it has none.</summary>
+        public Exception? Fault { get; private set; }
+
+        public string Crv
+        {
+            get
+            {
+                try
+                {
+                    return _key.Crv;
+                }
+                catch (Exception ex) when (!IsCallerCancellation(ex, _callerToken))
+                {
+                    throw Record(ex);
+                }
+            }
+        }
+
+        public async ValueTask<byte[]> DeriveAsync(ReadOnlyMemory<byte> peerPublicKey, CancellationToken ct = default)
+        {
+            try
+            {
+                return await _key.DeriveAsync(peerPublicKey, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not (CryptographicException or ArgumentException)
+                && !IsCallerCancellation(ex, _callerToken))
+            {
+                throw Record(ex);
+            }
+        }
+
+        private CryptographicException Record(Exception fault)
+        {
+            Fault ??= fault;
+            return new CryptographicException(UndecryptableJwe);
         }
     }
 
