@@ -1609,3 +1609,22 @@ Format per entry:
   that boundary on the head (each `await` after the guarded region, each catch filter that exempts a
   type, each input shape a handle can be built from) and test one hostile case per path before
   writing the line, or scope the line to what was tested. See [[L-045]], [[L-052]], [[L-089]].
+
+## L-092 — A fault path matches the stranger's path only if it still runs every check the stranger's path runs.
+
+- **Lesson:** round 1 on PR #148 made every fault of a held key throw the stranger's exception type
+  and message, but the faults of the key lookup and of the handle's curve still *ended* the unpack
+  where they happened. The stranger's unpack goes on: the JOSE parser decodes `apv`/`apu`, checks
+  the header and asks for the authcrypt sender's key. So for a malformed envelope the holder got the
+  uniform decryption failure and the stranger got `MalformedMessageException`; for a header refusal,
+  the same type with another message; and on authcrypt the holder skipped a DID resolution. Our
+  parity tests used well-formed envelopes only, where both paths end in the same failure.
+- **Why:** parity is about how the whole operation ends, not about the exception thrown at the
+  fault. Exiting early with "the stranger's error" assumes the stranger's path ends in that error,
+  which holds only for inputs it would have accepted up to that point.
+- **How to apply:** on a fault that only a holder can reach, replace the faulting part with the
+  stranger's own (here: the decoy key) and let the operation run on, rather than throwing at the
+  fault. Test parity as a matrix: the same input in every key state against the absent-key state,
+  with inputs the later checks refuse (malformed, header-refused) as well as well-formed ones, and
+  count the outward calls (DID resolutions, store calls), not just the exception. See [[L-026]],
+  [[L-077]], [[L-091]].

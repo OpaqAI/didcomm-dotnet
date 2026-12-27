@@ -294,9 +294,14 @@ that every grantee references its granter directly (pack pins direct references 
    rejection so a peer cannot distinguish the cause. Inside, a fault of a DID resolver, secrets
    resolver or key store that unpack calls (the `from_prior` signer lookup included) comes out in
    the typed hierarchy (FR-API-07). On an encrypted layer, any fault while a held recipient key is
-   looked up or used, whatever its type, is the same `CryptoException` an unheld key gives: the
-   JWE parser sees a held key through an internal wrapper in `EnvelopeReader` that records such a
-   fault and hands the parser its uniform failure instead. After decryption, a resolver fault
+   looked up or used, whatever its type, ends the unpack as it ends for an unheld key. After a
+   fault of the lookup, or of the handle's curve (the JWE parser reads a held key through an
+   internal wrapper in `EnvelopeReader` that records the fault), the layer is decrypted with the
+   same decoy an unheld key gets, so the parser still checks the whole envelope and refuses a
+   malformed one with its own error. A fault of the key agreement comes after the parser's last
+   check of the envelope, and the wrapper hands it to the parser as its uniform failure. A
+   well-formed layer then fails as the same `CryptoException`, the fault kept inside it for
+   diagnosis. After decryption, a resolver fault
    while the message's keys are authorized (FR-CONSIST-06) is a `ConsistencyException`. Only the
    caller's own cancellation, decided by its token, surfaces as `OperationCanceledException`
    (#146).

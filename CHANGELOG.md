@@ -200,7 +200,9 @@ by its sender alone.
 - **A fault looking up a held recipient key reads like any undecryptable message.** The lookup of a
   held recipient kid's key-agreement handle ran where an `ArgumentException` (a store refusing an
   alias, say) became `MalformedMessageException`, which an unheld kid never gives. Every fault there
-  other than your own cancellation now gives the same `CryptoException`, with the fault as inner.
+  other than your own cancellation now ends the unpack as it ends for an unheld kid (see the last
+  entry of this section): a message no key opens gives the same `CryptoException`, with the fault
+  as inner.
 - **A fault reading your own key after a message decrypts no longer fails the unpack.** Once a
   message has decrypted, unpack reads the key that decrypted it, to decide whether to report
   `RecipientKeyBinding`. On 1.5.1 too, a fault there escaped `UnpackAsync` raw, against FR-API-07,
@@ -226,11 +228,25 @@ by its sender alone.
   through unchanged. So, on 1.5.1 too, a store that threw one while it agreed keys, such as
   `CryptoException("key unavailable")`, reached the holder as it was. A sender to a kid the receiver
   does not hold gets `CryptoException("JWE could not be decrypted.")`, so the difference told the
-  two apart. A custom key-agreement handle whose curve getter threw one did the same. Now any fault
-  of a held key, whatever its type, gives that same `CryptoException`, with the key's exception as
-  inner. A `CryptographicException` or `ArgumentException` from the key agreement already gave it,
-  and still carries the JOSE layer's own exception as inner, exactly as for a key that is not held:
-  a hostile peer key causes those for both. Found in the review on PR #148.
+  two apart. A custom key-agreement handle whose curve getter threw one did the same. Now a fault
+  of a held key, whatever its type, ends the unpack as it ends for a key that is not held: for such
+  a message, that same `CryptoException`, with the key's exception as inner. A
+  `CryptographicException` or `ArgumentException` from the key agreement already gave it, and still
+  carries the JOSE layer's own exception as inner, exactly as for a key that is not held: a hostile
+  peer key causes those for both. Found in the review on PR #148.
+- **A fault of a held key no longer hides a malformed envelope.** On 1.5.1 too, when the lookup of a
+  held recipient key failed, or a custom key-agreement handle could not report its curve, unpack
+  ended at once, before the JOSE parser had checked the rest of the envelope. So for an envelope the
+  parser refuses, a holder got `CryptoException("JWE could not be decrypted.")`, while a receiver
+  without the key got the parser's refusal: `MalformedMessageException` for an `apu` that is not
+  base64url or for a `crit` header, or `CryptoException` with the parser's own message for an `apv`
+  that does not match the recipients or for an authcrypt `apu` that is not its `skid`. On authcrypt
+  the holder also skipped the lookup of the sender's DID that a receiver without the key makes. Now,
+  after such a fault, the layer is decrypted with the same throwaway decoy key a receiver without
+  the key uses. The parser runs every check and the sender lookup, and the unpack ends exactly as it
+  does for that receiver. A well-formed message still fails as the uniform `CryptoException`, with
+  the fault as inner, as it already did after a fault of the key agreement. Only your own
+  cancellation still cancels the unpack. Found in the second review on PR #148.
 
 ### Fixed — the recipient key binding names the key that decrypted, even when the key under its kid is replaced during the unpack (FR-CONSIST-10, #146)
 
