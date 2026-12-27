@@ -662,8 +662,10 @@ internal static class EnvelopeReader
     /// The thumbprint of the local key that decrypted the layer <paramref name="recipientKid"/> came
     /// from, or <c>null</c> when it cannot be told. The key comes from <paramref name="handle"/> when
     /// the handle states it: that is the key that did the work, even if another key has replaced it
-    /// under the alias since. Only a handle that cannot say asks the resolver again by kid, which reads
-    /// whatever key the kid names now.
+    /// under the alias since. A handle built from an extractable private JWK carries the public half
+    /// that JWK had, and one built from a JWK without it has none, so it gets no binding. Only a custom
+    /// opaque handle that does not implement <see cref="IEcdhKeyWithPublicKey"/> asks the resolver
+    /// again by kid, which reads whatever key the kid names now.
     /// </summary>
     /// <remarks>
     /// This runs after decryption and only gathers evidence for the recipient binding, where unproven
@@ -676,9 +678,12 @@ internal static class EnvelopeReader
     {
         try
         {
-            var localPublic = handle is IEcdhKeyWithPublicKey decrypting
-                ? decrypting.PublicKey
-                : await recipientKeys.TryGetPublicIdentityAsync(recipientKid, ct).ConfigureAwait(false);
+            var localPublic = handle switch
+            {
+                KeyOperationResolver.ExtractableEcdhKey extractable => extractable.PublicKey,
+                IEcdhKeyWithPublicKey decrypting => decrypting.PublicKey,
+                _ => await recipientKeys.TryGetPublicIdentityAsync(recipientKid, ct).ConfigureAwait(false),
+            };
             return localPublic is null ? null : SafeThumbprint(localPublic);
         }
         catch (Exception ex) when (!IsCallerCancellation(ex, ct))

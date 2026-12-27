@@ -15,7 +15,9 @@ namespace DidComm.Secrets;
 /// Implement it on the handle your <see cref="IOpaqueKeyResolver.ResolveKeyAgreementAsync"/> returns
 /// when you know the handle's public key at the point you build it (a key store's lookup usually
 /// returns it alongside the key's type). The shipped key-store adapter in
-/// <c>DidComm.Adapters.NetDid</c> and the library's own handle for extractable keys both implement it.
+/// <c>DidComm.Adapters.NetDid</c> implements it. Keys your <see cref="ISecretsResolver"/> returns as
+/// private JWKs need nothing: the library's own handle for them answers from the JWK it was built
+/// from, and a JWK without its public half (no <c>x</c>) gets no recipient key binding.
 /// </para>
 /// <para>
 /// A handle that does not implement it keeps the earlier behavior: after decryption the library asks

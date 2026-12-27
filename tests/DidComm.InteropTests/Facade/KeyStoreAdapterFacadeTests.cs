@@ -522,6 +522,74 @@ public sealed class KeyStoreAdapterFacadeTests
         result.RecipientKeyBinding.Should().BeNull("A decrypted; the document lists B");
     }
 
+    // ── Extractable keys without their public half: the lookup that built the handle decides ────
+    //
+    // A private JWK can carry 'crv' and 'd' without 'x'. Its handle decrypts, but the lookup that
+    // built it gave no public key, so nothing proves which key decrypted. The facade must not ask
+    // the resolver again by kid: by then the kid can name another key.
+
+    [Fact]
+    public async Task An_extractable_recipient_key_without_its_public_half_replaced_after_its_handle_was_built_gets_no_binding()
+    {
+        const string BobAgreementKid = Bob + "#agree";
+        var a = new DefaultKeyGenerator().Generate(KeyType.X25519);
+        var b = new DefaultKeyGenerator().Generate(KeyType.X25519);
+        var resolver = new CountingExtractableResolver(WithoutPublicHalf(DpJwkConversion.ToPrivateJwk(a, BobAgreementKid)))
+        {
+            // Once the handle has been built from A, the resolver names B, with its public half, for the kid.
+            AfterFind = r => r.Replace(DpJwkConversion.ToPrivateJwk(b, BobAgreementKid)),
+        };
+        var packed = await EnvelopeWriter.PackEncryptedAsync(
+            new PackEncryptedParameters(NewMessage(), new[] { DpJwkConversion.ToPublicJwk(KeyType.X25519, a.PublicKey, BobAgreementKid) }, "A256GCM"),
+            new JoseCryptoProvider());
+        var receiver = new DidCommClient(
+            resolver,
+            new NetDidKeyService(new FixtureDidResolver(new Dictionary<string, DidDocument>(StringComparer.Ordinal)
+            {
+                [Bob] = DocumentWithAgreementKey(Bob, DpJwkConversion.ToPublicJwk(KeyType.X25519, b.PublicKey, BobAgreementKid)),
+            })),
+            new DidCommOptions());
+
+        var result = await receiver.UnpackAsync(packed);
+
+        result.RecipientKid.Should().Be(BobAgreementKid);
+        result.RecipientKeyBinding.Should().BeNull("A decrypted; the document lists B");
+        resolver.FindCalls.Should().Be(1, "the lookup that built the handle is the only one; the kid is not looked up again after decryption");
+    }
+
+    [Fact]
+    public async Task An_extractable_recipient_key_without_its_public_half_gets_no_binding_and_no_second_lookup()
+    {
+        const string BobAgreementKid = Bob + "#agree";
+        var a = new DefaultKeyGenerator().Generate(KeyType.X25519);
+        var resolver = new CountingExtractableResolver(WithoutPublicHalf(DpJwkConversion.ToPrivateJwk(a, BobAgreementKid)));
+        var aPublic = DpJwkConversion.ToPublicJwk(KeyType.X25519, a.PublicKey, BobAgreementKid);
+        var packed = await EnvelopeWriter.PackEncryptedAsync(
+            new PackEncryptedParameters(NewMessage(), new[] { aPublic }, "A256GCM"), new JoseCryptoProvider());
+        var receiver = new DidCommClient(
+            resolver,
+            new NetDidKeyService(new FixtureDidResolver(new Dictionary<string, DidDocument>(StringComparer.Ordinal)
+            {
+                [Bob] = DocumentWithAgreementKey(Bob, aPublic),
+            })),
+            new DidCommOptions());
+
+        var result = await receiver.UnpackAsync(packed);
+
+        result.RecipientKid.Should().Be(BobAgreementKid);
+        result.RecipientKeyBinding.Should().BeNull("the key read before decryption gave no public key to compare with the document");
+        resolver.FindCalls.Should().Be(1, "the lookup that built the handle is the only one");
+    }
+
+    /// <summary>A copy of a private JWK with <c>kty</c>, <c>crv</c>, <c>d</c> and <c>kid</c> only: no <c>x</c> or <c>y</c>.</summary>
+    private static Jwk WithoutPublicHalf(Jwk privateJwk) => new()
+    {
+        Kty = privateJwk.Kty,
+        Crv = privateJwk.Crv,
+        D = privateJwk.D,
+        Kid = privateJwk.Kid,
+    };
+
     [Fact]
     public async Task A_message_no_held_key_opens_never_reads_a_handles_public_key()
     {

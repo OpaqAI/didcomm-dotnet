@@ -46,10 +46,11 @@ internal sealed class KeyOperationResolver
     /// </summary>
     /// <remarks>
     /// The fallback for proving that a key resolved from a DID document is the key this agent actually
-    /// decrypted with (#56). It is used only when the handle that decrypted does not implement
-    /// <see cref="IEcdhKeyWithPublicKey"/>: the shipped key-store adapter's handles and the extractable
-    /// handles built here both do, and answer from the key they were built for. This lookup reads the
-    /// key the kid names now, which can differ from the one that decrypted if the key changed in
+    /// decrypted with (#56). It is used only for a custom opaque handle that does not implement
+    /// <see cref="IEcdhKeyWithPublicKey"/>. The shipped key-store adapter's handles state their key,
+    /// and an extractable handle built here (<see cref="ExtractableEcdhKey"/>) carries the public half
+    /// of the JWK it was built from, or says it has none; neither is looked up again. This lookup reads
+    /// the key the kid names now, which can differ from the one that decrypted if the key changed in
     /// between. A resolver that returns nothing here yields no recipient provenance, which is the
     /// honest outcome.
     /// </remarks>
@@ -108,11 +109,11 @@ internal sealed class KeyOperationResolver
         {
             // RawEcdhKey copies the scalar internally, so the decoded buffer can be wiped immediately.
             var raw = new RawEcdhKey(jwk.Crv, priv, _crypto);
-            // The JWK just read also carries the key's public half: hand it out with the handle, so the
-            // recipient provenance check compares the key that decrypts, without a second lookup. A JWK
-            // without its public members gets a plain handle, and the check then asks the resolver
-            // again, which yields no binding for such a key, as before.
-            return PublicPartOf(jwk) is { } publicKey ? new ExtractableEcdhKey(raw, publicKey) : raw;
+            // The JWK just read is the only evidence of which key this handle derives with, so the
+            // handle carries its public half for the recipient provenance check. A JWK without its
+            // public members carries none, and then there is no binding: asking the resolver again
+            // after decryption would read whatever key the kid names by then, which need not be this one.
+            return new ExtractableEcdhKey(raw, PublicPartOf(jwk));
         }
         finally
         {
@@ -141,12 +142,16 @@ internal sealed class KeyOperationResolver
         };
     }
 
-    /// <summary>An extractable key's ECDH handle that also states the public key it derives with.</summary>
-    private sealed class ExtractableEcdhKey : IEcdhKeyWithPublicKey
+    /// <summary>
+    /// The ECDH handle for an extractable key, with the public half of the private JWK it was built
+    /// from. The recipient provenance check reads <see cref="PublicKey"/> and never looks the kid up
+    /// again, so the binding can only describe the key that derives.
+    /// </summary>
+    internal sealed class ExtractableEcdhKey : IEcdhKey
     {
         private readonly RawEcdhKey _inner;
 
-        public ExtractableEcdhKey(RawEcdhKey inner, Jwk publicKey)
+        public ExtractableEcdhKey(RawEcdhKey inner, Jwk? publicKey)
         {
             _inner = inner;
             PublicKey = publicKey;
@@ -154,7 +159,12 @@ internal sealed class KeyOperationResolver
 
         public string Crv => _inner.Crv;
 
-        public Jwk PublicKey { get; }
+        /// <summary>
+        /// The public members of the private JWK this handle was built from, or <c>null</c> when that
+        /// JWK lacked <c>kty</c>, <c>crv</c> or <c>x</c>: then nothing proves which key derives, and
+        /// the message carries no recipient binding.
+        /// </summary>
+        public Jwk? PublicKey { get; }
 
         public ValueTask<byte[]> DeriveAsync(ReadOnlyMemory<byte> peerPublicKey, CancellationToken ct = default)
             => _inner.DeriveAsync(peerPublicKey, ct);
