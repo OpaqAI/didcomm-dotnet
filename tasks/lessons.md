@@ -1551,3 +1551,45 @@ Format per entry:
   or `return` in it, not one row for each kind of key. Where the loop cannot call the parser's own
   early exits, ask the parser about the item alone, without the large part, and take its answer
   only as a refusal. See [[L-085]], [[L-086]].
+
+## L-088 — When a port turns an answer into `null`, follow what the caller does with `null`.
+
+- **Lesson:** Moving `NetDidKeyStoreSecretsResolver` onto NetCrypto 2.0.0, the first port returned
+  `null` for a held key that cannot do the operation (an Ed25519 key asked for key agreement, an
+  X25519 or P-521 key asked to sign). `null` means "not held" to `KeyOperationResolver`, which then
+  falls back to the extractable resolver. On receive that fallback was a second store lookup that
+  only a holder pays (a held-only round trip, L-026). On send it built a signer from a public-only
+  JWK and reported `MalformedMessageException: ... missing 'd'` for what was a key-type problem.
+  1.5.1 had answered both with the key itself.
+- **Why:** the port was checked against the resolver's own contract ("null when not held") and
+  not against its callers. A sentinel's meaning lives in the code that branches on it.
+- **How to apply:** before changing which inputs get `null`, an empty result or a default, read
+  every caller's branch on it and compare the old and new paths for the moved inputs, counting
+  round trips on the held path. Answer "held, but cannot do this" with a value that says so (a
+  handle on its own curve, or a typed refusal), not with "absent". See [[L-026]], [[L-090]].
+
+## L-089 — An upstream narrowing is checked wherever we convert keys ourselves, not only where the upstream parser runs.
+
+- **Lesson:** NetCrypto 2.0.0 refuses an EC JWK coordinate that is not full width. The plan listed
+  the positions to test at `UnpackAsync` (JWE `epk`, authcrypt sender key, JWS signer key), all of
+  them reached through DataProofs' parser, whose faults `EnvelopeReader` already maps. It left out
+  `FromPriorValidator`, the one place didcomm calls `JwkConversion.ExtractPublicKey` on a resolved
+  key itself, outside any mapping. An anonymous `from_prior` with a trimmed P-256 key then threw a
+  raw `ArgumentException` out of `UnpackAsync` (FR-API-07). The adversarial pass found it.
+- **Why:** the position list was built from where keys enter the envelope, not from where our code
+  calls the narrowed function.
+- **How to apply:** for each narrowed upstream function, grep our own callers
+  (`grep -rn "ExtractPublicKey\|ToPublicJwk\|FromMultikey\|\.Verify(" src`) and add each call site
+  as a position with a hostile case and a control. This extends [[L-048]] from parser positions to
+  our own conversions.
+
+## L-090 — Before writing "as in <release>", read that release's code.
+
+- **Lesson:** a fix commit's CHANGELOG said 1.5.1 "returned null" for a held key that cannot do key
+  agreement. 1.5.1 returned a handle on the key's own curve, after one lookup; the second lookup was
+  this branch's own regression. The sentence was corrected after `main` was read.
+- **Why:** a claim about earlier behaviour was inferred from the new code's shape instead of read
+  from the tag, and it would have told consumers a regression was old behaviour.
+- **How to apply:** for every "as before", "unchanged" or "as in X.Y.Z" in a CHANGELOG or doc,
+  `git show vX.Y.Z:<path>` the code it describes, or run the test against a clone of the tag, before
+  writing it. See [[L-051]], [[L-086]].
