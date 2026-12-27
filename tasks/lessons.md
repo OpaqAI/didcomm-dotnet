@@ -1593,3 +1593,19 @@ Format per entry:
 - **How to apply:** for every "as before", "unchanged" or "as in X.Y.Z" in a CHANGELOG or doc,
   `git show vX.Y.Z:<path>` the code it describes, or run the test against a clone of the tag, before
   writing it. See [[L-051]], [[L-086]].
+
+## L-091 — A guarantee a PR writes down is checked on every path that reaches its boundary, not only the paths the PR changed.
+
+- **Lesson:** #146's CHANGELOG and PRD rows promised that a held key fails exactly as an unheld one,
+  that cancellation is decided by the caller's token, and that a recipient binding names the key that
+  decrypted. The review on PR #148 reproduced three paths that still broke those promises, all older
+  than the branch: a private JWK without `x` (re-read by kid), the authorization checks after decryption
+  (a resolver timeout surfacing as cancellation), and a store throwing its own DidComm exception
+  (passed through by the catch-all's type filter). Our internal passes had tested the paths the port
+  touched.
+- **Why:** the guarantee was scoped by the diff, but a reader takes it as a statement about the
+  boundary (`UnpackAsync`), whatever path the input takes.
+- **How to apply:** when a doc or CHANGELOG line states a guarantee at a boundary, list every path into
+  that boundary on the head (each `await` after the guarded region, each catch filter that exempts a
+  type, each input shape a handle can be built from) and test one hostile case per path before
+  writing the line, or scope the line to what was tested. See [[L-045]], [[L-052]], [[L-089]].
