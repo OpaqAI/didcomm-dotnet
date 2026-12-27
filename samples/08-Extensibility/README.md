@@ -1,8 +1,8 @@
 # 08 — Extensibility
 
 The three extension points, end to end (PRD §14.3 sample 08, tasks Y/Z, FR-SEC-01/04/06,
-FR-TRN-01): custom key custody twice over — a hand-written mock KMS and the shipped net-did
-`IKeyStore` bridge — plus a custom transport, each registered through a different flavor of
+FR-TRN-01): custom key custody twice over — a hand-written mock KMS and the shipped bridge to a
+NetCrypto key store — plus a custom transport, each registered through a different flavor of
 the DI surface.
 
 ## What it demonstrates
@@ -12,7 +12,10 @@ the DI surface.
   questions with PUBLIC-only JWKs (`D` is always null — the custody invariant), while the
   `IOpaqueKeyResolver` half performs the two private-key operations inside the "KMS
   boundary": `ResolveSignerAsync` (JWS signing) and `ResolveKeyAgreementAsync` (an
-  `IEcdhKey` handle deriving the raw shared secret Z). The sample calls both handles
+  `IEcdhKey` handle deriving the raw shared secret Z). The ECDH handle also implements
+  `IEcdhKeyWithPublicKey`: it states the public key it derives with, so after a message
+  decrypts the facade compares that key with Alice's DID document and reports a recipient key
+  binding that always names the key that decrypted. The sample calls both handles
   explicitly, then drives the facade through the same KMS — sign-then-encrypt out
   (`Authenticated`/`NonRepudiation` true at Bob), authcrypt back in (the receive path
   decrypts through the opaque ECDH handle).
@@ -20,8 +23,9 @@ the DI surface.
   `b.UseSecretsResolver<MockKmsSecretsResolver>()`; because the type also implements
   `IOpaqueKeyResolver`, the SAME singleton is surfaced under both contracts (asserted with
   `ReferenceEquals`).
-- **The net-did `IKeyStore` bridge (FR-SEC-04)** — keys imported into a NetCrypto
-  `InMemoryKeyStore` under human-friendly aliases (deliberately NOT DID URLs), adapted by
+- **The key-store bridge (FR-SEC-04)** — keys imported into NetCrypto's
+  `CapableInMemoryKeyStore` (an `ICapableKeyStore`; an HSM or cloud KMS plugs in through the same
+  interface) under human-friendly aliases (deliberately NOT DID URLs), adapted by
   `NetDidKeyStoreSecretsResolver` with the **`kidToAlias` constructor mapping**, registered
   via the instance overload `b.UseSecretsResolver(bridge)`. Public-only `FindAsync`,
   alias-list-backed `FindPresentAsync`, and a sign-then-encrypt to Bob — no private byte
@@ -61,11 +65,13 @@ DIDs change every run; the structure is stable:
     ResolveSignerAsync signature bytes = 64
     ResolveKeyAgreementAsync → Crv = X25519
     DeriveAsync shared-secret bytes = 32
+    ECDH handle states its public key, without 'd' = True
     Bob sees Authenticated = True
     Bob sees NonRepudiation = True
     Alice unpacked content = Round trip complete.
+    Alice's recipient key binding names the key that decrypted = True
 
-== Section 2 — The net-did IKeyStore bridge — NetDidKeyStoreSecretsResolver (FR-SEC-04) ==
+== Section 2 — The NetCrypto key-store bridge — NetDidKeyStoreSecretsResolver (FR-SEC-04) ==
     Bridge built with kidToAlias mapping = 2 entries
     Bridge FindAsync → D = <null> (keystore-held)
     FindPresentAsync via kidToAlias = True

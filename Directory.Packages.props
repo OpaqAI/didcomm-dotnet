@@ -3,126 +3,104 @@
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
   <ItemGroup>
-    <!-- DID resolution only. 2.0.0 relocated all crypto primitives to NetCrypto; didcomm-dotnet
-         consumes NetDid solely for resolution (IDidResolver, DID Document model) — see PRD §3.1.
-         The JOSE composition + crypto substrate come from DataProofsDotnet.Jose below.
-         3.0.0 is a no-source-change upgrade from 2.3.0 for every 2.x consumer: the major signals
-         the scale of net-did's release — a new did:ethr method (shipped as NetDid.Method.Ethr,
-         which DidComm does not reference) and the DataProofsDotnet major crossing beneath
-         did:webvh — not a break. The public-API deltas 2.x code compiles against are additive
-         (VerificationMethod.AdditionalProperties, DidResolutionResult.InvalidOptions,
-         NetDidBuilder.AddDidEthr()). It also forces NetCrypto 1.4.0 and DataProofsDotnet.Core
-         1.1.1, both of which the pins below match, so the direct and transitive graphs agree.
-         3.1.0 is an additive minor over 3.0.0: it depends on NetCrypto 1.4.0, and the pin below
-         raises that to 1.5.0 (a forward move, no downgrade), and on Microsoft.Extensions.* 10.0.8,
-         below the 10.0.10 pins here — the direct and transitive graphs stay in agreement.
-         4.0.0 needs no source change from 3.1.0. Its one wire break is the witnessed did:webvh
-         witness-file format, which didcomm never reads or writes. What does reach didcomm is
-         stricter input validation: DIDs and DID URLs with raw whitespace, control characters or
-         malformed percent-escapes, JWKs without `kty`, and malformed did:peer:2 service blocks are
-         now rejected at resolution instead of accepted. 4.0.0 forces NetCrypto 1.7.1,
-         Microsoft.Extensions.{Caching.Memory, Logging.Abstractions} 10.0.14 and, through
-         NetDid.Method.WebVh, DataProofsDotnet.Core 1.4.0. The pins below match or exceed each,
-         so there is no NU1605 downgrade. -->
-    <PackageVersion Include="NetDid.Core" Version="4.0.0" />
-    <PackageVersion Include="NetDid.Method.Key" Version="4.0.0" />
-    <PackageVersion Include="NetDid.Method.Peer" Version="4.0.0" />
-    <PackageVersion Include="NetDid.Method.WebVh" Version="4.0.0" />
-    <PackageVersion Include="NetDid.Extensions.DependencyInjection" Version="4.0.0" />
-    <!-- NetCrypto: the crypto substrate (arrives transitively via DataProofsDotnet.Jose). DidComm
-         references it directly for its signer and key-store types: JwsSignerFactory adapts a
-         private signer JWK into a NetCrypto ISigner (DataProofs' JWS layer signs through ISigner,
-         not raw key bytes), and the opaque-key seams (IOpaqueKeyResolver, FromPriorBuilder, the
-         NetDid adapter's key-store resolver) take an IKeyStore. Everything else (JWE/JWS
-         build+parse, ECDH, AEAD, key wrap, JWK) is DataProofs.
-         1.5.0 is load-bearing here: its secp256k1 verify path normalizes (r, n-s) to low-S so
-         RFC 8812-valid high-S ES256K signatures verify (crypto-dotnet#23) — that is what makes
-         inbound ES256K from didcomm-python pass in the live harness. The intervening 1.3.0/1.4.0
-         additions (EC point decompression, IRecoverableDigestSigner for EVM flows) are unused by
-         didcomm; the new IKeyStore member ships as a throwing default interface implementation, so
-         external key stores stay source- and binary-compatible.
-         1.7.1 is what NetDid 4.0.0 and DataProofsDotnet 2.0.0 both depend on. 1.6.0 adds
-         ICapableKeyStore as a derived interface (IKeyStore itself gains no member), and 1.7.x
-         publishes TransferableKeyMaterial's consumption API. Both are additive and didcomm uses
-         neither, so external IKeyStore implementations stay source- and binary-compatible. -->
-    <PackageVersion Include="NetCrypto" Version="1.7.1" />
-    <!-- JOSE composition + crypto substrate (JWE/JWS build+parse, ECDH, AEAD, key wrap, JWK).
-         Brings NetCrypto transitively; didcomm carries no envelope crypto of its own. 1.1.0 added
-         the async IEcdhKey ECDH seam + JweParser.PeekRecipients/ParseAsync (dataproofs-dotnet#13)
-         that let opaque (HSM/KMS keystore) private keys do ECDH without exposing the scalar, plus
-         the constant-work JWE decrypt path (dataproofs-dotnet#12). Consumed by didcomm-dotnet#45.
-         1.1.1 fixes dataproofs-dotnet#15 — JwsParser leaked a raw InvalidOperationException for a
-         non-string unprotected 'kid', and parsed the top-level JSON without wrapping — both
-         reachable pre-verification and both the upstream root cause of didcomm-dotnet#58. The
-         EnvelopeReader JWS boundary guard added for #58 stays regardless of this pin: it defends
-         the whole untyped-fault class (FR-API-07), not that one input.
-         1.4.0 checks every JSON text it parses on receipt before reading it. A JWS or JWE whose
-         protected header or JSON serialization carries an unpaired-surrogate escape (`\uD800`) or
-         ill-formed UTF-8 in a string value now fails as MalformedJoseException, even in a member
-         nothing reads. Before, that was accepted. (Such an escape in a member NAME never gets this
-         far: didcomm's EnvelopeDetector rejects it first.) A small-order X25519 `epk` or
-         ECDH-1PU sender key now fails inside the parser as its uniform JoseCryptoException. Before, the parser let NetCrypto's
-         CryptographicException out, and EnvelopeReader's JWE catch-all already mapped it to the
-         same CryptoException, so for didcomm callers only InnerException changes. Both failures
-         land in EnvelopeReader's typed catches, so the exception types UnpackAsync throws are
-         unchanged. Only the accepted input narrows. JoseInputHardeningTests covers both cases;
-         the surrogate tests fail on the 1.3.0 parser, the small-order ones hold on both.
-         1.5.0 changes only RDFC canonicalization and bbs-2023, which didcomm does not use.
-         2.0.0's breaking changes are in DataProofsDotnet.Rdfc and .Legacy, which are not in didcomm's
-         graph. Jose has no source change from 1.5.0, and Core only adds
-         ProofVerificationOptions.KnownContexts, which does nothing unless set. NetDid.Method.WebVh
-         4.0.0 (here through NetDid.Extensions.DependencyInjection) is compiled against Core 1.4.0 and
-         runs unchanged on 2.0.0: every member it imports still binds. -->
-    <PackageVersion Include="DataProofsDotnet.Jose" Version="2.0.0" />
-    <!-- ASP.NET Core (transports). Test/sample-only; tracks the same 10.0.x servicing line as
-         Microsoft.Extensions below. -->
-    <PackageVersion Include="Microsoft.AspNetCore.TestHost" Version="10.0.14" />
-    <!-- Microsoft.Extensions, one servicing line for all six. These are runtime minimums in the
-         published packages, and NetDid 4.0.0 already requires 10.0.14 for Caching.Memory and
-         Logging.Abstractions. -->
+    <!-- net-did: DID resolution only. didcomm uses NetDid for IDidResolver and the DID Document
+         model (PRD §3.1); the JOSE layer and all crypto come from DataProofsDotnet.Jose below.
+         5.0.0 (#146) is taken because it is the first NetDid on NetCrypto 2.0.0 and
+         DataProofsDotnet.Core 3.0.0, which together clear GHSA-jhxf-6qff-p2jg (see NetCrypto
+         below). NetDid's own public API is unchanged from 4.0.0. 4.1.0 was tagged but never
+         published, so 5.0.0 also carries its changes. What reaches didcomm is stricter resolution:
+         did:key and did:peer keys must be base58-btc ('z') multibase, a did:peer:2 identifier and its
+         service blocks must be canonical, a publicKeyJwk whose member names collide ignoring case is
+         refused, and a did:webvh proof whose created/expires ends in a newline or pads the year is
+         refused. 5.0.0 forces
+         NetCrypto 2.0.0, DataProofsDotnet.Core 3.0.0 (through NetDid.Method.WebVh, which here comes in
+         through NetDid.Extensions.DependencyInjection and is compiled against Core 3.0.0, the version
+         that resolves) and Microsoft.Extensions.* 10.0.16. The pins below match each, so there is no
+         NU1605 downgrade. -->
+    <PackageVersion Include="NetDid.Core" Version="5.0.0" />
+    <PackageVersion Include="NetDid.Method.Key" Version="5.0.0" />
+    <PackageVersion Include="NetDid.Method.Peer" Version="5.0.0" />
+    <PackageVersion Include="NetDid.Method.WebVh" Version="5.0.0" />
+    <PackageVersion Include="NetDid.Extensions.DependencyInjection" Version="5.0.0" />
+    <!-- NetCrypto: the crypto substrate (it also arrives through DataProofsDotnet.Jose). didcomm
+         references it directly for two types: ISigner, through which DataProofs' JWS layer signs
+         (JwsSignerFactory wraps a private signer JWK in one), and ICapableKeyStore, which
+         DidComm.Adapters.NetDid's NetDidKeyStoreSecretsResolver wraps so keys held in a store sign
+         and do key agreement without leaving it.
+         2.0.0 (#146) is a major: it removes IKeyStore, InMemoryKeyStore and KeyStoreSigner, and every
+         key-store operation now names a key instance and an algorithm. That is why the adapter's
+         constructor takes ICapableKeyStore from didcomm 2.0.0 on. It also depends directly on
+         Microsoft.Bcl.Cryptography 10.0.16. Through 1.7.1 our graph resolved 10.0.2 (via
+         Microsoft.IdentityModel.Tokens), which GHSA-jhxf-6qff-p2jg flags as high severity; NuGet's
+         NU1903 then failed restore in every project. Behavior that reaches didcomm: NIST-curve ECDSA
+         verifies only strict DER, a secp256k1 key in SEC1 hybrid form (0x06/0x07) no longer verifies,
+         and EC JWK coordinates must be full width (RFC 7518 §6.2.1.2-3). The 1.5.0 low-S
+         normalization that lets high-S ES256K from didcomm-python verify (crypto-dotnet#23) is kept. -->
+    <PackageVersion Include="NetCrypto" Version="2.0.0" />
+    <!-- JOSE composition and crypto (JWE/JWS build and parse, ECDH, AEAD, key wrap, JWK). didcomm
+         carries no envelope crypto of its own. It relies on the async IEcdhKey seam and
+         JweParser.PeekRecipients/ParseAsync (since 1.1.0) for opaque-key ECDH and the constant-work
+         decrypt path.
+         3.0.0 (#146) is a major because it floors NetCrypto at 2.0.0 and because
+         JwkConversion.FromMultikey refuses BLS12-381 G2 keys; didcomm uses neither the key-store
+         types it lost nor BLS. Jose's public API only adds. What reaches didcomm is narrower key
+         input: an EC JWK whose coordinate is not full width is now refused when a key is converted
+         (an Ed25519 or X25519 x that is not 32 bytes, and an EC point off its curve, already were).
+         In a JWS or JWE, the epk and the ECDH-1PU sender key included, JweParser and JwsParser report
+         it as JoseCryptoException or MalformedJoseException, which EnvelopeReader maps to didcomm's
+         typed exceptions. The from_prior signer key is converted by FromPriorValidator itself, which
+         reports it as ConsistencyException. -->
+    <PackageVersion Include="DataProofsDotnet.Jose" Version="3.0.0" />
+    <!-- ASP.NET Core (transports). Test/sample-only; on the same 10.0.x servicing line as
+         Microsoft.Extensions below. 11.0.1 exists but ships only a net11.0 asset, so it cannot run
+         on this net10.0 repo. -->
+    <PackageVersion Include="Microsoft.AspNetCore.TestHost" Version="10.0.16" />
+    <!-- Microsoft.Extensions, one servicing line for all seven. These are runtime minimums in the
+         published packages. 10.0.16 is the latest 10.0 release and what NetDid 5.0.0 requires for
+         Caching.Memory, Logging.Abstractions, DependencyInjection.Abstractions and Http. The 11.0.x
+         packages do carry net10.0 assets, but pinning them would move every consumer's
+         Microsoft.Extensions graph onto the .NET 11 line from a net10.0 library; NetDid and NetCrypto
+         stay on 10.0 for the same reason. The owner decided on 10.0.16 (#146). -->
     <!-- Caching -->
-    <PackageVersion Include="Microsoft.Extensions.Caching.Memory" Version="10.0.14" />
+    <PackageVersion Include="Microsoft.Extensions.Caching.Memory" Version="10.0.16" />
     <!-- Logging -->
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.14" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.16" />
     <!-- Dependency Injection -->
-    <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.14" />
-    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.14" />
-    <PackageVersion Include="Microsoft.Extensions.Http" Version="10.0.14" />
+    <PackageVersion Include="Microsoft.Extensions.DependencyInjection" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Http" Version="10.0.16" />
     <!-- Hosting (DidComm.Mediator: the mediator's hosted service, #95) -->
-    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.14" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.16" />
     <!-- Test-only: DidComm.Mediator.Tests runs the mediator's hosted service under a real generic Host. -->
-    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.14" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
     <!-- Resilience (retry + timeout + circuit-breaker) for the Phase 5 HTTPS + WebSocket
          transports. Polly v8 is the .NET-idiomatic policy library and the user-confirmed
          Phase 5 choice for FR-TRN-08 / FR-TRN-11. Used via Polly.ResiliencePipeline; no
          extra Microsoft.Extensions.Http.Polly / .Resilience wrapper needed. -->
-    <PackageVersion Include="Polly" Version="8.9.0" />
-    <!-- Source Link. Build-only (PrivateAssets="All"), never shipped. The standalone
-         Microsoft.SourceLink.GitHub versioning tracks the SDK band, so 10.0.x is the line that
-         pairs with the net10.0 SDK this repo builds on — 8.0.0 was the .NET 8-era pin.
-         10.0.403 brings Microsoft.Build.Tasks.Git 10.0.403, which fixes GHSA-23fw-v26w-5fgq
-         (moderate, information disclosure) in the 10.0.301 it replaces. That task runs whenever
-         release.yml packs. 10.0.403 builds and packs on the 10.0.100 SDK that global.json
-         names, so the SDK floor does not move. -->
-    <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="10.0.403" />
-    <!-- Testing (#77). Every entry is at its latest stable release. Two exceptions are deliberate:
-         - FluentAssertions is replaced by AwesomeAssertions, its Apache-2.0 community fork.
+    <PackageVersion Include="Polly" Version="8.9.1" />
+    <!-- Source Link. Build-only (PrivateAssets="All"), never shipped. Its versioning tracks the SDK
+         band, so the 10.0.x line pairs with the net10.0 SDK this repo builds on; 10.0.405 is the
+         latest of that line, and 11.0.x belongs to the .NET 11 SDK. 10.0.403 and later carry the
+         Microsoft.Build.Tasks.Git fix for GHSA-23fw-v26w-5fgq, which runs whenever release.yml packs. -->
+    <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="10.0.405" />
+    <!-- Testing. Every entry is at its latest stable release, with two deliberate exceptions:
+         - FluentAssertions is replaced by AwesomeAssertions, its Apache-2.0 community fork (#77).
            FluentAssertions 8 and later are under the Xceed license, which needs a paid license
            for commercial use. That would encumber every downstream contributor's test
            dependencies. net-did made the same move in 4.0.0.
          - xunit stays on 2.9.3, the last v2 release (marked Legacy on NuGet). Moving to xUnit v3
            is its own change. xunit.runner.visualstudio 4.x still runs v2 tests. -->
-    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.11.0" />
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
     <PackageVersion Include="xunit" Version="2.9.3" />
-    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.2" />
     <PackageVersion Include="AwesomeAssertions" Version="9.6.0" />
     <PackageVersion Include="NSubstitute" Version="6.2.0" />
-    <PackageVersion Include="coverlet.collector" Version="10.1.0" />
+    <PackageVersion Include="coverlet.collector" Version="10.1.1" />
     <!-- IL/metadata reader for the FR-DX-01 public-API demonstration gate: the coverage test walks
          every sample assembly's metadata (member refs, type refs, signatures) to prove each public
          member of the shipped packages is exercised by a sample. Test-only; never shipped. -->
     <PackageVersion Include="Mono.Cecil" Version="0.11.6" />
-    <!-- Benchmarks (NFR-07) -->
+    <!-- Benchmarks (NFR-07). 0.15.8 is the latest stable; 0.16.0 exists only as a preview. -->
     <PackageVersion Include="BenchmarkDotNet" Version="0.15.8" />
   </ItemGroup>
 </Project>

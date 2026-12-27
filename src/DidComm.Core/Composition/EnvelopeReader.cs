@@ -53,6 +53,18 @@ namespace DidComm.Composition;
 /// </remarks>
 internal static class EnvelopeReader
 {
+    /// <summary>
+    /// What every JWE this agent cannot open fails with, held key or not: the text the JOSE parser
+    /// uses for its own uniform failure (dataproofs #12), so the two read the same.
+    /// </summary>
+    private const string UndecryptableJwe = "JWE could not be decrypted.";
+
+    /// <summary>
+    /// What unpack reports when a fault (not a typed failure) stopped a key of a decrypted message from
+    /// being checked against its DID document (FR-CONSIST-06). Names no wire value (#116).
+    /// </summary>
+    private const string KeysNotAuthorizable = "A key of this message could not be checked against its DID document (FR-CONSIST-06).";
+
     /// <summary>Unpack <paramref name="packed"/> into its inner plaintext + metadata.</summary>
     /// <param name="packed">A packed DIDComm message: plaintext JWM, signed JWS, or encrypted JWE.</param>
     /// <param name="recipientKeys">Resolves the recipient ECDH key-agreement handle (opaque or extractable) for the decrypt path, and answers held-ness for recipient selection.</param>
@@ -122,6 +134,9 @@ internal static class EnvelopeReader
         var shape = new List<LayerShape>();
         bool authenticated = false, nonRepudiation = false, anonymous = false, encrypted = false;
         string? contentEnc = null, keyWrap = null, sigAlg = null, signerKid = null, senderKid = null, recipientKid = null;
+        // The held handle that opened the layer recipientKid came from: set together with it, so for
+        // an anoncrypt(authcrypt) message both describe the inner layer. Never the decoy.
+        DpEnc.IEcdhKey? recipientHandle = null;
         IReadOnlyList<string> allRecipientKids = Array.Empty<string>();
 
         var current = packed;
@@ -214,81 +229,98 @@ internal static class EnvelopeReader
                     // kept verbatim for custom key services without the binding capability. No strong
                     // provenance is attached on that path.
                     VerifiedKeyBinding? senderBinding = null, signerBinding = null, recipientBinding = null;
-                    if (bindingContext is { ProvenanceCapable: true })
+
+                    // Every check below can resolve a DID, and a resolver fails in ways of its own: a
+                    // did:web host that does not answer (HttpRequestException), or one that hangs until
+                    // the resolver's own timeout (TaskCanceledException while the caller's token is
+                    // live). Such a fault means a key could not be authorized, so it is the same
+                    // rejection as a key that is not authorized: ConsistencyException, with the fault as
+                    // the inner exception, never a raw exception from UnpackAsync (FR-API-07). A fault
+                    // never counts as authorized. Typed failures (a DID that does not resolve, a key that
+                    // is not authorized) keep their type, and only the caller's own cancellation
+                    // propagates (L-077). The message names no wire value (#116).
+                    try
                     {
-                        if (senderKid is not null)
+                        if (bindingContext is { ProvenanceCapable: true })
                         {
-                            // Fail closed: crypto surfaced an authenticated skid, so this operation's
-                            // sender lookup must have captured its binding — a miss means the key the
-                            // JOSE layer used cannot be tied to any resolved document.
-                            var captured = bindingContext.GetCaptured(senderKid, VerificationRelationship.KeyAgreement)
-                                ?? throw new ConsistencyException(
-                                    $"No same-document key binding was captured for authcrypt sender '{senderKid}' (FR-CONSIST-06, #56).");
-                            if (message.From is not null)
-                                AddressingConsistency.CheckCapturedBindingAuthorized(message.From, captured);
-                            // AuthorizedForDid records whether the controller rule actually ran: with no
-                            // plaintext 'from' there is no asserted identity to authorize against, so the
-                            // binding is key evidence only and must not read as an identity proof. Store
-                            // the DID *subject* that was compared, not 'from' verbatim: the rule compares
-                            // subjects, so that is the value actually checked, and the property is then a
-                            // bare DID on every path (the facade separately refuses a decorated 'from').
-                            senderBinding = new VerifiedKeyBinding(captured, DidSubject.DidSubjectOf(message.From));
-                        }
-
-                        if (encrypted && recipientKid is not null)
-                        {
-                            var recipientDid = DidSubject.DidSubjectOf(recipientKid);
-                            if (recipientDid is not null)
+                            if (senderKid is not null)
                             {
-                                var captured = await bindingContext.CaptureRecipientBindingAsync(recipientKid, ct).ConfigureAwait(false)
+                                // Fail closed: crypto surfaced an authenticated skid, so this operation's
+                                // sender lookup must have captured its binding — a miss means the key the
+                                // JOSE layer used cannot be tied to any resolved document.
+                                var captured = bindingContext.GetCaptured(senderKid, VerificationRelationship.KeyAgreement)
                                     ?? throw new ConsistencyException(
-                                        $"Key '{recipientKid}' is not present under 'keyAgreement' in the resolved DID Document of '{recipientDid}' (FR-CONSIST-06).");
-                                AddressingConsistency.CheckCapturedBindingAuthorized(recipientDid, captured);
+                                        $"No same-document key binding was captured for authcrypt sender '{senderKid}' (FR-CONSIST-06, #56).");
+                                if (message.From is not null)
+                                    AddressingConsistency.CheckCapturedBindingAuthorized(message.From, captured);
+                                // AuthorizedForDid records whether the controller rule actually ran: with no
+                                // plaintext 'from' there is no asserted identity to authorize against, so the
+                                // binding is key evidence only and must not read as an identity proof. Store
+                                // the DID *subject* that was compared, not 'from' verbatim: the rule compares
+                                // subjects, so that is the value actually checked, and the property is then a
+                                // bare DID on every path (the facade separately refuses a decorated 'from').
+                                senderBinding = new VerifiedKeyBinding(captured, DidSubject.DidSubjectOf(message.From));
+                            }
 
-                                // Unlike the sender/signer roles — where the resolved key IS the key the
-                                // JOSE layer used — the recipient key came from the local secrets
-                                // resolver, and the document was consulted separately. If our own
-                                // document rotated that kid to new material while we still hold the old
-                                // private key, the envelope decrypts fine but the resolved key is NOT
-                                // the key that decrypted it. Publishing its thumbprint would be a false
-                                // attestation, so surface recipient evidence only when the resolved
-                                // public key matches the local key's public identity. Unproven means no
-                                // binding — not a rejection: a message encrypted to a still-held,
-                                // rotated-out key stays valid, it just carries no recipient provenance.
-                                var localPublic = await recipientKeys.TryGetPublicIdentityAsync(recipientKid, ct).ConfigureAwait(false);
-                                var localThumbprint = localPublic is null ? null : SafeThumbprint(localPublic);
-                                if (localThumbprint is not null
-                                    && string.Equals(localThumbprint, captured.PublicKeyThumbprint, StringComparison.Ordinal))
+                            if (encrypted && recipientKid is not null)
+                            {
+                                var recipientDid = DidSubject.DidSubjectOf(recipientKid);
+                                if (recipientDid is not null)
                                 {
-                                    recipientBinding = new VerifiedKeyBinding(captured, recipientDid);
+                                    var captured = await bindingContext.CaptureRecipientBindingAsync(recipientKid, ct).ConfigureAwait(false)
+                                        ?? throw new ConsistencyException(
+                                            $"Key '{recipientKid}' is not present under 'keyAgreement' in the resolved DID Document of '{recipientDid}' (FR-CONSIST-06).");
+                                    AddressingConsistency.CheckCapturedBindingAuthorized(recipientDid, captured);
+
+                                    // Unlike the sender/signer roles — where the resolved key IS the key the
+                                    // JOSE layer used — the recipient key came from the local secrets
+                                    // resolver, and the document was consulted separately. If our own
+                                    // document rotated that kid to new material while we still hold the old
+                                    // private key, the envelope decrypts fine but the resolved key is NOT
+                                    // the key that decrypted it. Publishing its thumbprint would be a false
+                                    // attestation, so surface recipient evidence only when the resolved
+                                    // public key matches the local key's public identity. Unproven means no
+                                    // binding — not a rejection: a message encrypted to a still-held,
+                                    // rotated-out key stays valid, it just carries no recipient provenance,
+                                    // and the same goes for a local key that cannot be read (see the helper).
+                                    var localThumbprint = await LocalRecipientThumbprintAsync(recipientHandle, recipientKeys, recipientKid, ct).ConfigureAwait(false);
+                                    if (localThumbprint is not null
+                                        && string.Equals(localThumbprint, captured.PublicKeyThumbprint, StringComparison.Ordinal))
+                                    {
+                                        recipientBinding = new VerifiedKeyBinding(captured, recipientDid);
+                                    }
                                 }
                             }
-                        }
 
-                        if (signerKid is not null)
+                            if (signerKid is not null)
+                            {
+                                var captured = bindingContext.GetCaptured(signerKid, VerificationRelationship.Authentication)
+                                    ?? throw new ConsistencyException(
+                                        $"No same-document key binding was captured for signer '{signerKid}' (FR-CONSIST-06, #56).");
+                                if (message.From is not null)
+                                    AddressingConsistency.CheckCapturedBindingAuthorized(message.From, captured);
+                                signerBinding = new VerifiedKeyBinding(captured, DidSubject.DidSubjectOf(message.From));
+                            }
+                        }
+                        else if (resolverCheck is not null)
                         {
-                            var captured = bindingContext.GetCaptured(signerKid, VerificationRelationship.Authentication)
-                                ?? throw new ConsistencyException(
-                                    $"No same-document key binding was captured for signer '{signerKid}' (FR-CONSIST-06, #56).");
-                            if (message.From is not null)
-                                AddressingConsistency.CheckCapturedBindingAuthorized(message.From, captured);
-                            signerBinding = new VerifiedKeyBinding(captured, DidSubject.DidSubjectOf(message.From));
+                            if (senderKid is not null && message.From is not null)
+                                await AddressingConsistency.CheckResolverAuthorizationAsync(message.From, senderKid, "keyAgreement", resolverCheck, ct).ConfigureAwait(false);
+
+                            if (encrypted && recipientKid is not null)
+                            {
+                                var recipientDid = DidSubject.DidSubjectOf(recipientKid);
+                                if (recipientDid is not null)
+                                    await AddressingConsistency.CheckResolverAuthorizationAsync(recipientDid, recipientKid, "keyAgreement", resolverCheck, ct).ConfigureAwait(false);
+                            }
+
+                            if (signerKid is not null && message.From is not null)
+                                await AddressingConsistency.CheckResolverAuthorizationAsync(message.From, signerKid, "authentication", resolverCheck, ct).ConfigureAwait(false);
                         }
                     }
-                    else if (resolverCheck is not null)
+                    catch (Exception ex) when (!IsCallerCancellation(ex, ct) && ex is not DidCommException)
                     {
-                        if (senderKid is not null && message.From is not null)
-                            await AddressingConsistency.CheckResolverAuthorizationAsync(message.From, senderKid, "keyAgreement", resolverCheck, ct).ConfigureAwait(false);
-
-                        if (encrypted && recipientKid is not null)
-                        {
-                            var recipientDid = DidSubject.DidSubjectOf(recipientKid);
-                            if (recipientDid is not null)
-                                await AddressingConsistency.CheckResolverAuthorizationAsync(recipientDid, recipientKid, "keyAgreement", resolverCheck, ct).ConfigureAwait(false);
-                        }
-
-                        if (signerKid is not null && message.From is not null)
-                            await AddressingConsistency.CheckResolverAuthorizationAsync(message.From, signerKid, "authentication", resolverCheck, ct).ConfigureAwait(false);
+                        throw new ConsistencyException(KeysNotAuthorizable, ex);
                     }
 
                     // Preserve the exact verified plaintext and the trust fields established above
@@ -364,7 +396,7 @@ internal static class EnvelopeReader
                         // ArgumentException never escapes UnpackAsync. InnerException is preserved.
                         throw new MalformedMessageException("Malformed JWS.", ex);
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException and not DidCommException)
+                    catch (Exception ex) when (!IsCallerCancellation(ex, ct) && ex is not DidCommException)
                     {
                         // FR-API-07 (#58): the same boundary guard as above, widened from ArgumentException
                         // to the whole untyped-fault class. The delegated parser enumerates attacker-supplied
@@ -376,7 +408,9 @@ internal static class EnvelopeReader
                         // The filter excludes the entire DidCommException hierarchy rather than a hand-listed
                         // set, so an already-typed failure passes through with its own semantics intact — a
                         // DidResolutionException from the built-in NetDidKeyService signer lookup must stay a
-                        // resolution failure, not be relabelled "malformed JWS". Cancellation propagates.
+                        // resolution failure, not be relabelled "malformed JWS". Only the caller's own
+                        // cancellation propagates: a resolver's timeout surfacing as TaskCanceledException
+                        // while the caller's token is live is a fault like any other (L-077).
                         // Unlike the JWE branch's catch-all, this one maps to MalformedMessageException rather
                         // than a uniform CryptoException: that branch deliberately flattens failure shape to
                         // deny a recipient-possession oracle, and the signed path has no such oracle to close.
@@ -415,6 +449,9 @@ internal static class EnvelopeReader
                 {
                     DpEnc.JweParseResult jweResult;
                     string? decryptingKid;
+                    DpEnc.IEcdhKey? decryptingKey;
+                    HeldKeyForParser? heldKeyForParser = null;
+                    Exception? lookupFault = null;
                     IReadOnlyList<string> envelopeKids;
                     try
                     {
@@ -458,9 +495,28 @@ internal static class EnvelopeReader
                             ? current
                             : WithKeptRecipientsFirst(current);
 
-                        var (recipientKey, heldKid) = await ResolveRecipientKeyOrDecoyAsync(recipientKeys, candidateKids, cryptoProvider, ct).ConfigureAwait(false);
-                        decryptingKid = heldKid;
-                        jweResult = await ParseJweAsync(parseInput, recipientKey, senderLookup, cryptoProvider, ct).ConfigureAwait(false);
+                        (var recipientKey, decryptingKid, lookupFault) = await ResolveRecipientKeyOrDecoyAsync(recipientKeys, candidateKids, cryptoProvider, ct).ConfigureAwait(false);
+                        decryptingKey = decryptingKid is null ? null : recipientKey;
+                        // The parser sees a held key through a wrapper that records a fault of the key
+                        // itself and hides it from the parser; see HeldKeyForParser and the first catch.
+                        // The decoy needs none: it is our own in-process key.
+                        heldKeyForParser = decryptingKey is null ? null : new HeldKeyForParser(decryptingKey, cryptoProvider, ct);
+                        jweResult = await ParseJweAsync(parseInput, heldKeyForParser ?? recipientKey, senderLookup, cryptoProvider, ct).ConfigureAwait(false);
+                    }
+                    catch (DataProofsDotnet.Jose.JoseCryptoException ex) when (ex.Message == UndecryptableJwe
+                        && (heldKeyForParser?.Fault ?? lookupFault) is { } keyFault)
+                    {
+                        // Only a holder reaches its key's lookup, curve and key agreement, so a fault in
+                        // any of them must end the unpack as for a stranger, or a sender could tell the two
+                        // apart (L-026). After the fault the parse ran on as a stranger's does: with the
+                        // next held key or the decoy after a lookup fault, with the decoy after a curve
+                        // fault, and to its uniform failure after a fault of the key agreement, the last
+                        // step that depends on the envelope. So whatever the parser threw is the
+                        // stranger's exception, mapped by the catches below: its own rejection of a
+                        // malformed envelope, or its refusal of a header. Only the uniform failure is taken
+                        // here, to keep the fault inside it for diagnosis (the key's own, else the first
+                        // failed lookup's); the type and the message stay the stranger's.
+                        throw new CryptoException(UndecryptableJwe, keyFault);
                     }
                     catch (DataProofsDotnet.Jose.MalformedJoseException ex)
                     {
@@ -481,8 +537,8 @@ internal static class EnvelopeReader
                         // throwing consumer lookup); the original is preserved as InnerException.
                         throw new MalformedMessageException("Malformed JWE.", ex);
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException
-                        and not MalformedMessageException and not CryptoException and not ConsistencyException)
+                    catch (Exception ex) when (!IsCallerCancellation(ex, ct)
+                        && ex is not MalformedMessageException and not CryptoException and not ConsistencyException)
                     {
                         // Constant-work + FR-API-07: an opaque (keystore/HSM) recipient handle can fault in
                         // ways the in-process path never does — a KeyNotFoundException when a kid is rotated
@@ -492,8 +548,11 @@ internal static class EnvelopeReader
                         // contract and (b) the opaque path cannot reintroduce a recipient-possession oracle by
                         // exception type/shape (the held path would otherwise throw a distinct type the decoy
                         // path — an in-process RawEcdhKey — never can). The cause is preserved as
-                        // InnerException for diagnosis; cancellation is allowed to propagate.
-                        throw new CryptoException("JWE could not be decrypted.", ex);
+                        // InnerException for diagnosis. Only the caller's own cancellation propagates,
+                        // decided by its token, not by the exception's type: a remote store reports its
+                        // own timeout as TaskCanceledException, and only a holder ever reaches the store,
+                        // so letting that through would be a held-only exception type (L-077).
+                        throw new CryptoException(UndecryptableJwe, ex);
                     }
 
                     // The loop unwraps outermost→inner, so the first encrypt layer is the outermost one.
@@ -521,13 +580,14 @@ internal static class EnvelopeReader
                     // honest answer, and every caller that already handles an undecryptable envelope
                     // (including the WebSocket receive loop) handles this unchanged.
                     if (!string.Equals(jweResult.RecipientKid, decryptingKid, StringComparison.Ordinal))
-                        throw new CryptoException("JWE could not be decrypted.");
+                        throw new CryptoException(UndecryptableJwe);
 
                     var isOutermostEncryptLayer = !encrypted;
                     encrypted = true;
                     contentEnc = jweResult.ContentEncryption;
                     keyWrap = jweResult.Algorithm;
                     recipientKid = jweResult.RecipientKid;
+                    recipientHandle = decryptingKey;
                     // From the peek of the envelope as received: the parser may have seen a reordered
                     // copy (above), and AllRecipientKids reports the envelope's own order.
                     allRecipientKids = envelopeKids;
@@ -574,18 +634,20 @@ internal static class EnvelopeReader
     }
 
     /// <summary>
-    /// Resolve the ECDH key-agreement handle the encrypt layer is decrypted with: the first held
-    /// recipient kid's handle (opaque or extractable), or — when none is held or usable — a throwaway
-    /// decoy on a supported curve. The decoy keeps the per-layer work constant whether or not the
+    /// Resolve the ECDH key-agreement handle the encrypt layer is decrypted with: the handle (opaque or
+    /// extractable) of the first held recipient kid the resolver hands one over for (each distinct held
+    /// kid asked once, in the envelope's order), or — when none is
+    /// held or usable — a throwaway decoy on a supported curve. The decoy keeps the per-layer work constant whether or not the
     /// agent holds a recipient key (dataproofs #12); the parser additionally swaps in its own
     /// work-curve decoy when this handle's curve doesn't match the envelope, so the decoy here only
     /// needs to exist, not to match.
     /// </summary>
     /// <returns>
     /// The handle plus the kid it belongs to — <c>null</c> for the decoy, which no real envelope can
-    /// open, so a successful decrypt on a null kid fails the caller's recipient-label check.
+    /// open, so a successful decrypt on a null kid fails the caller's recipient-label check — and the
+    /// first fault of a held kid's lookup, if one failed on the way.
     /// </returns>
-    private static async Task<(DpEnc.IEcdhKey Key, string? Kid)> ResolveRecipientKeyOrDecoyAsync(
+    private static async Task<(DpEnc.IEcdhKey Key, string? Kid, Exception? LookupFault)> ResolveRecipientKeyOrDecoyAsync(
         KeyOperationResolver recipientKeys,
         IReadOnlyList<string> recipientKids,
         JoseCryptoProvider cryptoProvider,
@@ -605,29 +667,201 @@ internal static class EnvelopeReader
         // report the earlier entry while we recorded the later one — a false rejection by the
         // recipient-label check below, on a legitimate message.
         var held = heldKids.Count == 0 ? null : new HashSet<string>(heldKids, StringComparer.Ordinal);
+        Exception? lookupFault = null;
         if (held is not null)
         {
             foreach (var kid in recipientKids)
             {
-                if (!held.Contains(kid))
+                // Consumed as it is reached: the list is the sender's and can name a kid more than once,
+                // and a repeat of a kid already looked up (its lookup failed, or gave no usable key) must not
+                // cost another call to the store. Each distinct held kid is looked up once, in wire order.
+                if (!held.Remove(kid))
                     continue;
-                var handle = await recipientKeys.ResolveKeyAgreementAsync(kid, ct).ConfigureAwait(false);
+                DpEnc.IEcdhKey? handle;
+                try
+                {
+                    handle = await recipientKeys.ResolveKeyAgreementAsync(kid, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (!IsCallerCancellation(ex, ct))
+                {
+                    // Only a held kid is looked up here, so whatever this lookup throws only a holder can
+                    // see (L-026). Go on as for a kid that is not held, as for one whose key cannot agree
+                    // (a null handle): the next held kid the envelope names, else the decoy, with which
+                    // the parser checks the whole envelope and fails as it does for a stranger. The JWE
+                    // branch keeps the first fault inside the uniform failure.
+                    lookupFault ??= ex;
+                    continue;
+                }
                 if (handle is not null)
-                    return (handle, kid);
+                    return (handle, kid, lookupFault);
             }
         }
 
+        return (NewDecoyKey(cryptoProvider), null, lookupFault);
+    }
+
+    /// <summary>
+    /// A throwaway X25519 key no envelope is wrapped for: the decoy a layer is decrypted with when no
+    /// usable recipient key is held, or once the held one has failed.
+    /// </summary>
+    private static DpEnc.IEcdhKey NewDecoyKey(JoseCryptoProvider cryptoProvider)
+    {
         var scalar = new byte[32];
         cryptoProvider.Fill(scalar);
         try
         {
-            return (new DpEnc.RawEcdhKey(JoseAlgorithms.CrvX25519, scalar, cryptoProvider), null);
+            return new DpEnc.RawEcdhKey(JoseAlgorithms.CrvX25519, scalar, cryptoProvider);
         }
         finally
         {
             CryptographicOperations.ZeroMemory(scalar);
         }
     }
+
+    /// <summary>
+    /// The thumbprint of the local key that decrypted the layer <paramref name="recipientKid"/> came
+    /// from, or <c>null</c> when it cannot be told. The key comes from <paramref name="handle"/> when
+    /// the handle states it: that is the key that did the work, even if another key has replaced it
+    /// under the alias since. A handle built from an extractable private JWK carries the public half
+    /// that JWK had, and one built from a JWK without it has none, so it gets no binding. Only a custom
+    /// opaque handle that does not implement <see cref="IEcdhKeyWithPublicKey"/> asks the resolver
+    /// again by kid, which reads whatever key the kid names now.
+    /// </summary>
+    /// <remarks>
+    /// This runs after decryption and only gathers evidence for the recipient binding, where unproven
+    /// means no binding, not a rejection. So any fault reading the key (a handle's getter, the
+    /// resolver's lookup, its own timeout) gives <c>null</c> rather than escaping the unpack raw
+    /// (FR-API-07, FR-CONSIST-10). Only the caller's own cancellation propagates.
+    /// </remarks>
+    private static async Task<string?> LocalRecipientThumbprintAsync(
+        DpEnc.IEcdhKey? handle, KeyOperationResolver recipientKeys, string recipientKid, CancellationToken ct)
+    {
+        try
+        {
+            var localPublic = handle switch
+            {
+                KeyOperationResolver.ExtractableEcdhKey extractable => extractable.PublicKey,
+                IEcdhKeyWithPublicKey decrypting => decrypting.PublicKey,
+                _ => await recipientKeys.TryGetPublicIdentityAsync(recipientKid, ct).ConfigureAwait(false),
+            };
+            return localPublic is null ? null : SafeThumbprint(localPublic);
+        }
+        catch (Exception ex) when (!IsCallerCancellation(ex, ct))
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// A held recipient key as the JWE parser sees it. Only a holder reaches its key, so a fault of the
+    /// key must not change how the parse ends: the wrapper records the fault in <see cref="Fault"/>,
+    /// whatever its type, and hides it from the parser, which then runs on and fails as it does for a
+    /// stranger (see the JWE branch). The caller's own cancellation is not a fault and passes through.
+    /// The wrapper makes no call of its own to the key or its store. The recipient provenance check
+    /// reads the key itself, not this wrapper.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The key's curve is read from the key once, and every later read gets that answer. The parser
+    /// reads the curve several times: to choose the key, to check the <c>epk</c> against it, to check
+    /// an authcrypt sender's key against it, and again in an authcrypt's second parse. It chooses the
+    /// key by the first answer, so a handle whose curve later fails or changes would otherwise fail
+    /// the envelope's curve checks with a message a stranger never gets.
+    /// </para>
+    /// <para>
+    /// The parser reads the key's curve before it has checked the whole envelope (it decodes
+    /// <c>apv</c> and <c>apu</c>, and asks for an authcrypt sender's key, after). So when the curve
+    /// cannot be read, the wrapper stands in as a decoy from then on, as a receiver without the key
+    /// decrypts with: it reports the decoy's curve, and agrees keys with the decoy, never with the key
+    /// again. The parser goes on to check the rest of the envelope and to ask for the sender's key, and
+    /// a well-formed envelope fails as the decoy's does. Stopping at the fault instead would end the
+    /// unpack before those checks, with a failure a stranger never gets for a malformed envelope
+    /// (review round 2 on PR #148).
+    /// </para>
+    /// <para>
+    /// The parser agrees keys after its last check of the envelope, and everything after that fails
+    /// with its uniform message. So a fault of the key agreement is handed to the parser as a
+    /// <see cref="CryptographicException"/>, which it reports as that failure, as the decoy's failed
+    /// unwrap is. A <see cref="CryptographicException"/> or <see cref="ArgumentException"/> from the key
+    /// agreement is not recorded and goes to the parser as it is. Anyone can cause one with a hostile
+    /// peer key (a small-order point), and the decoy's key agreement then fails the same way, so the
+    /// holder's failure, inner exception included, must stay exactly the stranger's.
+    /// </para>
+    /// </remarks>
+    private sealed class HeldKeyForParser : DpEnc.IEcdhKey
+    {
+        private readonly DpEnc.IEcdhKey _key;
+        private readonly JoseCryptoProvider _cryptoProvider;
+        private readonly CancellationToken _callerToken;
+
+        // The decoy this wrapper stands in as once the key's curve could not be read; null until then.
+        private DpEnc.IEcdhKey? _decoy;
+
+        // The curve every read reports once the first read has answered: the key's, or the decoy's.
+        private bool _curveRead;
+        private string _curve = string.Empty;
+
+        public HeldKeyForParser(DpEnc.IEcdhKey key, JoseCryptoProvider cryptoProvider, CancellationToken callerToken)
+        {
+            _key = key;
+            _cryptoProvider = cryptoProvider;
+            _callerToken = callerToken;
+        }
+
+        /// <summary>The first fault of the key, or <c>null</c> while it has none.</summary>
+        public Exception? Fault { get; private set; }
+
+        public string Crv
+        {
+            get
+            {
+                if (!_curveRead)
+                {
+                    _curve = ReadCurve();
+                    _curveRead = true;
+                }
+                return _curve;
+            }
+        }
+
+        private string ReadCurve()
+        {
+            try
+            {
+                return _key.Crv;
+            }
+            catch (Exception ex) when (!IsCallerCancellation(ex, _callerToken))
+            {
+                Fault ??= ex;
+                _decoy = NewDecoyKey(_cryptoProvider);
+                return _decoy.Crv;
+            }
+        }
+
+        public async ValueTask<byte[]> DeriveAsync(ReadOnlyMemory<byte> peerPublicKey, CancellationToken ct = default)
+        {
+            if (_decoy is not null)
+                return await _decoy.DeriveAsync(peerPublicKey, ct).ConfigureAwait(false);
+            try
+            {
+                return await _key.DeriveAsync(peerPublicKey, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not (CryptographicException or ArgumentException)
+                && !IsCallerCancellation(ex, _callerToken))
+            {
+                Fault ??= ex;
+                throw new CryptographicException(UndecryptableJwe);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="ex"/> is the caller cancelling: an <see cref="OperationCanceledException"/>
+    /// while <paramref name="ct"/> is cancelled. Decided by the token, not the exception's type, because
+    /// a resolver or key store reports its own timeout with the same type (L-077).
+    /// </summary>
+    private static bool IsCallerCancellation(Exception ex, CancellationToken ct)
+        => ex is OperationCanceledException && ct.IsCancellationRequested;
 
     /// <summary>
     /// Refuse a wire key id that fails <see cref="IdentifierLimits.IsWithinKeyIdLimits"/>: longer than

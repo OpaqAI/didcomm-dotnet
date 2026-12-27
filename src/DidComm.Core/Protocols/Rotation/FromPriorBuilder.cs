@@ -31,8 +31,9 @@ public static class FromPriorBuilder
     /// <summary>
     /// Build a from_prior JWT from validated claims using an opaque-or-extractable JWS signer handle
     /// (FR-SEC-06). Use this overload to sign the rotation JWT with a key held in a non-extractable
-    /// boundary (HSM / KMS / keychain / <c>NetCrypto.IKeyStore</c>) — e.g.
-    /// <c>new JwsSigner(await keyStore.CreateSignerAsync(alias), kid)</c> — so the prior DID's signing
+    /// boundary (HSM / KMS / keychain / <c>NetCrypto.ICapableKeyStore</c>) — e.g.
+    /// <c>new JwsSigner(await keyStore.CreateSignerAsync(alias, info.InstanceId, KeyStoreAlgorithms.Ed25519), kid)</c>,
+    /// where <c>info</c> is the key's <c>StoredKeyInfo</c> from <c>keyStore.GetInfoAsync(alias)</c> — so the prior DID's signing
     /// scalar never leaves custody. The signer's <c>kid</c> MUST identify a key authorized under
     /// <paramref name="claims"/>.Iss <c>authentication</c>.
     /// </summary>

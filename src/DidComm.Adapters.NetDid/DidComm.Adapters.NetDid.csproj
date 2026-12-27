@@ -5,7 +5,7 @@
     <AssemblyName>DidComm.Adapters.NetDid</AssemblyName>
     <PackageId>DidComm.Adapters.NetDid</PackageId>
     <Version>$(DidCommVersion)</Version>
-    <Description>Optional adapter bridging NetDid.Core.IKeyStore to DidComm.ISecretsResolver (FR-SEC-04). See class XML doc for scope: only sign-side keys are surfaceable; encryption-side recipient privates require an extractable-secret store.</Description>
+    <Description>Optional adapter that serves DidComm's ISecretsResolver and IOpaqueKeyResolver from a NetCrypto key store (ICapableKeyStore): DIDComm messages are signed, encrypted and decrypted with keys that never leave the store (FR-SEC-04, FR-SEC-06).</Description>
   </PropertyGroup>
 
   <ItemGroup>

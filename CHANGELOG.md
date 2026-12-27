@@ -6,6 +6,290 @@ All notable changes to didcomm-dotnet are documented here. Format follows
 
 ## [Unreleased]
 
+### Security — restore works again: NetCrypto 2.0.0 clears GHSA-jhxf-6qff-p2jg (#146)
+
+- **`Microsoft.Bcl.Cryptography` now resolves to 10.0.16, not 10.0.2.** Through NetCrypto 1.7.1 the
+  dependency graph brought in 10.0.2, via `Microsoft.IdentityModel.Tokens`.
+  [GHSA-jhxf-6qff-p2jg](https://github.com/advisories/GHSA-jhxf-6qff-p2jg) (high, denial of
+  service) flags that version. `TreatWarningsAsErrors` turns NuGet audit's `NU1903` into an error,
+  so `dotnet restore` failed in every project of the solution, and the nightly live-interop run
+  failed with it. NetCrypto 2.0.0 depends on 10.0.16 directly.
+  `dotnet list package --vulnerable --include-transitive` now reports nothing.
+- **Run on .NET runtime 10.0.16 or later on the 10 line, or 11.0.1 or later on the 11 line.** The
+  same advisory covers the runtime's own `System.Text.Json` in .NET 10.0.0 to 10.0.15 and in
+  11.0.0, where crafted JSON can consume excessive CPU. didcomm parses untrusted JSON with the
+  runtime's copy, so only updating the runtime fixes that part. Republish self-contained
+  applications.
+
+### Changed — every dependency moves to its latest stable release, and `NetDidKeyStoreSecretsResolver` takes NetCrypto's `ICapableKeyStore` (breaking; the next release is 2.0.0, #146)
+
+The published packages now require **NetDid 5.0.0, NetCrypto 2.0.0, DataProofsDotnet.Jose 3.0.0,
+Microsoft.Extensions 10.0.16 and Polly 8.9.1**. NetCrypto 2.0.0 removes the key-store interface
+that `DidComm.Adapters.NetDid` took, so that package's constructor changes. That is the only
+breaking change to didcomm's public API, and the reason the next release is a major: 2.0.0, as the
+owner decided. Package validation against 1.5.1 reports that one constructor and nothing else. The
+one addition, `IEcdhKeyWithPublicKey`, is under Added below.
+
+**What breaks, and how to move over.**
+
+- **`new NetDidKeyStoreSecretsResolver(IKeyStore, …)` becomes
+  `new NetDidKeyStoreSecretsResolver(ICapableKeyStore, …)`.** NetCrypto 2.0.0 removes `IKeyStore`,
+  `InMemoryKeyStore` and `KeyStoreSigner`; `ICapableKeyStore` is its only key-store interface. The
+  `kidToAlias` mapping is unchanged. `DidComm.Adapters.NetDid` 1.5.1 or earlier still loads next to
+  NetCrypto 2.0.0, but throws `TypeLoadException` (`NetCrypto.IKeyStore`) the first time its
+  constructor is used, so move it to 2.0.0 with the rest.
+- **In your own code:** `InMemoryKeyStore` becomes `CapableInMemoryKeyStore` (still for tests and
+  development only). An import becomes
+  `using var material = TransferableKeyMaterial.FromKeyPair(pair);` then
+  `await store.ImportAsync(new KeyImportRequest(operationId, alias, material));`, with a fresh
+  `KeyOperationId` per import. Samples 02 (section Y) and 08 (section 2) show it. NetCrypto's 2.0.0
+  release notes map every removed member to its replacement.
+- **A kid over 512 UTF-8 bytes needs a short alias.** `CapableInMemoryKeyStore` refuses an alias
+  longer than 512 UTF-8 bytes when a key is generated or imported, and the removed
+  `InMemoryKeyStore` accepted one. A DIDComm kid may be up to 4,096 characters, and by default the
+  adapter uses the kid as the alias. If your kids can be that long, pass the adapter a stable, short
+  `kidToAlias` mapping, such as a hex SHA-256 of the kid, and store each key under its mapped alias.
+  The mapping must give the same alias for a kid every time, or a held key reads as not held. Check
+  your own store's limit too: it is the maximum input its Generate and Import capabilities
+  advertise.
+- **A store of your own** implements `ICapableKeyStore` and the three members NetCrypto 2.0.0 adds
+  to it (`SignDigestAsync`, `CreateSignerAsync(alias, instanceId, algorithm)`, `ListKeysAsync`).
+- **If you reference NetCrypto, NetDid or DataProofsDotnet directly**, move them to these versions
+  too. A lower direct pin fails restore with `NU1605`. Every DataProofsDotnet package you reference
+  moves to 3.0.0 together.
+
+**What the adapter does now.**
+
+- **Each handle is tied to one key.** Every lookup reads the alias's current key once and binds the
+  signer or key-agreement handle to that key's instance id. If the key is deleted and a new one
+  created under the same alias after the handle was resolved, the handle fails with
+  `KeyNotFoundException` instead of using the new key.
+- **The algorithm comes from the key's type.** Ed25519 signs with `ed25519`; P-256 and P-384 sign
+  with `es256-der` and `es384-der`, the DER the removed signer returned, which the JOSE layer
+  converts to the form a JWS carries, so signed output does not change; secp256k1 signs with
+  `es256k`. X25519 and the NIST curves, P-521 included, do key agreement with `ecdh-x25519`,
+  `ecdh-p256`, `ecdh-p384` and `ecdh-p521`. A P-521 key cannot sign a DIDComm message: the JOSE
+  layer has no ES512.
+- **A held key that cannot do what is asked fails as in 1.5.1.** Asked to sign with a P-521, X25519
+  or BLS key, `ResolveSignerAsync` throws `NotSupportedException` naming the key type (not the kid),
+  the exception 1.5.1 gave from DataProofsDotnet's JWS layer, now before the store is asked for a
+  signer. An Ed25519, secp256k1 or BLS key named as a JWE recipient gets a key-agreement handle on
+  its own curve, as in 1.5.1, so the message fails as for a key the store does not hold, after the
+  same single lookup; the handle now refuses to derive instead of asking the store.
+- **On receive, one store round trip fewer than 1.5.1.** One `ListKeysAsync` (which recipient kids
+  are held) and one `GetInfoAsync` for a held key's handle before the key agreement, and nothing
+  after the message opens. That holds when the lookup of the first held kid the message names
+  succeeds. Each lookup that fails adds one `GetInfoAsync`, for the next distinct held kid the
+  message names (see Fixed below). `ListKeysAsync` returns the metadata of every key in the store, so the
+  cost of that call grows with the number of keys the store holds. 1.5.1 made a second
+  `GetInfoAsync` there, to read the key's public half for the recipient check (#56). The handle now
+  carries that public key itself (`IEcdhKeyWithPublicKey`, under Added below), so the check reads it
+  from the key that decrypted. When no held key can be looked up, or the store fails while it uses
+  one, its own timeout reported as `TaskCanceledException` included, `UnpackAsync` ends as it does
+  for a receiver without the key (see Fixed below): a message no key opens gives the same
+  `CryptoException` any message that cannot be decrypted gives, and a malformed one the parser's own
+  error. Only your own cancellation surfaces as `OperationCanceledException`.
+
+**What a signed pack can now throw through the adapter.** Pack passes your store's exceptions
+through unchanged, as it did before, so `KeyStoreException.Error` and `RetryAfter` stay readable.
+
+- `KeyNotFoundException`, when the key was replaced after its handle was resolved (above).
+- `ArgumentException` with `ParamName` `data`, when the JWS signing input is longer than the store
+  advertises for the key's Sign capability. `CapableInMemoryKeyStore` advertises 1,048,576 bytes,
+  which a signed message reaches at a payload of about 786 KB. NetCrypto 1.x's store signer had no
+  such limit.
+- `CryptographicException`, when a store returns a NIST-curve signature that is not strict DER.
+  NetCrypto 2.0.0's store signer checks it before handing it back.
+
+**Input the new floors refuse.** Each was accepted before.
+
+- **Keys in a message or a DID document** (DataProofsDotnet 3.0.0 and NetCrypto 2.0.0): an EC JWK
+  whose `x` or `y` is not the curve's full coordinate width (RFC 7518 §6.2.1.2-3). That covers a
+  JWE's `epk`, an authcrypt sender's key, a JWS signer's key and the `from_prior` signer key the
+  prior DID's document publishes. Such a message fails to unpack: as `MalformedMessageException`
+  or `CryptoException`, or as `ConsistencyException` for `from_prior` (the rotation is not
+  authorized). An encoder that drops a coordinate's leading zero bytes produces such a JWK for about
+  1 key in 128 on P-256, P-384 and secp256k1, and about 3 in 4 on P-521; re-encode those keys with
+  full-width coordinates. An Ed25519 or X25519 `x` that is not 32 bytes (RFC 8037 §2) was already
+  refused, and still is.
+- **DIDs** (NetDid 5.0.0, which includes the never-published 4.1.0): a did:key or did:peer key in a
+  multibase other than base58-btc (`z`); a did:peer:2 identifier that is not in its canonical form
+  (a trailing separator, an empty element, a separator other than a dot, a key in another
+  multibase, a service block whose unused bits are set); and a `publicKeyJwk` with member names
+  that are equal ignoring case. Such a DID no longer resolves. A padded did:peer:2 service block
+  was already refused: `=` is not a DID character, so didcomm rejects that DID before resolving it.
+  NetDid 5.0.0 also refuses a did:webvh proof whose `created` or `expires` ends in a newline or
+  pads the year; that reaches you only if you add did:webvh to `UseNetDidResolver()`, whose default
+  registers did:key and did:peer.
+- **Unchanged for didcomm:** NetCrypto 2.0.0 verifies NIST-curve ECDSA only in strict DER, but a
+  received JWS is verified in its fixed-width form, which that rule does not touch. A secp256k1 key
+  in SEC1 hybrid form no longer verifies, but didcomm reads keys only from JWKs and Multikeys, which
+  never give that form.
+
+**Also changed.**
+
+- `UseNetDidResolver()` calls NetDid's `AddNetDid()`, which in 5.0.0 also registers NetCrypto's BBS
+  holder-binding services. didcomm uses none of them, and `ValidateOnBuild` still passes.
+- Build and test: `Microsoft.SourceLink.GitHub` 10.0.405, `Microsoft.NET.Test.Sdk` 18.13.0,
+  `xunit.runner.visualstudio` 4.0.2, `coverlet.collector` 10.1.1, `Microsoft.AspNetCore.TestHost`
+  10.0.16. `release.yml` moves to `actions/checkout@v7`, `setup-dotnet@v6`, `upload-artifact@v7` and
+  `download-artifact@v8`, which fails a download whose hash does not match.
+
+**Pins that stay behind, on purpose.**
+
+- **Microsoft.Extensions and `Microsoft.AspNetCore.TestHost` stay on 10.0.16**, not 11.0.1, as the
+  owner decided. TestHost 11 ships only for `net11.0`, and pinning the Extensions 11 packages would
+  move every consumer's Microsoft.Extensions graph onto the .NET 11 line from a `net10.0` library.
+  NetDid and NetCrypto stay on 10.0 as well.
+- **`Microsoft.SourceLink.GitHub` stays on 10.0.x**, the line of the .NET 10 SDK this repository
+  builds with.
+- **xunit stays on 2.9.3** (v2). Moving to xUnit v3 is its own change.
+- **BenchmarkDotNet stays on 0.15.8.** 0.16.0 exists only as a preview.
+- **The live-interop Python stack is unchanged.** `didcomm` 0.3.2 is already the latest
+  didcomm-python, and the other lines are its frozen dependencies.
+
+### Added — `IEcdhKeyWithPublicKey`: a key-agreement handle can say which public key it derives with (#146)
+
+`DidComm.Secrets.IEcdhKeyWithPublicKey` extends DataProofsDotnet's `IEcdhKey` with one property,
+`Jwk PublicKey`. It holds the public half of the key the handle derives with: `kty`, `crv`, `x`, and
+`y` on the EC curves, never `d`. After a message decrypts, unpack checks the recipient's DID
+document against that key before it reports `RecipientKeyBinding`. So the check compares the key
+that actually decrypted, and needs no second lookup. As the owner decided, the handle states its
+own public key, rather than unpack looking the key up again by its kid.
+
+- `NetDidKeyStoreSecretsResolver`'s key-agreement handles implement it. Keys an `ISecretsResolver`,
+  such as `InMemorySecretsResolver`, returns as private JWKs need nothing: unpack's own handle for
+  such a key answers the same check from the public half of the JWK it was built from, and a JWK
+  without one gets no binding (see Fixed below).
+- The handles of your own `IOpaqueKeyResolver` may implement it too. A handle that does not keeps
+  the earlier behavior: after decryption, unpack asks `FindAsync` for the kid again, one more lookup
+  (see Fixed below for what that can miss).
+- Unpack reads the key only after the message has decrypted. A held and an unheld recipient kid
+  still cost the same work before the key agreement.
+- Sample 08's mock KMS implements it, and its transcript shows the stated key and the binding.
+
+### Fixed — unpack failures that escaped as raw exceptions, or told a key holder from a stranger (#146)
+
+Found while testing the upgrade. Each starts from a received message; the first three can be caused
+by its sender alone.
+
+- **A `from_prior` signer key that cannot be read is refused as `ConsistencyException`.** didcomm
+  reads the prior DID's signing key out of its JWK itself, and the faults of that reading escaped
+  `UnpackAsync` raw, against FR-API-07: a P-256 `x` with its leading zero byte dropped
+  (`ArgumentException`, new with NetCrypto 2.0.0), and, on 1.5.1 too, a 31-byte Ed25519 `x`
+  (`MalformedJoseException`), a point off its curve (`CryptographicException`) and a P-521 key under
+  an `ES512` header (`NotSupportedException`). The termination form arrives without
+  authentication, and the prior DID's document is the sender's to publish.
+- **A `from_prior` whose prior DID cannot be looked up is refused as `ConsistencyException`.** A
+  fault of the DID resolver other than a typed `DidCommException` escaped raw:
+  `HttpRequestException` from a host that does not answer, or `TaskCanceledException` from the
+  resolver's own timeout while your token is live. It now comes out as `ConsistencyException` with
+  the fault as inner, and no DID or kid in the message. A typed failure, such as
+  `DidResolutionException` for a DID that does not resolve, keeps its type.
+- **A DID-document key published without its key members is skipped.** A `publicKeyJwk` on an EC
+  curve with no `y` gave `MalformedMessageException` at the signer and authcrypt-sender positions,
+  and on the `from_prior` path escaped raw as `MalformedJoseException`; one whose `kty` does not fit
+  its curve escaped there as `ArgumentException`. Such a method is now skipped, as one that cannot
+  be decoded already was: the message fails as for a key the document does not publish
+  (`CryptoException`, or `ConsistencyException` for `from_prior`).
+- **A key store's or resolver's own timeout is a fault, not a cancellation.** `UnpackAsync` let every
+  `OperationCanceledException` through, so a remote store or resolver reporting its own timeout as
+  `TaskCanceledException` escaped raw. On the JWE path only a holder reaches the store, so the raw
+  type also told a sender which keys the receiver holds. Unpack now decides by your token: only
+  your own cancellation surfaces as `OperationCanceledException`. Any other becomes the uniform
+  `CryptoException` ("JWE could not be decrypted.") on an encrypted layer, and
+  `MalformedMessageException` ("Malformed JWS.") on a signed one, like any other fault there. If you
+  retried an unpack on `TaskCanceledException`, look for it as the inner exception instead.
+- **A fault looking up a held recipient key reads like any undecryptable message.** The lookup of a
+  held recipient kid's key-agreement handle ran where an `ArgumentException` (a store refusing an
+  alias, say) became `MalformedMessageException`, which an unheld kid never gives. Every fault there
+  other than your own cancellation now ends the unpack as it ends for an unheld kid (see "A fault of
+  a held key no longer hides a malformed envelope" below): a message no key opens gives the same
+  `CryptoException`, with the fault as inner.
+- **A fault reading your own key after a message decrypts no longer fails the unpack.** Once a
+  message has decrypted, unpack reads the key that decrypted it, to decide whether to report
+  `RecipientKeyBinding`. On 1.5.1 too, a fault there escaped `UnpackAsync` raw, against FR-API-07,
+  with whatever type the store or resolver threw: `InvalidOperationException`,
+  `HttpRequestException`, or `TaskCanceledException` for its own timeout. Now the message opens as
+  it would without that evidence, with `RecipientKeyBinding` null. This applies whether the fault
+  comes from a key-agreement handle reading its public key (`IEcdhKeyWithPublicKey`) or from a
+  custom resolver looking the kid up again. Unpack never reports a binding it could not check, and
+  only your own cancellation still cancels the unpack.
+- **A DID resolver's fault while a decrypted message's keys are authorized is refused as
+  `ConsistencyException`.** After a message decrypts, unpack checks its keys against their DID
+  documents (FR-CONSIST-06). It checks the recipient key against your own document. With a key
+  service that does not implement `IDidKeyBindingService`, it also checks the sender and signer keys
+  against theirs. On 1.5.1 too, a fault of the resolver there escaped `UnpackAsync` raw:
+  `HttpRequestException` from a host that does not answer, or `TaskCanceledException` from the
+  resolver's own timeout, so the unpack ended as cancelled even with `CancellationToken.None`. Now
+  the message is refused: the key could not be authorized, so unpack throws `ConsistencyException`,
+  with the fault as inner and no DID or kid in the message. A fault never counts as authorized. A
+  typed failure, such as `DidResolutionException` for a DID that does not resolve, keeps its type,
+  and only your own cancellation cancels the unpack. Found in the review on PR #148.
+- **A key store that throws one of didcomm's own exceptions reads like any undecryptable message.**
+  The encrypted path let `CryptoException`, `ConsistencyException` and `MalformedMessageException`
+  through unchanged. So, on 1.5.1 too, a store that threw one while it agreed keys, such as
+  `CryptoException("key unavailable")`, reached the holder as it was. A sender to a kid the receiver
+  does not hold gets `CryptoException("JWE could not be decrypted.")`, so the difference told the
+  two apart. A custom key-agreement handle whose curve getter threw one did the same. Now a fault
+  of a held key, whatever its type, ends the unpack as it ends for a key that is not held: for such
+  a message, that same `CryptoException`, with the key's exception as inner. A
+  `CryptographicException` or `ArgumentException` from the key agreement already gave it, and still
+  carries the JOSE layer's own exception as inner, exactly as for a key that is not held: a hostile
+  peer key causes those for both. Found in the review on PR #148.
+- **A fault of a held key no longer hides a malformed envelope.** On 1.5.1 too, when the lookup of a
+  held recipient key failed, or a custom key-agreement handle could not report its curve, unpack
+  ended at once, before the JOSE parser had checked the rest of the envelope. So for an envelope the
+  parser refuses, a holder got `CryptoException("JWE could not be decrypted.")`, while a receiver
+  without the key got the parser's refusal: `MalformedMessageException` for an `apu` that is not
+  base64url or for a `crit` header, or `CryptoException` with the parser's own message for an `apv`
+  that does not match the recipients or for an authcrypt `apu` that is not its `skid`. On authcrypt
+  the holder also skipped the lookup of the sender's DID that a receiver without the key makes. Now
+  a failed lookup counts as a key that is not held: unpack decrypts with the next key you hold that
+  the message names, and when there is none, with the same throwaway decoy key a receiver without
+  the key uses. After a curve fault it uses that decoy. The parser runs every check and the sender
+  lookup, and the unpack ends exactly as it does for that receiver. A well-formed message no key
+  opens still fails as the uniform `CryptoException`, with the fault as inner, as it already did
+  after a fault of the key agreement. Only your own cancellation still cancels the unpack. Found in
+  the second review on PR #148.
+- **A message to two of your keys opens with the second when the store cannot hand over the
+  first.** A sender encrypts to every `keyAgreement` key you publish (FR-ENC-19), so either key
+  opens the message. When the lookup of the first failed, unpack failed the message; it now
+  decrypts once with the second, as a receiver without the first key does. A fault of the first
+  key's curve or key agreement still fails the message: that comes after decryption with the key
+  has begun, and moving on would mean decrypting again and, on authcrypt, looking up the sender's
+  DID again. Also, a key-agreement handle's curve is now read once per message. The parser reads it
+  several times and chooses the key by the first answer, so a custom handle whose curve failed or
+  changed after that first read failed the parser's curve checks on P-256, P-384 and P-521, with a
+  curve-mismatch message a receiver without the key never gets. Such a key now decrypts. Found
+  while checking the fix above. Each held kid is also looked up at most once per message, however
+  often the message names it: a message's recipient list comes from its sender and can repeat a
+  kid, and the change above first looked up a repeated kid again after its lookup failed, one more
+  store call per repeat. A repeated kid whose resolver gave no key-agreement handle was looked up
+  again on 1.5.1 too. Found in the third review on PR #148.
+
+### Fixed — the recipient key binding names the key that decrypted, even when the key under its kid is replaced during the unpack (FR-CONSIST-10, #146)
+
+Found while testing the upgrade. Before unpack reports `RecipientKeyBinding`, it checks that the
+recipient's DID document lists the local key. It used to find that local key by asking the secrets
+resolver for the recipient kid again, after decryption. Suppose a receiver replaced its key under
+that kid in between, say a rotation that landed while a message was being unpacked, and its DID
+document already listed the new key. It got a `RecipientKeyBinding` for the new key, which never
+decrypted the message.
+
+The check now reads the public key from the handle that decrypted (`IEcdhKeyWithPublicKey`, under
+Added above). The binding names that key, or is absent when the document lists another. A key
+replaced after decryption no longer changes the answer either way. This holds for
+`NetDidKeyStoreSecretsResolver` and for every resolver that returns private JWKs. Handles from a
+custom `IOpaqueKeyResolver` that do not implement the new interface keep the old check, and the
+old race, until they implement it.
+
+A private JWK may carry `crv` and `d` without `x`. Its handle decrypts, but the lookup that built it
+gave no public key. Unpack used to look the kid up again after decryption for such a key, so the
+race above stayed open for it. The review on PR #148 found this. Now the lookup made before
+decryption decides on its own: a JWK without its public half gets no binding, and the kid is not
+looked up again.
+
 ### Changed — the recipient client gets past messages that do not open: it remembers them, opens up to sixteen of a delivery at once with no time limit per message, reserves every unpack, says which failed items a host must leave queued (`PickupItem.Inconclusive`), and the live stream schedules with its own timers (FR-PICK-11, #111; epic #88)
 
 **`DidComm.Core`: sender and signer keys are resolved asynchronously and honour cancellation.**

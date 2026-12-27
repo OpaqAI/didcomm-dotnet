@@ -1551,3 +1551,113 @@ Format per entry:
   or `return` in it, not one row for each kind of key. Where the loop cannot call the parser's own
   early exits, ask the parser about the item alone, without the large part, and take its answer
   only as a refusal. See [[L-085]], [[L-086]].
+
+## L-088 — When a port turns an answer into `null`, follow what the caller does with `null`.
+
+- **Lesson:** Moving `NetDidKeyStoreSecretsResolver` onto NetCrypto 2.0.0, the first port returned
+  `null` for a held key that cannot do the operation (an Ed25519 key asked for key agreement, an
+  X25519 or P-521 key asked to sign). `null` means "not held" to `KeyOperationResolver`, which then
+  falls back to the extractable resolver. On receive that fallback was a second store lookup that
+  only a holder pays (a held-only round trip, L-026). On send it built a signer from a public-only
+  JWK and reported `MalformedMessageException: ... missing 'd'` for what was a key-type problem.
+  1.5.1 had answered both with the key itself.
+- **Why:** the port was checked against the resolver's own contract ("null when not held") and
+  not against its callers. A sentinel's meaning lives in the code that branches on it.
+- **How to apply:** before changing which inputs get `null`, an empty result or a default, read
+  every caller's branch on it and compare the old and new paths for the moved inputs, counting
+  round trips on the held path. Answer "held, but cannot do this" with a value that says so (a
+  handle on its own curve, or a typed refusal), not with "absent". See [[L-026]], [[L-090]].
+
+## L-089 — An upstream narrowing is checked wherever we convert keys ourselves, not only where the upstream parser runs.
+
+- **Lesson:** NetCrypto 2.0.0 refuses an EC JWK coordinate that is not full width. The plan listed
+  the positions to test at `UnpackAsync` (JWE `epk`, authcrypt sender key, JWS signer key), all of
+  them reached through DataProofs' parser, whose faults `EnvelopeReader` already maps. It left out
+  `FromPriorValidator`, the one place didcomm calls `JwkConversion.ExtractPublicKey` on a resolved
+  key itself, outside any mapping. An anonymous `from_prior` with a trimmed P-256 key then threw a
+  raw `ArgumentException` out of `UnpackAsync` (FR-API-07). The adversarial pass found it.
+- **Why:** the position list was built from where keys enter the envelope, not from where our code
+  calls the narrowed function.
+- **How to apply:** for each narrowed upstream function, grep our own callers
+  (`grep -rn "ExtractPublicKey\|ToPublicJwk\|FromMultikey\|\.Verify(" src`) and add each call site
+  as a position with a hostile case and a control. This extends [[L-048]] from parser positions to
+  our own conversions.
+
+## L-090 — Before writing "as in <release>", read that release's code.
+
+- **Lesson:** a fix commit's CHANGELOG said 1.5.1 "returned null" for a held key that cannot do key
+  agreement. 1.5.1 returned a handle on the key's own curve, after one lookup; the second lookup was
+  this branch's own regression. The sentence was corrected after `main` was read.
+- **Why:** a claim about earlier behaviour was inferred from the new code's shape instead of read
+  from the tag, and it would have told consumers a regression was old behaviour.
+- **How to apply:** for every "as before", "unchanged" or "as in X.Y.Z" in a CHANGELOG or doc,
+  `git show vX.Y.Z:<path>` the code it describes, or run the test against a clone of the tag, before
+  writing it. See [[L-051]], [[L-086]].
+
+## L-091 — A guarantee a PR writes down is checked on every path that reaches its boundary, not only the paths the PR changed.
+
+- **Lesson:** #146's CHANGELOG and PRD rows promised that a held key fails exactly as an unheld one,
+  that cancellation is decided by the caller's token, and that a recipient binding names the key that
+  decrypted. The review on PR #148 reproduced three paths that still broke those promises, all older
+  than the branch: a private JWK without `x` (re-read by kid), the authorization checks after decryption
+  (a resolver timeout surfacing as cancellation), and a store throwing its own DidComm exception
+  (passed through by the catch-all's type filter). Our internal passes had tested the paths the port
+  touched.
+- **Why:** the guarantee was scoped by the diff, but a reader takes it as a statement about the
+  boundary (`UnpackAsync`), whatever path the input takes.
+- **How to apply:** when a doc or CHANGELOG line states a guarantee at a boundary, list every path into
+  that boundary on the head (each `await` after the guarded region, each catch filter that exempts a
+  type, each input shape a handle can be built from) and test one hostile case per path before
+  writing the line, or scope the line to what was tested. See [[L-045]], [[L-052]], [[L-089]].
+
+## L-092 — A fault path matches the stranger's path only if it still runs every check the stranger's path runs.
+
+- **Lesson:** round 1 on PR #148 made every fault of a held key throw the stranger's exception type
+  and message, but the faults of the key lookup and of the handle's curve still *ended* the unpack
+  where they happened. The stranger's unpack goes on: the JOSE parser decodes `apv`/`apu`, checks
+  the header and asks for the authcrypt sender's key. So for a malformed envelope the holder got the
+  uniform decryption failure and the stranger got `MalformedMessageException`; for a header refusal,
+  the same type with another message; and on authcrypt the holder skipped a DID resolution. Our
+  parity tests used well-formed envelopes only, where both paths end in the same failure.
+- **Why:** parity is about how the whole operation ends, not about the exception thrown at the
+  fault. Exiting early with "the stranger's error" assumes the stranger's path ends in that error,
+  which holds only for inputs it would have accepted up to that point.
+- **How to apply:** on a fault that only a holder can reach, replace the faulting part with the
+  stranger's own (here: the decoy key) and let the operation run on, rather than throwing at the
+  fault. Test parity as a matrix: the same input in every key state against the absent-key state,
+  with inputs the later checks refuse (malformed, header-refused) as well as well-formed ones, and
+  count the outward calls (DID resolutions, store calls), not just the exception. Run it on more than
+  one curve and with more than one held key, and fault a getter on a later read as well as the first:
+  the adversarial pass found the third-party parser reads the curve up to three times per pass and
+  chooses the key by the first answer, and that a failed lookup of one held key blocked a message
+  another held key opens. See [[L-026]], [[L-077]], [[L-091]].
+
+## L-093 — A loop that makes an outward call for each identifier a peer sent consumes each distinct identifier once.
+
+- **Lesson:** round 2 on PR #148 let a failed lookup of a held recipient kid fall through to the
+  next kid the envelope names. The loop skipped a kid only when it was not held, so a kid the
+  sender listed twice was looked up twice, and with a store that timed out on it, each repeat added
+  one serial call to the remote store. The sender chooses how many repeats there are. On 1.5.1 the
+  same loop already asked again for a repeated kid whose resolver gave no handle.
+- **Why:** an envelope's recipient list is wire input. A rule like "walk the list and ask the store"
+  makes the store's call count a function of what the sender wrote, not of how many keys we hold.
+- **How to apply:** when a loop over wire-supplied identifiers makes an outward call (a store, a
+  resolver, the network), remove each identifier from the candidate set as it is reached, so a
+  repeat costs nothing, and test the call count with a repeated identifier in each outcome the call
+  can have (fails once, always fails, gives nothing usable). Keep the wire list itself unchanged for
+  what is reported. See [[L-026]], [[L-092]].
+
+## L-094 — A change that adds a path re-reads every count and outcome the docs state for the old one.
+
+- **Lesson:** round 2 on PR #148 added a fallback (when a held kid's lookup fails, the next held kid
+  is looked up) and left the adapter remarks, the CHANGELOG and FR-SEC-06 saying a receive makes
+  "one `GetInfoAsync` … and nothing more", and that a store fault surfaces "as the same
+  `CryptoException`". The first became true only on the first key's success; the second missed
+  that the fallback can now open the message and that a malformed envelope keeps the parser's
+  error.
+- **Why:** the docs were written for the path that existed. Adding a path doesn't change their
+  text, so nothing in the diff points at them.
+- **How to apply:** after adding a branch, a retry or a fallback, grep the docs and XML remarks for
+  the counts and outcomes of the code it changes ("one", "once", "nothing more", "the same
+  exception", "always") and re-check each against every path, including the new one. Write a count
+  together with the condition it holds under. See [[L-091]].

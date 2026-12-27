@@ -10,7 +10,7 @@ A .NET 10 implementation of **DIDComm Messaging v2.1** — the [DIF](https://ide
 
 > DIDComm gives two parties a way to exchange messages whose trust derives from control of DIDs rather than from CAs, IdPs, or transport-level TLS. It is message-based, asynchronous, simplex, and transport-agnostic.
 
-DID resolution is delegated to the sibling library [**NetDid**](https://github.com/moisesja/net-did) — didcomm-dotnet implements only the messaging layer (message model, JOSE envelopes, routing, threading, OOB, and the protocols defined directly in the spec).
+DID resolution is delegated to the sibling library [**NetDid**](https://github.com/OpaqAI/net-did) — didcomm-dotnet implements only the messaging layer (message model, JOSE envelopes, routing, threading, OOB, and the protocols defined directly in the spec).
 
 ## Quickstart
 
@@ -71,7 +71,7 @@ The 24 lines above are the body of [`samples/01-Quickstart`](samples/01-Quicksta
 ## Project status
 
 **Phases 0–6 complete.** The library has a public Pack / Unpack / Send
-surface (`DidCommClient`), DID resolution via [NetDid 4.0.0](https://github.com/moisesja/net-did),
+surface (`DidCommClient`), DID resolution via [NetDid 5.0.0](https://github.com/OpaqAI/net-did),
 a consumer-supplied `ISecretsResolver` contract, the three protective envelope
 shapes (signed / anoncrypt / authcrypt) and their legal compositions, addressing
 consistency including same-document key provenance, DID rotation via `from_prior`,
@@ -195,7 +195,7 @@ repo publishes.
 |---|---|
 | `DidComm.Core` | Message model; JWE/JWS envelopes; pack/unpack/send facade; `IDidKeyService` / `IDidKeyBindingService` + `NetDidKeyService` resolver adapter; `ISecretsResolver` contract; `from_prior` rotation; Routing Protocol 2.0 (forward wrapping + mediator processing + service-endpoint resolution); the built-in protocols and the dispatcher/observer seam; transport abstractions (`IDidCommTransport`, `ITransportRouter`); typed exception hierarchy |
 | `DidComm.Extensions.DependencyInjection` | `IServiceCollection.AddDidComm(b => b.UseNetDidResolver().UseSecretsResolver<T>().UseHttpTransport().UseWebSocketTransport().AddBuiltInProtocols().Configure(...))`; FR-SEC-02 fail-fast on missing registrations |
-| `DidComm.Adapters.NetDid` | Optional bridge from `NetDid.Core.IKeyStore` → `ISecretsResolver` (FR-SEC-04, SHOULD); documented scope (sign-side surface only — see class XML doc) |
+| `DidComm.Adapters.NetDid` | Optional bridge from a NetCrypto key store (`ICapableKeyStore`) → `ISecretsResolver` + `IOpaqueKeyResolver`: signs, encrypts and decrypts with keys that never leave the store (FR-SEC-04, FR-SEC-06, SHOULD) |
 | `DidComm.Transports.Http` | HTTPS sender (FR-TRN-04..08): `IHttpClientFactory`-backed POST, manual 307 follow + 301/308 refusal, Polly retry / circuit-breaker / timeout; direct connections only, unless you name a proxy in `TrustedProxy` (FR-TRN-13) |
 | `DidComm.Transports.WebSocket` | WebSocket sender (FR-TRN-09..11): one text message per packed envelope, per-endpoint pool, Polly exponential reconnect, lifecycle events; direct connections only, unless you name a proxy in `TrustedProxy` (FR-TRN-13); a per-message receive time limit on return-route session sockets, `MessageReceiveTimeout` (FR-TRN-14) |
 | `DidComm.AspNetCore` | Minimal-API extensions: `MapDidCommEndpoint` (HTTP receive, FR-TRN-07), `MapDidCommWebSocket` (WS receive with frame reassembly, FR-TRN-09/10), `MapDidCommOobEndpoint` (short-form OOB retrieval); `MaxReceiveBytes` ⇒ 413 / 1009 (FR-API-06); a per-message WebSocket receive time limit, `MessageReceiveTimeout` ⇒ 1008 (FR-TRN-14) |
@@ -307,7 +307,7 @@ app.MapDidCommWebSocket("/ws/didcomm",  async (unpacked, ct) => { /* host dispat
 | [`samples/05-WebSocketChat`](samples/05-WebSocketChat/) | Two agents over WebSocket: trust-ping, discover-features, chat, reconnect after drop |
 | [`samples/06-OutOfBand`](samples/06-OutOfBand/) | OOB invitation → URL/QR → decode → `pthid`-correlated response |
 | [`samples/07-ProblemsAndProtocols`](samples/07-ProblemsAndProtocols/) | Problem-report taxonomy, escalation, cascade guard, empty-ACK, custom `lets_do_lunch` handler |
-| [`samples/08-Extensibility`](samples/08-Extensibility/) | Custom (mock-KMS) secrets resolver, the net-did `IKeyStore` bridge, custom transport |
+| [`samples/08-Extensibility`](samples/08-Extensibility/) | Custom (mock-KMS) secrets resolver, the NetCrypto key-store bridge, custom transport |
 | [`samples/09-NetDidIntegration`](samples/09-NetDidIntegration/) | did:key / did:peer minting, Ed25519→X25519 derivation, the deliberate `did:web` rejection |
 | [`samples/10-ProfilesAndI18n`](samples/10-ProfilesAndI18n/) | `accept` profile negotiation and `lang`/`accept-lang` (the spec's chess example) |
 | [`samples/11-MediatedAgent`](samples/11-MediatedAgent/) | The full mediator service (`AddMediator()` + `MapDidCommMediator`) and a wallet that enrolls from its invitation, picks up over HTTP and live over WebSocket; a policy-driven `mediate-deny` |
@@ -371,7 +371,7 @@ didcomm-dotnet/
 ├── src/
 │   ├── DidComm.Core/                              # message model, envelopes, facade, resolution, secrets, rotation, routing, protocols, transport abstractions
 │   ├── DidComm.Extensions.DependencyInjection/    # services.AddDidComm(b => …)
-│   ├── DidComm.Adapters.NetDid/                   # optional NetDid.IKeyStore → ISecretsResolver bridge
+│   ├── DidComm.Adapters.NetDid/                   # optional NetCrypto key store → ISecretsResolver bridge
 │   ├── DidComm.Transports.Http/                   # Polly-backed HTTPS sender (FR-TRN-04..08)
 │   ├── DidComm.Transports.WebSocket/              # WebSocket sender with pool + reconnect (FR-TRN-09..11)
 │   ├── DidComm.AspNetCore/                        # MapDidCommEndpoint / MapDidCommWebSocket / MapDidCommOobEndpoint
@@ -424,7 +424,7 @@ This project follows the [Contributor Covenant](https://www.contributor-covenant
 
 ## Related projects
 
-- [**NetDid**](https://github.com/moisesja/net-did) — W3C DID Core 1.0 implementation; provides DID resolution to didcomm-dotnet
+- [**NetDid**](https://github.com/OpaqAI/net-did) — W3C DID Core 1.0 implementation; provides DID resolution to didcomm-dotnet
 - [**zcap-dotnet**](https://github.com/moisesja/zcap-dotnet) — Authorization Capabilities (ZCAP-LD) for .NET
 
 ## License

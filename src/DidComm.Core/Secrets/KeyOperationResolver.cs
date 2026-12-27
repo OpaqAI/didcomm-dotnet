@@ -45,29 +45,20 @@ internal sealed class KeyOperationResolver
     /// held or the resolver exposes no usable public coordinates.
     /// </summary>
     /// <remarks>
-    /// Used to prove that a key resolved from a DID document is the key this agent actually decrypted
-    /// with (#56) — an <see cref="IEcdhKey"/> handle is deliberately opaque (curve + derive only), so
-    /// the public half has to come from the resolver. The shipped keystore adapter answers this from
-    /// the store's public key without touching private material; a custom opaque resolver that
-    /// returns nothing here simply yields no recipient provenance, which is the honest outcome.
+    /// The fallback for proving that a key resolved from a DID document is the key this agent actually
+    /// decrypted with (#56). It is used only for a custom opaque handle that does not implement
+    /// <see cref="IEcdhKeyWithPublicKey"/>. The shipped key-store adapter's handles state their key,
+    /// and an extractable handle built here (<see cref="ExtractableEcdhKey"/>) carries the public half
+    /// of the JWK it was built from, or says it has none; neither is looked up again. This lookup reads
+    /// the key the kid names now, which can differ from the one that decrypted if the key changed in
+    /// between. A resolver that returns nothing here yields no recipient provenance, which is the
+    /// honest outcome.
     /// </remarks>
     public async Task<Jwk?> TryGetPublicIdentityAsync(string kid, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrEmpty(kid);
         var jwk = await _secrets.FindAsync(kid, ct).ConfigureAwait(false);
-        if (jwk is null || string.IsNullOrEmpty(jwk.Kty) || string.IsNullOrEmpty(jwk.Crv) || string.IsNullOrEmpty(jwk.X))
-            return null;
-
-        return new Jwk
-        {
-            Kty = jwk.Kty,
-            Crv = jwk.Crv,
-            X = jwk.X,
-            Y = jwk.Y,
-            Kid = jwk.Kid,
-            Alg = jwk.Alg,
-            Use = jwk.Use,
-        };
+        return jwk is null ? null : PublicPartOf(jwk);
     }
 
     /// <summary>
@@ -117,11 +108,65 @@ internal sealed class KeyOperationResolver
         try
         {
             // RawEcdhKey copies the scalar internally, so the decoded buffer can be wiped immediately.
-            return new RawEcdhKey(jwk.Crv, priv, _crypto);
+            var raw = new RawEcdhKey(jwk.Crv, priv, _crypto);
+            // The JWK just read is the only evidence of which key this handle derives with, so the
+            // handle carries its public half for the recipient provenance check. A JWK without its
+            // public members carries none, and then there is no binding: asking the resolver again
+            // after decryption would read whatever key the kid names by then, which need not be this one.
+            return new ExtractableEcdhKey(raw, PublicPartOf(jwk));
         }
         finally
         {
             CryptographicOperations.ZeroMemory(priv);
         }
+    }
+
+    /// <summary>
+    /// The public members of <paramref name="jwk"/> (never <c>d</c>), or <c>null</c> when it lacks
+    /// <c>kty</c>, <c>crv</c> or <c>x</c>.
+    /// </summary>
+    private static Jwk? PublicPartOf(Jwk jwk)
+    {
+        if (string.IsNullOrEmpty(jwk.Kty) || string.IsNullOrEmpty(jwk.Crv) || string.IsNullOrEmpty(jwk.X))
+            return null;
+
+        return new Jwk
+        {
+            Kty = jwk.Kty,
+            Crv = jwk.Crv,
+            X = jwk.X,
+            Y = jwk.Y,
+            Kid = jwk.Kid,
+            Alg = jwk.Alg,
+            Use = jwk.Use,
+        };
+    }
+
+    /// <summary>
+    /// The ECDH handle for an extractable key, with the public half of the private JWK it was built
+    /// from. The recipient provenance check reads <see cref="PublicKey"/> and never looks the kid up
+    /// again, so the binding can only describe the key that derives.
+    /// </summary>
+    internal sealed class ExtractableEcdhKey : IEcdhKey
+    {
+        private readonly RawEcdhKey _inner;
+
+        public ExtractableEcdhKey(RawEcdhKey inner, Jwk? publicKey)
+        {
+            _inner = inner;
+            PublicKey = publicKey;
+        }
+
+        public string Crv => _inner.Crv;
+
+        /// <summary>
+        /// The public members of the private JWK this handle was built from, or <c>null</c> when that
+        /// JWK lacked <c>kty</c>, <c>crv</c> or <c>x</c>: then nothing proves which key derives, and
+        /// the message carries no recipient binding.
+        /// </summary>
+        public Jwk? PublicKey { get; }
+
+        public ValueTask<byte[]> DeriveAsync(ReadOnlyMemory<byte> peerPublicKey, CancellationToken ct = default)
+            => _inner.DeriveAsync(peerPublicKey, ct);
     }
 }
