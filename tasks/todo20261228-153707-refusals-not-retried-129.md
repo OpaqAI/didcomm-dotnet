@@ -94,13 +94,13 @@ direct-push and guard tests passed there except one, listed under Tests.
 
 ## Files
 
-- [ ] `src/DidComm.Transports.Http/HttpResiliencePipelineFactory.cs`: the shared predicate, class docs.
-- [ ] `src/DidComm.Transports.Http/TrustedProxyRoute.cs` and
+- [x] `src/DidComm.Transports.Http/HttpResiliencePipelineFactory.cs`: the shared predicate, class docs.
+- [x] `src/DidComm.Transports.Http/TrustedProxyRoute.cs` and
       `src/DidComm.Transports.WebSocket/TrustedProxyRoute.cs`: `IsRefusal`.
-- [ ] `src/DidComm.Transports.WebSocket/WebSocketDidCommTransport.cs`: `ConnectPinnedAsync` and the comments
+- [x] `src/DidComm.Transports.WebSocket/WebSocketDidCommTransport.cs`: `ConnectPinnedAsync` and the comments
       on `FatalSendException` and the retry predicate.
-- [ ] `src/DidComm.Core/Transports/OutboundEndpointGuard.cs`: `ConnectAsync`, its docs.
-- [ ] XML docs only: `HttpTransportOptions` (`MaxRetryAttempts`, `TrustedProxy`) and
+- [x] `src/DidComm.Core/Transports/OutboundEndpointGuard.cs`: `ConnectAsync`, its docs.
+- [x] XML docs only: `HttpTransportOptions` (`MaxRetryAttempts`, `TrustedProxy`) and
       `WebSocketTransportOptions` (`TrustedProxy`).
 
 `HttpDidCommTransport.cs` does not change. The `CircuitBreaker*` option docs belong to #131.
@@ -111,22 +111,35 @@ New HTTP tests go in a new file, `Transports/HttpTransportRefusalTests.cs`. They
 that a later send goes out. They don't pin the exception type (#132) or a shared breaker (#131): where a
 breaker has to be open, the blocked send goes to the same destination.
 
-| Test | Proves | Mutation that turns it red |
-|---|---|---|
-| [ ] Tunnel refused with `403` / `407` (`http` proxy; `403` also through `https`) | one `CONNECT` per send with 3 retries set; a later send is accepted with threshold 2 | drop `TrustedProxyRoute.IsRefusal` from the predicate |
-| [ ] Tunnel answered `408`, `502`, `503`, `504` | still retried; the next send to that destination is blocked | treat every `ProxyTunnelError` as a refusal |
-| [ ] `CONNECT` answer against forwarded answer, over a range of statuses | same number of attempts for the same status | change either rule alone |
-| [ ] Refused at connect: private literal, `localhost`, a `307` hop, a bypassed destination | one attempt at the refused address, a later send is accepted | drop the `TransportException` check |
-| [ ] Host name of 312 characters | one attempt, a later send is accepted | revert `ConnectAsync` |
-| [ ] Name that does not resolve, refused connection, unreachable proxy | still retried and counted | treat any `HttpRequestException` with an inner exception as a refusal |
-| [ ] SOCKS5 reply 2 | the documented limit: still retried | treat a tunnel error without a status as a refusal |
-| [ ] `ClassificationAndLeakProbes.Http_connect_time_refusal_is_not_retried` | skipped since the proxy change because of this gap; **runs again** | drop the `TransportException` check |
-| [ ] WebSocket, proxy answers `403` / `407`, ws and wss, pooled and return-route session socket | one `CONNECT`; after the proxy starts to accept, the next send is delivered | drop the new branch in `ConnectPinnedAsync` |
-| [ ] WebSocket, 312-character host name | one socket | revert `ConnectAsync` |
-| [ ] `TrustedProxyRouteDriftTests`: both copies classify each status alike | the two copies stay equal | change one copy |
-| [ ] `OutboundEndpointGuardLookupRefusalTests`: `ConnectAsync` with such a name | `TransportException` that names no host | revert `ConnectAsync` |
+The first eleven rows are in `HttpTransportRefusalTests`. Settings: three retries and a breaker
+threshold of four, so one transient failure makes four attempts and opens the breaker, and the next send to
+the same destination makes none. "Before" is the unchanged source. Each mutation was built, tested,
+reverted and rebuilt; the suite was green after the last revert.
 
-- [ ] **One existing test changes its expectation.**
+| Test | Proves | Before | Mutation that turns it red (run) |
+|---|---|---|---|
+| [x] `A_tunnel_the_proxy_refuses_is_tried_once_and_not_counted` (`403`, `407`; `403` through an `https` proxy) | one `CONNECT` for each of five sends; another destination is reached | fails | the predicate ignores the proxy's refusal; only the breaker counts it; only the retry repeats it |
+| [x] `A_tunnel_the_proxy_could_not_open_is_retried_and_counted` (`408`, `502`, `503`, `504`) | four attempts, then the breaker is open | passes | every tunnel answer is a refusal; the breaker counts nothing |
+| [x] `The_proxys_answer_to_a_CONNECT_is_judged_like_an_answer_to_the_request_itself` (14 statuses) | same number of attempts for the same status | fails (9) | either rule changed alone |
+| [x] `A_socks_proxys_refusal_is_retried_and_counted_the_documented_limit` | the documented limit | passes | a tunnel error without a status is a refusal |
+| [x] `An_address_refused_when_the_connection_opens_is_tried_once_and_not_counted` (private literal, `localhost`) | one attempt for each of five sends; another destination is reached | fails | the predicate ignores the check's refusal |
+| [x] `A_bypassed_destination_refused_when_the_connection_opens_is_tried_once_and_not_counted` | the same, past the proxy | fails | the same |
+| [x] `A_307_to_a_refused_address_is_followed_once` | the redirect, then one attempt | fails | the same |
+| [x] `A_host_name_no_lookup_takes_is_tried_once_and_not_counted` (312 characters) | one attempt for each of five sends | fails | `ConnectAsync` lets `ArgumentException` out |
+| [x] `A_refused_connection_…`, `An_unreachable_proxy_…`, `A_name_that_does_not_resolve_is_retried_and_counted` | still transient | pass | any inner exception is a refusal; the breaker counts nothing |
+| [x] `An_attempt_that_runs_out_of_time_is_retried_and_counted` | the rewritten predicate keeps the timeout | passes | a rejected timeout is not transient |
+| [x] `An_attempt_the_client_itself_cancels_is_retried` | the retry keeps `TaskCanceledException` | passes | the retry ignores it |
+| [x] `ClassificationAndLeakProbes.Http_connect_time_refusal_is_not_retried` | skipped since the proxy change because of this gap; runs again | fails | the predicate ignores the check's refusal |
+| [x] `WebSocketTrustedProxyTests.A_destination_the_proxy_refuses_ends_the_send_on_the_first_attempt` (ws, wss, `407`, session socket) | one `CONNECT`, one socket | fails | the new branch in `ConnectPinnedAsync` never applies |
+| [x] `WebSocketTrustedProxyTests.After_the_proxy_refused_a_destination_the_next_send_asks_it_again` | a refusal ends one send, not the endpoint | passes | none: a guard on behaviour that did not change |
+| [x] `WebSocketTransportBehaviorTests.A_host_name_no_lookup_takes_fails_fast_instead_of_burning_the_reconnect_budget` | one socket | fails (shown by the mutation) | `ConnectAsync` lets `ArgumentException` out |
+| [x] `TrustedProxyRouteDriftTests.Both_copies_tell_the_proxys_refusal_from_a_failure_identically` (18 cases) | the two copies stay equal | does not compile | one copy changed |
+| [x] `OutboundEndpointGuardLookupRefusalTests.ConnectAsync_refuses_a_name_the_lookup_cannot_take_like_Validate_does` | `TransportException` that names no host | fails | `ConnectAsync` lets `ArgumentException` out |
+
+The two tests for the timeout and `TaskCanceledException` were not in the approved plan. The predicate that
+handles them was rewritten and nothing covered them: both mutations stayed green until the tests were added.
+
+- [x] **One existing test changes its expectation.**
       `WebSocketTrustedProxyTests.Reconnects_go_through_the_named_proxy_like_first_connects` answers `403`
       and says "a proxy's refusal is transient". It moves to `502`, which keeps what its name claims. That
       line was the implementers' choice in the proxy change (`todo20261117-212708-transport-explicit-proxy.md`,
@@ -134,33 +147,17 @@ breaker has to be open, the blocked send goes to the same destination.
 
 ## Docs
 
-- [ ] PRD FR-TRN-08: a refusal is tried once and not counted; how a proxy's status is judged; the SOCKS
+- [x] PRD FR-TRN-08: a refusal is tried once and not counted; how a proxy's status is judged; the SOCKS
       limit; the acceptance column names the new tests.
-- [ ] PRD FR-TRN-13: "a refusal is never retried" also covers the connect-time check and the proxy's answer.
-- [ ] `docs/codebase-architecture.md`, "Outbound connections and the trusted proxy": the last known limit
+- [x] PRD FR-TRN-13: "a refusal is never retried" also covers the connect-time check and the proxy's answer.
+- [x] `docs/codebase-architecture.md`, "Outbound connections and the trusted proxy": the last known limit
       (a connect-time refusal is retried and counted) is replaced by the rule and the limits above.
-- [ ] `CHANGELOG.md`, one entry under `[Unreleased]`. Draft:
-
-  > ### Fixed — Transports: a refused destination is tried once and does not trip the circuit breaker (#129)
-  >
-  > - **Before**, a destination that was refused on principle was treated like a network failure. The HTTP
-  >   transport retried it and counted each attempt, so a few sends to it could open the circuit breaker.
-  > - **Now** the send fails on the first attempt and is not counted, when the outbound endpoint check
-  >   refuses the address as the connection opens, or when your `TrustedProxy` answers the `CONNECT` with a
-  >   status such as `403` or `407`. The WebSocket transport no longer spends its reconnect attempts on such
-  >   an answer either.
-  > - **Still retried and counted:** a `5xx` or `408` from the proxy, a proxy that can't be reached, a name
-  >   that does not resolve, a refused connection. A SOCKS proxy's refusal is too, because .NET does not
-  >   tell it apart from the proxy's other failures.
-  > - `OutboundEndpointGuard.ConnectAsync` refuses a host name the lookup can't take (over 255 characters)
-  >   with `TransportException`, as `Validate` does. It threw `ArgumentOutOfRangeException`.
-  >
-  > Nothing to change in your code.
+- [x] `CHANGELOG.md`, one entry under `[Unreleased]`.
 
 ## Public API
 
 No member is added, removed or changed. One published method throws a different type for one input
-(`OutboundEndpointGuard.ConnectAsync`, last CHANGELOG bullet).
+(`OutboundEndpointGuard.ConnectAsync`, a host name longer than 255 characters).
 
 ## Spec
 
@@ -178,7 +175,7 @@ the caller's choice, as for any `4xx` today.
 
 ## Verification
 
-- [ ] Each new test fails on `f2cb596` (or under its mutation) and passes after.
+- [x] Each test of a refusal fails on `f2cb596` or under its mutation, and passes after.
 - [ ] QA pass, then one adversarial pass.
 - [ ] Local gate: Release build with warnings as errors, full test suite, pack with package validation
       against 1.5.1.

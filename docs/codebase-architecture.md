@@ -113,7 +113,8 @@ that every grantee references its granter directly (pack pins direct references 
   `HttpClient.DefaultProxy` or each proxy variable, in the non-parallel `DefaultProxyCollection`,
   and fail on the code before the fix; `HttpTransportTrustedProxyTests` and
   `WebSocketTrustedProxyTests` cover the named proxy; `TrustedProxyRouteDriftTests` keeps the two
-  copies of `TrustedProxyRoute` identical; `Adversarial/` holds the red team's probes),
+  copies of `TrustedProxyRoute` identical; `Adversarial/` holds the red team's probes;
+  `Transports/HttpTransportRefusalTests` counts the attempts at a refused destination),
   `Mediator/Client` (the recipient-side client against that mediator, through
   `MediatorClientHarness`: enrolment `MediatorClientEnrolmentTests`, pickup over HTTP and WebSocket
   `PickupClientHttpEndToEndTests` and `PickupClientWebSocketEndToEndTests`, re-wrapped deliveries
@@ -613,11 +614,29 @@ directly, and a proxy carries their connections only when the host names one.
   handler) `301`, `302` and `308` are followed and no address is checked when a connection opens.
   The transport's XML docs say so; the mediator's direct push checks the client's primary handler
   at start-up for this reason ("The sender" under `PushDispatcher`).
+- **A refusal is tried once (#129).** Two refusals happen while a connection opens, so they reach the
+  resilience code as .NET's own failure types. Both are recognised by type and status, never by message
+  text, and another attempt is not made:
+  - *The connect-time check's.* `OutboundEndpointGuard.ConnectAsync` throws a `TransportException` (no
+    allowed address, or a name the lookup cannot take), and the handler wraps it in an
+    `HttpRequestException`. A name that does not resolve and a failed connection are a
+    `SocketException` and stay transient.
+  - *The proxy's.* The handler throws an `HttpRequestException` with
+    `HttpRequestError.ProxyTunnelError` and the status the proxy gave its `CONNECT`.
+    `TrustedProxyRoute.IsRefusal` judges that status as a destination's is judged: a `5xx` or a `408` is
+    transient, any other is final. A forwarded http request needs no rule: the proxy's answer is the
+    response.
+  - *HTTP.* `HttpResiliencePipelineFactory.IsTransient` is the one predicate behind the retry and the
+    circuit breaker, so a refusal is neither retried nor counted. (The retry also repeats a
+    `TaskCanceledException`.) Polly has no neutral outcome: what the breaker does not count as a
+    failure is a good answer to it, as a destination's `403` is.
+  - *WebSocket.* `ConnectPinnedAsync` turns both into a `FatalSendException`, which the reconnect
+    pipeline does not handle; the caller gets a `TransportException`.
 - **Known limits.** One named proxy per transport: no PAC/WPAD, no proxy per destination, no
-  failover (a `BypassList` can send some destinations direct, guarded). An HTTP connect-time refusal on a direct
-  connection (including a bypassed destination) still reaches the resilience pipeline as
-  `HttpRequestException`, so it is retried and counted by the shared breaker, as before (a
-  follow-up candidate on #88).
+  failover (a `BypassList` can send some destinations direct, guarded). A SOCKS proxy's refusal is
+  retried, and over HTTP counted by the circuit breaker: .NET reports every SOCKS failure alike, with
+  the reply code only in the message text. So is the refusal of a proxy that answers with a `5xx` or
+  closes the connection, which is what an outage looks like.
 
 ## Mediator routing core (Phase 7, #90)
 

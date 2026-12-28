@@ -6,6 +6,22 @@ All notable changes to didcomm-dotnet are documented here. Format follows
 
 ## [Unreleased]
 
+### Fixed — Transports: a refused destination is tried once and does not trip the circuit breaker (#129)
+
+- **Before**, the HTTP transport treated a refused destination like a network failure. It retried it and
+  counted each attempt, so a few sends to it could open the circuit breaker.
+- **Now** the send fails on the first attempt and is not counted, when the outbound endpoint check
+  refuses the address as the connection opens, or when your `TrustedProxy` answers the `CONNECT` with a
+  status such as `403` or `407`. The WebSocket transport no longer spends its reconnect attempts on such
+  an answer from the proxy either.
+- **Still retried and counted:** a `5xx` or a `408` from the proxy, a proxy that can't be reached, a name
+  that does not resolve, a refused connection. A SOCKS proxy's refusal is too, because .NET does not
+  tell it apart from the proxy's other failures.
+- **`OutboundEndpointGuard.ConnectAsync`** refuses a host name longer than 255 characters with a
+  `TransportException`, as `Validate` does. It threw an `ArgumentOutOfRangeException`.
+
+You don't need to change anything, unless you call `ConnectAsync` yourself and catch that exception.
+
 ### Security — restore works again: NetCrypto 2.0.0 clears GHSA-jhxf-6qff-p2jg (#146)
 
 - **`Microsoft.Bcl.Cryptography` now resolves to 10.0.16, not 10.0.2.** Through NetCrypto 1.7.1 the
