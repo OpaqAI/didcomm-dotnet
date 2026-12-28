@@ -127,7 +127,7 @@ public sealed class PickupClientLiveRobustnessQa2Tests
         // Asking for the next item acknowledges m1 on a fresh socket; the next cycle re-arms and drains m2.
         var next = stream.MoveNextAsync().AsTask();
         await Qa2.StoreHoldsAsync(mediator, 1, "m1 was acknowledged");
-        await Qa2.StreamIdleAsync(harness, time);
+        await Qa2.StreamIdleAfterAcknowledgingAsync(harness, time, Poll);
         next.IsCompleted.Should().BeFalse();
         time.Advance(Poll);
         (await PickupE2E.Within(next)).Should().BeTrue("the periodic cycle re-armed live mode and drained what waited");
@@ -172,7 +172,7 @@ public sealed class PickupClientLiveRobustnessQa2Tests
         Qa2.MessageCount(mediator).Should().Be(1);
 
         // After the lease and at the next cycle, m1 comes back: acknowledged again, not yielded.
-        await Qa2.StreamIdleAsync(harness, time);
+        await Qa2.StreamIdleAfterAcknowledgingAsync(harness, time, Poll);
         mediator.Clock.Advance(TimeSpan.FromSeconds(61));
         time.Advance(Poll);
         await MediatorTestServer.WaitUntilAsync(() => store.Acks.Count == 2, "the repeat was acknowledged");
