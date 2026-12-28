@@ -1720,6 +1720,24 @@ Format per entry:
   status can change after the 202 was sent, and found five more lost messages. A server has modes: run each,
   or name the one that was run.
 
+## L-100 — A type that others can throw is not a mark: whoever makes the refusal says so on it.
+
+- **Lesson:** the first review of PR #152 found that a host's own connect callback lost its retries. The
+  new rule read every `TransportException` inside .NET's wrapper as a refusal by our outbound check. That
+  type is public, and a host throws it for a fault that passes ("Relay unavailable", 503).
+- **Why:** the plan said "nothing else in the connect path throws that type". That was true of our callback,
+  and a host can replace it. QA had found the case, and I kept it because a host that uses the public guard
+  there gets the right answer. That showed the rule was right for one kind of host. It did not show that it
+  was right for the other, who had retries before the change and lost them.
+- **How to apply:** when a rule treats a failure as final, let the place that decides it put a mark on it,
+  and check the mark. For each extension point on the path (callback, handler, delegate), ask what a host
+  can throw there. When a finding says "this now also catches X", compare X with the base first: if X worked
+  before, it is a regression, whatever else the rule gets right. See [[L-051]], [[L-077]].
+- **And in the second review of the same PR, L-098 again, in a test:** the stand-in proxy counted a responder that
+  had returned as an answer. I had proved it with a responder that was missing and one that threw, not with one
+  that returned without writing. A test about an answer checks the answer: what was written, recorded after
+  the write, and what the client got. Its mutation is to delete that write. See [[L-098]].
+
 ## L-102 — A test that throws the exception a state would cause pins the guess, not the state.
 
 - **Lesson:** the first review of PR #153 found that one passing `ObjectDisposedException` under one HTTP

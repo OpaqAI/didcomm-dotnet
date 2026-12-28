@@ -1389,12 +1389,14 @@ public sealed class WebSocketDidCommTransport : IDidCommTransport, IAsyncDisposa
     }
 
     /// <summary>
-    /// Connect through the SSRF-pinning invoker and reclassify the guard's refusal as fatal.
+    /// Connect through the SSRF-pinning invoker and reclassify a refusal, the guard's or the
+    /// <see cref="WebSocketTransportOptions.TrustedProxy"/>'s own (#129), as fatal.
     /// <see cref="ClientWebSocket"/> wraps every ConnectCallback failure in a retriable
     /// <see cref="WebSocketException"/> (via <see cref="HttpRequestException"/>), so without this
     /// unwrap an endpoint that resolves only to private addresses would burn the whole exponential
     /// backoff budget while holding the endpoint's send gate — the refusal is deterministic and
-    /// must fail the send on the attempt it arrives (issue #72). Every other connect failure keeps
+    /// must fail the send on the attempt it arrives (issue #72). A proxy that answers the tunnel
+    /// request with a refusal gives the same answer each time too. Every other connect failure keeps
     /// its shape and classification.
     /// </summary>
     /// <param name="socket">The socket to connect.</param>
@@ -1413,7 +1415,11 @@ public sealed class WebSocketDidCommTransport : IDidCommTransport, IAsyncDisposa
                 if (inner is GuardRefusalException refusal)
                     throw new FatalSendException(
                         refusal.Cause,
-                        "every address the endpoint resolves to is private or reserved (SSRF defense)");
+                        "the outbound endpoint check refused the destination (SSRF defense)");
+                if (inner is HttpRequestException tunnel && TrustedProxyRoute.IsRefusal(tunnel))
+                    throw new FatalSendException(
+                        new TransportException("The TrustedProxy refused to open a tunnel to the destination.", ex, httpStatusCode: null, scheme: endpoint.Scheme),
+                        "the TrustedProxy refused the destination");
             }
             throw;
         }
@@ -1557,8 +1563,8 @@ public sealed class WebSocketDidCommTransport : IDidCommTransport, IAsyncDisposa
                 // a peer that closed mid-handshake may well answer the next attempt, so failing to
                 // establish the session is a connection failure like any other and must consume the
                 // same reconnect budget. Permanently fatal failures — the peer named a STOMP
-                // version we do not speak, or the connect-time SSRF guard refused every address the
-                // endpoint resolves to — arrive as FatalSendException, which is absent from this
+                // version we do not speak, or the connect-time SSRF guard or the TrustedProxy refused
+                // the destination — arrive as FatalSendException, which is absent from this
                 // list precisely so they are never retried. Invariant: the two non-retryable
                 // TransportException sources — the scheme refusal and the pre-send SSRF check in
                 // SendAsync — are thrown BEFORE the pipeline executes, so a pre-pipeline refusal is
@@ -2255,7 +2261,7 @@ public sealed class WebSocketDidCommTransport : IDidCommTransport, IAsyncDisposa
 
     /// <summary>
     /// A send failure that no reconnect can fix — the peer named a STOMP version we do not speak,
-    /// or the connect-time SSRF guard refused every address the endpoint resolves to. Deliberately
+    /// or the connect-time SSRF guard or the TrustedProxy refused the destination. Deliberately
     /// NOT a <see cref="TransportException"/>: the retry predicate handles that type, and this one
     /// must never be retried. The classified failure travels as
     /// <see cref="Exception.InnerException"/> and is what the caller finally sees;

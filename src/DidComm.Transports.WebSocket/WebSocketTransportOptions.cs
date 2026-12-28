@@ -124,6 +124,13 @@ public sealed class WebSocketTransportOptions
     /// only IP literals are checked here.
     /// </para>
     /// <para>
+    /// <b>When your proxy refuses a destination</b>, the send fails on the first attempt and no reconnect
+    /// is tried. A refusal is a status such as <c>403</c>, or <c>407</c> when the proxy does not accept
+    /// the <see cref="System.Net.WebProxy.Credentials"/>. A 5xx, a 408 and a proxy that can't be reached
+    /// are failures: they use the reconnect attempts. So does a SOCKS proxy's refusal, which .NET does
+    /// not tell from the proxy's other failures.
+    /// </para>
+    /// <para>
     /// <b>The proxy itself</b> is your explicit choice, so its own address is never refused, even
     /// on a private or loopback network; don't add it to
     /// <see cref="Transports.OutboundEndpointPolicy.AllowedHosts"/> (that would also allow it as a
