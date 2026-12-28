@@ -145,7 +145,9 @@ public sealed class HttpDidCommTransport : IDidCommTransport
     /// is not allowed; the outbound guard refused the destination (the guard's own exception); or the
     /// request got no answer, because the circuit breaker is open, no answer came in time, the
     /// connection failed or a handler of the host, or the factory that builds it, threw. In that last
-    /// case the original exception is the <see cref="Exception.InnerException"/>.
+    /// case the original exception is the <see cref="Exception.InnerException"/>, and the endpoint may have
+    /// received the message all the same. An open breaker fails at once, so wait before the next try:
+    /// <see cref="BrokenCircuitException.RetryAfter"/> on the exception inside, when set, says how long.
     /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the endpoint answered, or while a returned body was read. Whatever else the send failed with at that point is the <see cref="Exception.InnerException"/>.</exception>
     /// <exception cref="FormatException"><see cref="TransportRequest.MediaType"/> is not a media type; nothing was sent.</exception>
@@ -269,17 +271,11 @@ public sealed class HttpDidCommTransport : IDidCommTransport
         if (ex is TransportException or ObjectDisposedException)
             return null;
 
-        // The guard's refusal at connect time arrives inside an HttpRequestException. It is looked for
-        // nowhere else: an open breaker carries its last failure, which can be about another host. One
-        // with a status is not the guard's.
-        if (ex is HttpRequestException)
-        {
-            for (var inner = ex.InnerException; inner is not null; inner = inner.InnerException)
-            {
-                if (inner is TransportException { HttpStatusCode: null } refusal)
-                    return refusal;
-            }
-        }
+        // The guard's refusal at connect time arrives directly inside an HttpRequestException. It is
+        // looked for nowhere else: an open breaker, ours or the host's, carries its last failure, which
+        // can be about another host. One with a status is not the guard's.
+        if (ex is HttpRequestException { InnerException: TransportException { HttpStatusCode: null } refusal })
+            return refusal;
 
         var message = ex switch
         {

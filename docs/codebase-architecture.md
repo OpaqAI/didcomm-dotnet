@@ -561,7 +561,7 @@ mediator service section.
    outside the resilience pipeline, so what is retried and counted by the breaker is decided on the
    original.
    The guard's refusal at connect time is handed on as the guard's own `TransportException`; it is
-   looked for only inside an `HttpRequestException`, because an open breaker carries its last
+   looked for only directly inside an `HttpRequestException`, because an open breaker carries its last
    failure, which can be about another host. When the caller's token is cancelled, a failure before the
    answer, or while a returned body is read, is an `OperationCanceledException` whatever type it had;
    an answer that is already there still counts. Over WebSocket the same holds from the first attempt

@@ -232,6 +232,11 @@ Ours, inside the approved scope:
   line also names the innermost type.
 - **The guard's refusal keeps its stack trace** (`ExceptionDispatchInfo`), and the WebSocket clause puts the
   classified `TransportException` inside the cancellation, never its private `FatalSendException`.
+- **The guard's refusal is taken only when it is the direct inner exception.** The adversarial pass showed
+  that a host's own breaker reporting as `HttpRequestException` could still hand out the refusal of another
+  host from deeper in the chain.
+- **Two warnings for hosts that retry**, in the CHANGELOG and one in the `SendAsync` docs too: an open breaker
+  fails at once, so a loop needs a delay; and a failure without a status may still have been delivered.
 - **`tools/interop-live`**: three expectations of the mediator leg matched an outer `HttpRequestException`;
   they now match the `TransportException` with the original inside.
 - **The WebSocket cancellation was seen with a real `ClientWebSocket` too**, when the peer fails the

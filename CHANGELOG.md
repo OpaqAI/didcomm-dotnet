@@ -16,6 +16,11 @@ send still compiles but no longer matches: catch `TransportException` and look a
 own cancellation is still an `OperationCanceledException`, and a send after the service container is
 disposed is still an `ObjectDisposedException`.
 
+**If you retry on `TransportException`:** an open breaker fails at once, so a loop without a delay of its
+own spins until the breaker closes. Wait between tries; `RetryAfter` on the `BrokenCircuitException` inside,
+when it is set, says how long. And a failure without a status does not mean the message was not delivered: the endpoint may
+have received it before the time ran out or the connection dropped, so send it again with the same `id`.
+
 - **The outbound guard's refusal of a connection** is the guard's own `TransportException`, as it already
   was through a `TrustedProxy`. It used to be inside an `HttpRequestException`.
 - **A `307` whose relative `Location` gives no usable URI** (`//host:99999/`, for example) is a
@@ -27,12 +32,15 @@ disposed is still an `ObjectDisposedException`.
   read is an `OperationCanceledException` also when the stream reports it as another type; it could come
   back as accepted with its response discarded. The same holds for a cancelled send through a
   `TrustedProxy` to a destination the outbound guard refuses.
-- **Logs and traces.** The "Send failed with ..." line and the trace's error type say
-  `TransportException` for these failures. The transport's own Debug line has the original type:
+- **Logs and traces.** The "Send failed with ..." line, the other lines that name the type of a failed
+  send, and the trace's error type say `TransportException` for these failures. The transport's own
+  Debug line has the original type:
   `HttpDidCommTransport POST over https failed: BrokenCircuitException`. A send that `HttpClient.Timeout`
-  ended is now logged as failed; it used to look like a cancellation. A receiving host whose own handler
-  fails to send now always logs the Error "inbound processing failed". When the endpoint had answered with
-  an error status, it used to log the Warning that the peer's envelope was rejected.
+  ended is now logged as failed; it used to look like a cancellation.
+- **When your own handler's send fails while it handles a message received over HTTP**, the log is always
+  the Error "inbound processing failed". If that send had ended in a `TransportException` before (an error
+  status, a refused destination, a failed WebSocket send), it was the Warning that says the peer's
+  envelope was rejected. The peer's answer is the same as before.
 - **WebSocket sends.** When you cancel a send, it ends in an `OperationCanceledException` also when your
   `Connect` delegate reports the cancellation as a `WebSocketException`, or when the peer fails the
   connection at about the moment you cancel. Both used to be a `TransportException` that said the
