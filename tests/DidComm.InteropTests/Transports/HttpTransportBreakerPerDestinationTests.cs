@@ -19,9 +19,9 @@ using static DidComm.InteropTests.Transports.Proxy.HttpTransportHarness;
 namespace DidComm.InteropTests.Transports;
 
 /// <summary>
-/// FR-TRN-08: the HTTP transport has one circuit breaker per destination (scheme, host and port), so
-/// a failing peer stops only the sends to itself; and what the transport remembers about the
-/// destinations strangers choose is bounded, in number and in size.
+/// FR-TRN-08: the HTTP transport has one circuit breaker per destination (an endpoint address: scheme,
+/// host, port, path and query), so a failing address stops only the sends to itself; and what the
+/// transport remembers about the destinations strangers choose is bounded, in number and in size.
 /// </summary>
 /// <remarks>
 /// The tests read attempts made and destinations reached, not the type of a failed send's exception.
@@ -64,7 +64,7 @@ public sealed class HttpTransportBreakerPerDestinationTests
     }
 
     [Fact]
-    public async Task An_open_breaker_stops_every_send_to_its_destination_whatever_the_path()
+    public async Task An_open_breaker_stops_every_send_to_its_destination()
     {
         var endpoints = new ScriptedEndpoints(_ => ScriptedEndpoints.Answer(503));
         await using var sp = BuildScripted(endpoints);
@@ -72,7 +72,7 @@ public sealed class HttpTransportBreakerPerDestinationTests
         await OpenBreakerAsync(transport, Peer);
 
         await SendExpectingFailureAsync(transport, Peer);
-        await SendExpectingFailureAsync(transport, "https://peer.example/another/inbox?id=1");
+        await SendExpectingFailureAsync(transport, Peer);
 
         endpoints.Posts.Should().HaveCount(2, "the two failures opened the breaker, and nothing was attempted after them");
     }
@@ -99,7 +99,9 @@ public sealed class HttpTransportBreakerPerDestinationTests
     [InlineData("https://Example.COM/inbox", "https://example.com/inbox")]
     [InlineData("https://example.com:443/inbox", "https://example.com/inbox")]
     [InlineData("https://user:pw@example.com/inbox", "https://example.com/inbox")]
-    [InlineData("https://example.com/a?x=1", "https://example.com/b#c")]
+    [InlineData("https://example.com/inbox?a=1#x", "https://example.com/inbox?a=1#y")]
+    [InlineData("https://example.com", "https://example.com/")]
+    [InlineData("https://example.com/a/../inbox", "https://example.com/inbox")]
     [InlineData("https://bücher.example/inbox", "https://xn--bcher-kva.example/inbox")]
     [InlineData("https://2130706433/inbox", "https://127.0.0.1/inbox")]
     [InlineData("https://[0:0:0:0:0:0:0:1]/inbox", "https://[::1]/inbox")]
@@ -121,7 +123,12 @@ public sealed class HttpTransportBreakerPerDestinationTests
     [InlineData("https://example.com/inbox", "https://www.example.com/inbox")]
     [InlineData("https://example.com./inbox", "https://example.com/inbox")] // The client sends the dot in the Host header.
     [InlineData("https://localhost/inbox", "https://127.0.0.1/inbox")]
-    public async Task Another_port_scheme_or_host_has_its_own_breaker(string failed, string anotherDestination)
+    [InlineData("https://example.com/inbox", "https://example.com/another")]
+    [InlineData("https://example.com/inbox", "https://example.com/Inbox")]
+    [InlineData("https://example.com/inbox", "https://example.com/inbox/")]
+    [InlineData("https://example.com/inbox", "https://example.com/inbox?a=1")]
+    [InlineData("https://example.com/inbox?a=1", "https://example.com/inbox?a=2")]
+    public async Task Another_port_scheme_host_path_or_query_has_its_own_breaker(string failed, string anotherDestination)
     {
         var failedUri = new Uri(failed);
         var endpoints = new ScriptedEndpoints(request => ScriptedEndpoints.Answer(request.RequestUri == failedUri ? 503 : 202));
@@ -141,7 +148,7 @@ public sealed class HttpTransportBreakerPerDestinationTests
     // ----- redirects and the trusted proxy ------------------------------------------------------
 
     [Fact]
-    public async Task Failures_behind_a_307_open_the_breaker_of_the_server_it_points_to()
+    public async Task Failures_behind_a_307_open_the_breaker_of_the_address_it_points_to()
     {
         var endpoints = new ScriptedEndpoints(request => request.RequestUri!.AbsoluteUri switch
         {
@@ -158,10 +165,7 @@ public sealed class HttpTransportBreakerPerDestinationTests
         Reached().Should().HaveCount(4, "the redirects' target failed twice, so a direct send to it is not attempted either");
 
         await SendExpectingFailureAsync(transport, "https://peer.example/moved");
-        Reached().Skip(4).Should().Equal(["peer.example"], "the redirecting server is still asked, and its redirect is stopped at the open breaker");
-
-        var direct = await Record.ExceptionAsync(() => SendAsync(transport, Peer));
-        direct.Should().BeNull("the redirecting server itself never failed");
+        Reached().Skip(4).Should().Equal(["peer.example"], "the redirecting address never failed, so it is still asked, and its redirect is stopped at the open breaker");
 
         IEnumerable<string> Reached() => endpoints.Posts.Select(p => p.Uri.Host);
     }
@@ -345,29 +349,33 @@ public sealed class HttpTransportBreakerPerDestinationTests
         endpoints.PostsTo(peer.Host).Should().Be(3, "the breaker was forgotten with its destination");
     }
 
-    // ----- hosts no server can have -------------------------------------------------------------
+    // ----- destinations that are not remembered -------------------------------------------------
 
     [Fact]
-    public void A_host_no_server_can_have_is_not_remembered()
+    public void A_destination_too_long_or_without_an_ASCII_form_is_not_remembered()
     {
         var pipelines = NewTable();
 
-        foreach (var host in new[] { HostOfLength(256), UnmappableHost })
+        foreach (var address in new[] { $"https://{HostOfLength(256)}/inbox", $"https://{UnmappableHost}/inbox", AddressWithTarget(2049), AddressWithQuery(2049) })
         {
-            var destination = new Uri($"https://{host}/inbox");
+            var destination = new Uri(address);
             pipelines.For(destination).Should().NotBeSameAs(pipelines.For(destination));
         }
         pipelines.Count.Should().Be(0);
 
-        var longest = new Uri($"https://{HostOfLength(255)}/inbox");
-        pipelines.For(longest).Should().BeSameAs(pipelines.For(longest), "255 characters is the longest host that is remembered");
-        pipelines.Count.Should().Be(1);
+        foreach (var address in new[] { $"https://{HostOfLength(255)}/inbox", AddressWithTarget(2048), AddressWithQuery(2048) })
+        {
+            var longest = new Uri(address);
+            pipelines.For(longest).Should().BeSameAs(pipelines.For(longest), "255 characters is the longest host that is remembered, and 2,048 the longest path and query");
+        }
+        pipelines.Count.Should().Be(3);
     }
 
     [Theory]
-    [InlineData("too long")]
-    [InlineData("no ASCII form")]
-    public async Task A_send_to_a_host_no_server_can_have_is_still_retried(string what)
+    [InlineData("host too long")]
+    [InlineData("host without an ASCII form")]
+    [InlineData("path and query too long")]
+    public async Task Every_send_to_a_destination_that_is_not_remembered_is_tried_and_retried(string what)
     {
         var endpoints = new ScriptedEndpoints(_ => ScriptedEndpoints.Answer(503));
         await using var sp = BuildScripted(endpoints, o =>
@@ -376,7 +384,12 @@ public sealed class HttpTransportBreakerPerDestinationTests
             o.CircuitBreakerFailureThreshold = 4;
         });
         var transport = sp.GetRequiredService<IDidCommTransport>();
-        var endpoint = $"https://{(what == "too long" ? HostOfLength(256) : UnmappableHost)}/inbox";
+        var endpoint = what switch
+        {
+            "host too long" => $"https://{HostOfLength(256)}/inbox",
+            "host without an ASCII form" => $"https://{UnmappableHost}/inbox",
+            _ => AddressWithQuery(2049),
+        };
 
         for (var i = 0; i < 2; i++)
             await SendExpectingFailureAsync(transport, endpoint);
@@ -560,6 +573,12 @@ public sealed class HttpTransportBreakerPerDestinationTests
 
     /// <summary>A host name of exactly <paramref name="length"/> characters.</summary>
     private static string HostOfLength(int length) => ".example".PadLeft(length, 'a');
+
+    /// <summary>An address whose path has exactly <paramref name="length"/> characters.</summary>
+    private static string AddressWithTarget(int length) => "https://peer.example" + "/".PadRight(length, 'a');
+
+    /// <summary>An address whose path and query together have exactly <paramref name="length"/> characters.</summary>
+    private static string AddressWithQuery(int length) => "https://peer.example" + "/inbox?".PadRight(length, 'a');
 
     private static Uri Destination(int i) => new($"https://peer{i}.example/inbox");
 

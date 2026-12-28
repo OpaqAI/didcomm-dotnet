@@ -29,9 +29,10 @@ public sealed class HttpTransportOptions
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Each destination (scheme, host and port) has its own breaker, so a failing one stops only the
-    /// sends to itself. The path does not count: everything behind one scheme, host and port shares
-    /// a breaker. A followed 307 redirect counts at the server it points to.
+    /// A destination is an endpoint address: scheme, host, port, path and query. Each has its own
+    /// breaker, so a failing one stops only the sends to itself; another address on the same server
+    /// is not affected. Everyone who uses exactly the same address shares its breaker. A followed 307
+    /// redirect counts at the address it points to.
     /// </para>
     /// <para>
     /// A connection that cannot be made or breaks, no answer within <see cref="RequestTimeout"/>, a
@@ -54,7 +55,8 @@ public sealed class HttpTransportOptions
     /// </summary>
     /// <remarks>
     /// The transport remembers at most 256 destinations. The least recently used is forgotten first,
-    /// and its breaker then starts closed again.
+    /// and its breaker then starts closed again. A destination whose path and query are longer than
+    /// 2,048 characters is not remembered: it has no breaker, and every send to it is tried.
     /// </remarks>
     public TimeSpan CircuitBreakerOpenDuration { get; set; } = TimeSpan.FromSeconds(30);
 

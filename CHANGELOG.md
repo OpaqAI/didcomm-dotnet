@@ -9,17 +9,19 @@ All notable changes to didcomm-dotnet are documented here. Format follows
 ### Fixed — one failing peer no longer blocks HTTP sends to every other destination (#131)
 
 The HTTP transport had one circuit breaker for all destinations: two failed sends to one peer could
-make every send fail for 30 seconds, also to your own mediator. Each destination (scheme, host and
-port) now has its own.
+make every send fail for 30 seconds, also to your own mediator. Each endpoint address (scheme, host,
+port, path and query) now has its own.
 
 - No code change is needed, and no option changed.
 - A failing peer's breaker now opens on busy hosts too: a success elsewhere no longer keeps it closed.
-- Each destination uses up its own retries before its breaker opens. So when your `TrustedProxy` is
-  down, or your network is down but names still resolve, sends take longer to fail than before.
-- Everyone behind one server shares its breaker. A stranger whose endpoint is an address on your
-  mediator's server that fails can open that breaker for you, unless your own sends there succeed.
-- The transport remembers 256 destinations. The least recently used is forgotten first, and its
-  breaker starts closed again.
+- Each address uses up its own retries before its breaker opens. So when a server with many addresses
+  is down, or your `TrustedProxy` is, or your network is down but names still resolve, sends take
+  longer to fail than before.
+- Everyone who uses exactly the same endpoint address shares its breaker. A stranger who names another
+  address on your mediator's server can't block your sends to yours.
+- The transport remembers 256 addresses. The least recently used is forgotten first, and its breaker
+  starts closed again. An address whose path and query are longer than 2,048 characters has no
+  breaker: every send to it is tried.
 
 ### Security — restore works again: NetCrypto 2.0.0 clears GHSA-jhxf-6qff-p2jg (#146)
 

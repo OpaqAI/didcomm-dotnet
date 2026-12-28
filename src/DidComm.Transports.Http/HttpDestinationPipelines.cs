@@ -4,8 +4,8 @@ namespace DidComm.Transports.Http;
 
 /// <summary>
 /// The resilience pipelines of one <see cref="HttpDidCommTransport"/>: one per destination, so that
-/// each destination has its own circuit breaker (FR-TRN-08). A destination is a scheme, host and
-/// port as <see cref="HttpClient"/> connects to them.
+/// each destination has its own circuit breaker (FR-TRN-08). A destination is an endpoint address:
+/// scheme, host, port, path and query, as <see cref="HttpClient"/> requests it.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -28,7 +28,7 @@ internal sealed class HttpDestinationPipelines
     /// <summary>The longest host name DNS allows. A longer one is never remembered.</summary>
     private const int MaxHostLength = 255;
 
-    /// <summary>The longest path and query that is remembered.</summary>
+    /// <summary>The longest path and query that is remembered: they are a stranger's text.</summary>
     private const int MaxTargetLength = 2048;
 
     private readonly Func<ResiliencePipeline<HttpResponseMessage>> _build;
@@ -96,14 +96,15 @@ internal sealed class HttpDestinationPipelines
     }
 
     /// <summary>
-    /// Scheme, host and port as <see cref="HttpClient"/> uses them. Two spellings share a key only
-    /// when the client connects to the same place for both and sends the same <c>Host</c> header. A
-    /// trailing dot stays, because the client sends it: a server that fails only for the dotted form
-    /// must not block the plain name. A rare spelling that is not recognised as another (an IPv6
-    /// zone, for example) gets a breaker of its own, which blocks nobody.
+    /// Scheme, host, port, path and query as <see cref="HttpClient"/> uses them. Two spellings share a
+    /// key only when the client sends the same request for both. So a stranger can open the breaker of
+    /// the exact address they name and of no other: not of another address on somebody else's server,
+    /// and not of a plain host name through its form with a trailing dot, which the client sends as
+    /// written. A rare spelling that is not recognised as another (an IPv6 zone, for example) gets a
+    /// breaker of its own, which blocks nobody.
     /// </summary>
     /// <param name="destination">The absolute URI.</param>
-    /// <returns>The key, or <c>null</c> for a host that is too long or has no ASCII form.</returns>
+    /// <returns>The key, or <c>null</c> for a host or a path and query that is too long, or a host without an ASCII form.</returns>
     private static (string Scheme, string Host, int Port, string Target)? KeyOf(Uri destination)
     {
         string host;

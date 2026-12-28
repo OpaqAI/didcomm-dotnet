@@ -102,7 +102,7 @@ that every grantee references its granter directly (pack pins direct references 
   outbound check honours cancellation); the
   timing measurements run in the `QaSerialTiming` collection, alone and after the parallel tests;
   `Transports/HttpTransportAcceptedLogTests` pins the HTTP transport's guarded 2xx line,
-  `Transports/HttpTransportBreakerPerDestinationTests` its circuit breaker per destination and what
+  `Transports/HttpTransportBreakerPerDestinationTests` its circuit breaker per endpoint address and what
   the transport remembers about destinations,
   `Transports/HttpRequestBodyReadFailureTests` the HTTP endpoints' answer to a body that stops
   arriving (TestServer, and Kestrel loopback for a stalled and a reset `Expect: 100-continue` body
@@ -565,7 +565,7 @@ mediator service section.
    before any socket is used, on every path: a text frame must be UTF-8 and a receiver fails the
    connection on one that is not (RFC 6455 §5.6, §8.1).
 
-### One circuit breaker per destination (FR-TRN-08, #131)
+### One circuit breaker per endpoint address (FR-TRN-08, #131)
 
 On every hop, `HttpDidCommTransport` asks `HttpDestinationPipelines` for the resilience pipeline
 (retry, circuit breaker, timeout) of the URI that hop goes to. Each destination has a pipeline of
@@ -573,32 +573,33 @@ its own, so a failing one stops only the sends to itself. All pipelines come fro
 `HttpResiliencePipelineFactory` sets up in the transport's constructor: settings Polly rejects fail
 there, and later changes to the options object do not reach new destinations.
 
-- **What a destination is.** Scheme, host and port as `HttpClient` connects to them (`Uri.Scheme`,
-  `Uri.IdnHost`, `Uri.Port`). Spellings share a breaker only when the client connects to the same
-  place for both and sends the same `Host` header. A trailing dot
-  makes another destination: the client sends the dot in the `Host` header, and a server that fails
-  only for that form must not block its plain name. The path does not count, or a stranger could
-  have any number of breakers for one server. A followed `307` uses the breaker of the server it
-  points to. With a `TrustedProxy` the key is still the destination, not the proxy.
+- **What a destination is.** An endpoint address: scheme, host, port, path and query as `HttpClient`
+  requests them (`Uri.Scheme`, `Uri.IdnHost`, `Uri.Port`, `Uri.PathAndQuery`). Spellings share a
+  breaker only when the client sends the same request for both. A followed `307` uses the breaker of
+  the address it points to. With a `TrustedProxy` the key is still the destination, not the proxy.
+- **Why the path and query count** (owner decision on #131, 2026-12-28: "D1. Option 1."; #131 itself
+  proposed scheme and authority). A stranger chooses the address in their DID document. With one
+  breaker per server they could name, or redirect to, an address on your mediator's server that fails,
+  and block your sends to your own inbox there. The server need not be down: a healthy one can cut the
+  connection on an over-long address, which counts as a failure. For the same reason a host with a
+  trailing dot is another destination: the client sends the dot in the `Host` header.
 - **How much is remembered.** Strangers choose destinations, through DID documents and redirects, so
   the table is bounded: 256 destinations, the least recently used forgotten first. Lookup, build and
   removal share one lock, so two first sends to a destination get the same breaker. Forgetting a
   destination closes its breaker early and never blocks a send. Open breakers are not spared, or a
-  stranger could fill the table with dead hosts. A host longer than 255 characters, or without an
-  ASCII form, gets a pipeline that is not remembered.
+  stranger could fill the table with dead hosts. A host longer than 255 characters or without an
+  ASCII form, or a path and query longer than 2,048 characters, gets a pipeline that is not
+  remembered: every send to it is tried, and it affects no other destination.
 - **What a breaker keeps.** Polly's breaker holds its last failed answer, and an answer holds its
   request, payload included, and all its headers. So an answer of 400 or above is disposed inside
   the attempt and replaced by one with only its status code and reason phrase, which is all the
   transport reads of it.
-- **Known limits.** Everyone behind one scheme, host and port shares a breaker. So a stranger who
-  names your mediator's server as their endpoint, or redirects to it, can open its breaker for you if
-  the attempts at the address they chose fail and nothing else you send to that server succeeds in
-  that time. The server need not be down: a healthy one can cut the connection on an over-long
-  address, which counts as a failure. A server that never
-  answers does not open its breaker when sends go one after another, because by default each timeout
-  lasts as long as the window the breaker counts in. A send its caller cancels counts as a success.
-  When the host's `TrustedProxy` is down, or its network is down but names still resolve, each
-  destination is tried until its own breaker opens.
+- **Known limits.** Everyone who uses exactly the same endpoint address shares its breaker. A server
+  that is down is tried at each of its addresses until that address's own breaker opens; the same
+  goes for every destination when the host's `TrustedProxy` is down, or its network is down but names
+  still resolve. An address that never answers does not open its breaker when sends go one after
+  another, because by default each timeout lasts as long as the window the breaker counts in. A send
+  its caller cancels counts as a success.
 
 ## Outbound connections and the trusted proxy (FR-TRN-13)
 
@@ -2768,8 +2769,8 @@ can never open), `MaxRedirectHops` the host's, `OutboundEndpointPolicy` the host
 and `TrustedProxy`, `AllowedSchemes`, `RequestTimeout`, `CircuitBreakerOpenDuration` and
 `RetryBaseDelay` copied. It is never registered as `IDidCommTransport`: the host's own sends never
 use it, and the push never uses the host's retries or breakers (AD-6). Through the host's own
-transport a failed push would be repeated, and it would open the breaker of the recipient's server
-for the host's own sends there and for every other recipient behind it. Every hop after the first is
+transport a failed push would be repeated, and it would open the breaker of the recipient's address
+for the host's own sends there and for every other recipient that uses it. Every hop after the first is
 vetted by the transport itself (the connect-time pin, or the per-hop destination check through a
 proxy). The sender needed no change to a published package. `DirectPushSender.Create` refuses
 (`InvalidOperationException`, naming no wire value) when the container has no `IHttpClientFactory`

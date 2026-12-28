@@ -12,7 +12,7 @@ namespace DidComm.Transports.Http;
 /// envelope per <c>HTTP POST</c>; treats any 2xx as success (FR-TRN-05); follows 307 redirects
 /// only (FR-TRN-06) and refuses 301/308 + non-2xx with <see cref="TransportException"/>; and
 /// retries, breaks the circuit and times out each attempt through its own Polly resilience
-/// pipelines (FR-TRN-08), one per destination, built from <see cref="HttpTransportOptions"/>.
+/// pipelines (FR-TRN-08), one per endpoint address, built from <see cref="HttpTransportOptions"/>.
 /// </summary>
 /// <remarks>
 /// <para>

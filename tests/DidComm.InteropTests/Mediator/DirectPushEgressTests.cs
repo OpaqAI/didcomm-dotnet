@@ -96,8 +96,9 @@ public sealed class DirectPushEgressTests
     [InlineData(3)]
     public async Task AD6_A_failing_endpoint_never_opens_a_breaker_for_other_recipients_or_for_the_hosts_own_sends(int hostRetries)
     {
-        var endpoints = new ScriptedEndpoints(request => ScriptedEndpoints.Answer(request.RequestUri!.AbsoluteUri == $"https://{Failing}/inbox" ? 503 : 202));
-        // The host's breaker for a server opens after 5 attempts there that all failed.
+        var status = 503;
+        var endpoints = new ScriptedEndpoints(request => ScriptedEndpoints.Answer(request.RequestUri!.Host == Failing ? status : 202));
+        // The host's breaker for an address opens after 5 attempts there that all failed.
         await using var host = DirectPushHost.Build(
             http: o =>
             {
@@ -116,15 +117,16 @@ public sealed class DirectPushEgressTests
 
         var other = await host.PushAsync($"https://{Healthy}/inbox");
         var again = await host.PushAsync(failing);
+        status = 202; // It recovers. Only a breaker could stop the host's own send to it now.
         var own = await host.Services.GetRequiredService<DidCommClient>()
-            .SendPackedAsync(DirectPushHost.Payload, new Uri($"https://{Failing}/own"), MediaTypes.Encrypted)
+            .SendPackedAsync(DirectPushHost.Payload, new Uri(failing), MediaTypes.Encrypted)
             .WaitAsync(DirectPushHost.HangGuard);
 
         other.Should().BeTrue("another recipient's push is not stopped by the failing one");
         endpoints.PostsTo(Healthy).Should().Be(1);
         again.Should().BeFalse();
-        endpoints.PostsTo(Failing).Should().Be(27, "the failing endpoint is still tried once per push, and the host's own send reached its server");
-        own.Accepted.Should().BeTrue("the host's own transport never saw the pushes, so its breaker for that server is closed");
+        endpoints.PostsTo(Failing).Should().Be(27, "the failing endpoint is still tried once per push, and the host's own send reached it");
+        own.Accepted.Should().BeTrue("the host's own transport never saw the pushes, so its breaker for that address is closed");
         host.AssertNoWireValuesLogged(failing, Failing, Healthy);
     }
 

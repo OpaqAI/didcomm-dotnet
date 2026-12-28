@@ -210,7 +210,7 @@ public sealed class HttpTransportBreakerQaTests
     // ----- chains of redirects ------------------------------------------------------------------
 
     [Fact]
-    public async Task Each_server_of_a_redirect_chain_has_its_own_breaker_also_for_a_relative_Location()
+    public async Task Each_address_of_a_redirect_chain_has_its_own_breaker_also_for_a_relative_Location()
     {
         var endpoints = new ScriptedEndpoints(request => request.RequestUri!.AbsoluteUri switch
         {
@@ -229,9 +229,7 @@ public sealed class HttpTransportBreakerQaTests
         string[] redirects = ["https://one.example/start", "https://two.example/a/b", "https://two.example/a/c?d=e"];
         endpoints.Posts.Select(p => p.Uri.AbsoluteUri).Should().Equal(
             [.. redirects, "https://three.example/end", .. redirects, "https://three.example/end", .. redirects],
-            "only the last server failed, so the third send stops before it and nowhere earlier");
-        foreach (var redirecting in new[] { "https://one.example/inbox", "https://two.example/inbox" })
-            (await SendAsync(transport, redirecting)).Accepted.Should().BeTrue();
+            "only the last address failed, so the third send stops before it and nowhere earlier");
     }
 
     // ----- nothing is shared between transports -------------------------------------------------
@@ -253,10 +251,11 @@ public sealed class HttpTransportBreakerQaTests
     }
 
     [Fact]
-    public async Task The_hosts_open_breaker_for_a_server_does_not_stop_the_mediators_push_to_it()
+    public async Task The_hosts_open_breaker_for_an_inbox_does_not_stop_the_mediators_push_to_it()
     {
         const string Inbox = "https://203.0.113.10/inbox";
-        var endpoints = new ScriptedEndpoints(request => ScriptedEndpoints.Answer(request.RequestUri!.AbsoluteUri == Inbox ? 202 : 503));
+        var status = 503;
+        var endpoints = new ScriptedEndpoints(_ => ScriptedEndpoints.Answer(status));
         await using var host = DirectPushHost.Build(
             http: o =>
             {
@@ -266,8 +265,9 @@ public sealed class HttpTransportBreakerQaTests
             primary: endpoints);
         var transport = host.Services.GetRequiredService<IDidCommTransport>();
         for (var i = 0; i < 3; i++)
-            await SendExpectingFailureAsync(transport, "https://203.0.113.10/failing");
-        endpoints.Posts.Should().HaveCount(2, "precondition: the host's breaker for the server is open");
+            await SendExpectingFailureAsync(transport, Inbox);
+        endpoints.Posts.Should().HaveCount(2, "precondition: the host's breaker for the inbox is open");
+        status = 202;
 
         var delivered = await host.PushAsync(Inbox);
 

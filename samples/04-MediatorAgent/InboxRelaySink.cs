@@ -88,11 +88,10 @@ public sealed record RelayRecord(
 /// a slow inbox still delays each forward queued behind it by up to the bound (a known limit). A
 /// production relay hands each forward to a bounded queue per recipient, served by its own
 /// workers, so a slow recipient only delays its own messages. A failing inbox does not block the
-/// others either, unless they are on the same server: the HTTP transport has one circuit breaker per
-/// server (scheme, host and port), so repeated failed attempts at one inbox (retries included) can
-/// open it, and while it is open every relay to that server fails. (The complete mediator's push
-/// avoids this too: it sends through its own copy of the transport, with no retry and a circuit
-/// breaker that never opens.)
+/// others either: the HTTP transport has one circuit breaker per endpoint address, so repeated
+/// failed attempts at one inbox (retries included) stop only the relays to that inbox. (The complete
+/// mediator's push sends through its own copy of the transport, with no retry and a circuit breaker
+/// that never opens.)
 /// </para>
 /// </remarks>
 public sealed class InboxRelaySink : IForwardSink

@@ -40,14 +40,21 @@ public sealed class HttpTransportBreakerAdversarialTests
         "[::1]", "[0:0:0:0:0:0:0:1]", "[::1%251]", "[::1%252]", "[::ffff:127.0.0.1]", "[::ffff:7f00:1]", "[::127.0.0.1]",
     ];
 
+    /// <summary>The same for the path and query.</summary>
+    private static readonly string[] Targets =
+    [
+        "", "/", "/inbox", "/Inbox", "/inbox/", "//inbox", "/./inbox", "/a/../inbox", "/a/%2e%2e/inbox", "/a%2f..%2finbox", "\\inbox", "/%69nbox", "/inbox%20", "/inbox%00",
+        "/inbox?", "/inbox?a", "/inbox?a=1", "/inbox?a=2", "/inbox%3fa=1", "/inbox#a", "/inbox?#a", "/inbox%23a", "/inbox;a", "/inb\u00e9x", "/inb%C3%A9x", "/inb%c3%a9x", "/inbe\u0301x",
+    ];
+
     [Fact]
-    public async Task Addresses_that_share_a_breaker_are_one_server_and_one_Host_header_to_the_client()
+    public async Task Addresses_that_share_a_breaker_are_one_request_to_the_client()
     {
         var pipelines = new HttpDestinationPipelines(HttpResiliencePipelineFactory.Create(new HttpTransportOptions()));
         var byBreaker = new Dictionary<ResiliencePipeline<HttpResponseMessage>, List<(string Authority, string Reached)>>();
-        foreach (var authority in Authorities)
+        foreach (var authority in Authorities.Select(a => $"{a}/inbox").Concat(Targets.Select(t => $"mediator.example{t}")))
         {
-            if (!Uri.TryCreate($"http://{authority}/inbox", UriKind.Absolute, out var uri) || await ReachedByTheClientAsync(uri) is not { } reached)
+            if (!Uri.TryCreate($"http://{authority}", UriKind.Absolute, out var uri) || await ReachedByTheClientAsync(uri) is not { } reached)
                 continue;
             var pipeline = pipelines.For(uri);
             if (!byBreaker.TryGetValue(pipeline, out var spellings))
@@ -70,15 +77,16 @@ public sealed class HttpTransportBreakerAdversarialTests
         var answer = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var endpoints = new ScriptedEndpoints(async (request, ct) =>
         {
-            if (request.RequestUri!.AbsolutePath != "/slow")
-                return ScriptedEndpoints.Answer(request.RequestUri.Host == "mediator.example" ? 503 : 202);
-            arrived.TrySetResult();
+            if (request.RequestUri!.Host != "mediator.example")
+                return ScriptedEndpoints.Answer(202);
+            if (!arrived.TrySetResult())
+                return ScriptedEndpoints.Answer(503); // Every send to the mediator but the first.
             await answer.Task.WaitAsync(ct);
             return ScriptedEndpoints.Answer(202);
         });
         await using var sp = BuildScripted(endpoints);
         var transport = sp.GetRequiredService<IDidCommTransport>();
-        var slow = SendAsync(transport, "https://mediator.example/slow");
+        var slow = SendAsync(transport, Mediator);
         await arrived.Task.WaitAsync(HangGuard);
         for (var i = 0; i < HttpDestinationPipelines.MaxDestinations; i++)
             await SendAsync(transport, $"https://stranger{i}.example/inbox");
@@ -188,7 +196,8 @@ public sealed class HttpTransportBreakerAdversarialTests
 
     /// <summary>
     /// The host and port <see cref="SocketsHttpHandler"/> connects to for <paramref name="uri"/>, and
-    /// the <c>Host</c> header it sends there; <c>null</c> when it cannot send to that address.
+    /// the request line and <c>Host</c> header it sends there; <c>null</c> when it cannot send to that
+    /// address.
     /// </summary>
     private static async Task<string?> ReachedByTheClientAsync(Uri uri)
     {
@@ -212,7 +221,8 @@ public sealed class HttpTransportBreakerAdversarialTests
         {
             return null;
         }
-        return $"{connectedTo}, {wire.Received.Split("\r\n").Single(l => l.StartsWith("Host: ", StringComparison.Ordinal))}";
+        var lines = wire.Received.Split("\r\n");
+        return $"{connectedTo}, {lines[0]}, {lines.Single(l => l.StartsWith("Host: ", StringComparison.Ordinal))}";
     }
 
     private sealed class RequestObserver(ConcurrentQueue<WeakReference> requests) : DelegatingHandler
