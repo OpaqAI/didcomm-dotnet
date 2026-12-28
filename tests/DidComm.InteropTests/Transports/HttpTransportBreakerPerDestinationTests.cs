@@ -4,8 +4,10 @@ using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Runtime.CompilerServices;
 using AwesomeAssertions;
+using DidComm.Exceptions;
 using DidComm.InteropTests.Mediator;
 using DidComm.InteropTests.Transports.Proxy;
 using DidComm.Transports;
@@ -102,7 +104,6 @@ public sealed class HttpTransportBreakerPerDestinationTests
     [InlineData("https://example.com/inbox?a=1#x", "https://example.com/inbox?a=1#y")]
     [InlineData("https://example.com", "https://example.com/")]
     [InlineData("https://example.com/a/../inbox", "https://example.com/inbox")]
-    [InlineData("https://bücher.example/inbox", "https://xn--bcher-kva.example/inbox")]
     [InlineData("https://2130706433/inbox", "https://127.0.0.1/inbox")]
     [InlineData("https://[0:0:0:0:0:0:0:1]/inbox", "https://[::1]/inbox")]
     public async Task Spellings_of_one_destination_share_a_breaker(string failed, string sameDestination)
@@ -123,6 +124,8 @@ public sealed class HttpTransportBreakerPerDestinationTests
     [InlineData("https://example.com/inbox", "https://www.example.com/inbox")]
     [InlineData("https://example.com./inbox", "https://example.com/inbox")] // The client sends the dot in the Host header.
     [InlineData("https://localhost/inbox", "https://127.0.0.1/inbox")]
+    [InlineData("https://bücher.example/inbox", "https://xn--bcher-kva.example/inbox")] // A proxy's bypass list can tell them apart.
+    [InlineData("https://[fe80::1%251]/inbox", "https://[fe80::1%252]/inbox")] // Two networks, so two servers.
     [InlineData("https://example.com/inbox", "https://example.com/another")]
     [InlineData("https://example.com/inbox", "https://example.com/Inbox")]
     [InlineData("https://example.com/inbox", "https://example.com/inbox/")]
@@ -130,8 +133,8 @@ public sealed class HttpTransportBreakerPerDestinationTests
     [InlineData("https://example.com/inbox?a=1", "https://example.com/inbox?a=2")]
     public async Task Another_port_scheme_host_path_or_query_has_its_own_breaker(string failed, string anotherDestination)
     {
-        var failedUri = new Uri(failed);
-        var endpoints = new ScriptedEndpoints(request => ScriptedEndpoints.Answer(request.RequestUri == failedUri ? 503 : 202));
+        // As written: Uri's own equality ignores an IPv6 zone.
+        var endpoints = new ScriptedEndpoints(request => ScriptedEndpoints.Answer(request.RequestUri!.OriginalString == failed ? 503 : 202));
         await using var sp = BuildScripted(endpoints);
         var transport = sp.GetRequiredService<IDidCommTransport>();
         await OpenBreakerAsync(transport, failed);
@@ -142,7 +145,7 @@ public sealed class HttpTransportBreakerPerDestinationTests
 
         sent.Should().BeNull();
         endpoints.Posts.Should().HaveCount(3);
-        endpoints.Posts[2].Uri.Should().Be(new Uri(anotherDestination));
+        endpoints.Posts[2].Uri.OriginalString.Should().Be(anotherDestination);
     }
 
     // ----- redirects and the trusted proxy ------------------------------------------------------
@@ -216,6 +219,49 @@ public sealed class HttpTransportBreakerPerDestinationTests
         attempts.Count.Should().Be(3, "the second destination is still tried");
     }
 
+    [Fact]
+    public async Task A_failing_proxy_does_not_block_a_spelling_of_the_host_that_bypasses_it()
+    {
+        // One host in two spellings. The bypass list matches the address as written, so the client
+        // sends the first through the proxy and the second straight to the server.
+        const string Proxied = "http://bücher.example";
+        const string Direct = "http://xn--bcher-kva.example";
+        await using var proxy = new StandInProxy(c => AnswerAsync(c, "503 Service Unavailable"));
+        await using var server = new StandInProxy(c => AnswerAsync(c, "202 Accepted"));
+        await using var sp = Build(
+            o =>
+            {
+                QuickToOpen(o);
+                o.OutboundEndpointPolicy = new OutboundEndpointPolicy { ResolveDnsNames = false };
+                o.TrustedProxy = new WebProxy("http://proxy.example:3128", BypassOnLocal: false, [@"^http://xn--bcher-kva\.example$"]);
+            },
+            services => services.AddHttpClient(HttpDidCommTransport.HttpClientName).UseSocketsHttpHandler((handler, _) =>
+                handler.ConnectCallback = async (context, ct) =>
+                {
+                    var to = context.DnsEndPoint.Host == "proxy.example" ? proxy : server;
+                    var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
+                    await socket.ConnectAsync(IPAddress.Loopback, to.Port, ct);
+                    return new NetworkStream(socket, ownsSocket: true);
+                }));
+        var transport = sp.GetRequiredService<IDidCommTransport>();
+        await SendExpectingFailureAsync(transport, Proxied + "/a");
+        await SendAsync(transport, Direct + "/b");
+        await SendExpectingFailureAsync(transport, Proxied + "/a");
+
+        var direct = await Record.ExceptionAsync(() => SendAsync(transport, Direct + "/a"));
+        await SendExpectingFailureAsync(transport, Proxied + "/a");
+
+        direct.Should().BeNull("only the proxy failed, and this address does not go through it");
+        server.Requests.Should().Equal("POST /b HTTP/1.1", "POST /a HTTP/1.1");
+        proxy.Requests.Should().HaveCount(2, "the third proxied send is stopped at its own open breaker");
+
+        static async Task AnswerAsync(StandInConnection c, string status)
+        {
+            await c.Stream.ReadExactlyAsync(new byte[1], c.Stopping);
+            await c.StatusAsync(status, "Connection: close");
+        }
+    }
+
     // ----- somebody else's server ----------------------------------------------------------------
 
     [Theory]
@@ -280,7 +326,7 @@ public sealed class HttpTransportBreakerPerDestinationTests
         var builds = 0;
         var overlapped = false;
         using var building = new ManualResetEventSlim();
-        var pipelines = new HttpDestinationPipelines(() =>
+        var pipelines = new HttpDestinationPipelines(withoutBreaker: newPipeline(), build: () =>
         {
             if (Interlocked.Increment(ref builds) == 1)
             {
@@ -352,16 +398,15 @@ public sealed class HttpTransportBreakerPerDestinationTests
     // ----- destinations that are not remembered -------------------------------------------------
 
     [Fact]
-    public void A_destination_too_long_or_without_an_ASCII_form_is_not_remembered()
+    public void A_destination_that_is_too_long_is_not_remembered()
     {
         var pipelines = NewTable();
 
-        foreach (var address in new[] { $"https://{HostOfLength(256)}/inbox", $"https://{UnmappableHost}/inbox", AddressWithTarget(2049), AddressWithQuery(2049) })
+        foreach (var address in new[] { $"https://{HostOfLength(256)}/inbox", AddressWithTarget(2049), AddressWithQuery(2049) })
         {
-            var destination = new Uri(address);
-            pipelines.For(destination).Should().NotBeSameAs(pipelines.For(destination));
+            pipelines.For(new Uri(address));
+            pipelines.Count.Should().Be(0);
         }
-        pipelines.Count.Should().Be(0);
 
         foreach (var address in new[] { $"https://{HostOfLength(255)}/inbox", AddressWithTarget(2048), AddressWithQuery(2048) })
         {
@@ -373,28 +418,37 @@ public sealed class HttpTransportBreakerPerDestinationTests
 
     [Theory]
     [InlineData("host too long")]
-    [InlineData("host without an ASCII form")]
     [InlineData("path and query too long")]
-    public async Task Every_send_to_a_destination_that_is_not_remembered_is_tried_and_retried(string what)
+    public async Task A_destination_that_is_not_remembered_has_no_breaker_not_even_within_one_send(string what)
     {
-        var endpoints = new ScriptedEndpoints(_ => ScriptedEndpoints.Answer(503));
-        await using var sp = BuildScripted(endpoints, o =>
-        {
-            o.MaxRetryAttempts = 2;
-            o.CircuitBreakerFailureThreshold = 4;
-        });
+        var posts = 0;
+        var endpoints = new ScriptedEndpoints(_ => ScriptedEndpoints.Answer(++posts == 3 ? 202 : 503));
+        await using var sp = BuildScripted(endpoints, o => o.MaxRetryAttempts = 3); // Two failures open a breaker.
         var transport = sp.GetRequiredService<IDidCommTransport>();
-        var endpoint = what switch
-        {
-            "host too long" => $"https://{HostOfLength(256)}/inbox",
-            "host without an ASCII form" => $"https://{UnmappableHost}/inbox",
-            _ => AddressWithQuery(2049),
-        };
+        var endpoint = what == "host too long" ? $"https://{HostOfLength(256)}/inbox" : AddressWithQuery(2049);
 
+        var first = await Record.ExceptionAsync(() => SendAsync(transport, endpoint));
+
+        first.Should().BeNull("the third attempt was accepted, and no breaker may stop the send before it");
+        endpoints.Posts.Should().HaveCount(3);
         for (var i = 0; i < 2; i++)
             await SendExpectingFailureAsync(transport, endpoint);
+        endpoints.Posts.Should().HaveCount(3 + 4 + 4, "each send makes all its attempts, however many failed before it");
+    }
 
-        endpoints.Posts.Should().HaveCount(6, "each send makes its own three attempts, with no breaker remembered between them");
+    [Fact]
+    public async Task An_attempt_at_a_destination_that_is_not_remembered_still_times_out()
+    {
+        var endpoints = new ScriptedEndpoints(async (_, ct) =>
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct); // Until the transport gives this attempt up.
+            return ScriptedEndpoints.Answer(202);
+        });
+        await using var sp = BuildScripted(endpoints, o => o.RequestTimeout = TimeSpan.FromMilliseconds(100));
+        var transport = sp.GetRequiredService<IDidCommTransport>();
+
+        // Without a timeout this send would hang until the harness's guard, which fails the test.
+        await SendExpectingFailureAsync(transport, AddressWithQuery(2049));
     }
 
     [Fact]
@@ -476,6 +530,45 @@ public sealed class HttpTransportBreakerPerDestinationTests
             pipelines.For(destination);
             return [new WeakReference(destination), new WeakReference(destination.OriginalString)];
         }
+    }
+
+    [Fact]
+    public async Task An_answer_that_cannot_be_disposed_is_still_judged_by_its_status_403()
+    {
+        // The stream fails like a lost connection does. That must not turn a refusal into a failure
+        // that is retried: the server has already judged this message.
+        var answers = new Queue<HttpResponseMessage>([AnswerThatFailsToDispose(403, new HttpRequestException("cleanup"))]);
+        var endpoints = new ScriptedEndpoints(_ => answers.TryDequeue(out var next) ? next : ScriptedEndpoints.Answer(503));
+        await using var sp = BuildScripted(endpoints, o => o.MaxRetryAttempts = 3);
+        var transport = sp.GetRequiredService<IDidCommTransport>();
+
+        var refused = await SendExpectingFailureAsync(transport, Peer);
+
+        endpoints.Posts.Should().ContainSingle("a 403 is final");
+        refused.Should().BeOfType<TransportException>().Which.HttpStatusCode.Should().Be(403);
+        await SendExpectingFailureAsync(transport, Peer);
+        endpoints.Posts.Should().HaveCount(1 + 4, "the breaker did not count the 403 as a failure: one good answer in the window keeps it closed");
+    }
+
+    [Fact]
+    public async Task An_answer_that_cannot_be_disposed_is_still_judged_by_its_status_503()
+    {
+        var answers = new Queue<HttpResponseMessage>([AnswerThatFailsToDispose(503, new IOException("cleanup")), ScriptedEndpoints.Answer(202)]);
+        var endpoints = new ScriptedEndpoints(_ => answers.TryDequeue(out var next) ? next : AnswerThatFailsToDispose(503, new IOException("cleanup")));
+        await using var sp = BuildScripted(endpoints, o => o.MaxRetryAttempts = 3);
+        var transport = sp.GetRequiredService<IDidCommTransport>();
+
+        var accepted = await Record.ExceptionAsync(() => SendAsync(transport, Peer));
+
+        accepted.Should().BeNull("a 503 is retried, and the second attempt was accepted");
+        endpoints.PostsTo("peer.example").Should().Be(2);
+        await SendExpectingFailureAsync(transport, Peer);
+        endpoints.PostsTo("peer.example").Should().Be(2 + 4, "the breaker is closed: the 202 is in its window");
+
+        await SendExpectingFailureAsync(transport, Other);
+        endpoints.PostsTo("other.example").Should().Be(2, "every 503 counts as a failure, so the second one opens the breaker");
+        await SendExpectingFailureAsync(transport, Other);
+        endpoints.PostsTo("other.example").Should().Be(2, "the breaker is open");
     }
 
     [Theory]
@@ -611,7 +704,11 @@ public sealed class HttpTransportBreakerPerDestinationTests
 
     private static Uri Destination(int i) => new($"https://peer{i}.example/inbox");
 
-    private static HttpDestinationPipelines NewTable() => new(HttpResiliencePipelineFactory.Create(new HttpTransportOptions()));
+    private static HttpDestinationPipelines NewTable()
+    {
+        var options = new HttpTransportOptions();
+        return new(HttpResiliencePipelineFactory.Create(options), HttpResiliencePipelineFactory.Create(options, circuitBreaker: false)());
+    }
 
     /// <summary>Two failures open a breaker, for longer than any test takes.</summary>
     private static void QuickToOpen(HttpTransportOptions options)
@@ -633,6 +730,22 @@ public sealed class HttpTransportBreakerPerDestinationTests
     {
         for (var i = 0; i < 2; i++)
             await SendExpectingFailureAsync(transport, endpoint);
+    }
+
+    /// <summary>An answer whose body throws <paramref name="error"/> the first time it is disposed.</summary>
+    private static HttpResponseMessage AnswerThatFailsToDispose(int status, Exception error) =>
+        new((HttpStatusCode)status) { Content = new StreamContent(new FailsToDispose(error)) };
+
+    private sealed class FailsToDispose(Exception error) : MemoryStream
+    {
+        private Exception? _error = error;
+
+        protected override void Dispose(bool disposing)
+        {
+            base.Dispose(disposing);
+            if (Interlocked.Exchange(ref _error, null) is { } error)
+                throw error;
+        }
     }
 
     private sealed class DisposalRecorder() : ByteArrayContent([1])

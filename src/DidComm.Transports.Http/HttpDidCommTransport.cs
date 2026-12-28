@@ -109,7 +109,9 @@ public sealed class HttpDidCommTransport : IDidCommTransport
         _options = options.Value;
         _destinationCheck = route is null ? null : new OutboundEndpointGuard(policy);
         _logger = logger ?? NullLogger<HttpDidCommTransport>.Instance;
-        _pipelines = new HttpDestinationPipelines(HttpResiliencePipelineFactory.Create(_options));
+        _pipelines = new HttpDestinationPipelines(
+            HttpResiliencePipelineFactory.Create(_options),
+            withoutBreaker: HttpResiliencePipelineFactory.Create(_options, circuitBreaker: false)());
     }
 
     /// <inheritdoc />

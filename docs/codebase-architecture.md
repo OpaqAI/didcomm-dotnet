@@ -574,10 +574,15 @@ its own, so a failing one stops only the sends to itself. All pipelines come fro
 `HttpResiliencePipelineFactory` sets up in the transport's constructor: settings Polly rejects fail
 there, and later changes to the options object do not reach new destinations.
 
-- **What a destination is.** An endpoint address: scheme, host, port, path and query as `HttpClient`
-  requests them (`Uri.Scheme`, `Uri.IdnHost`, `Uri.Port`, `Uri.PathAndQuery`). Spellings share a
-  breaker only when they lead the client to the same server with the same `Host` header and request
-  line. A followed `307` uses the breaker of the address it points to. With a `TrustedProxy` the key is still the destination, not the proxy.
+- **What a destination is.** An endpoint address: scheme, host, port, path and query as `Uri` writes
+  them (`Uri.Scheme`, `Uri.DnsSafeHost`, `Uri.Port`, `Uri.PathAndQuery`). Spellings share a breaker
+  only when they are the same request to the client: same route, same server, same `Host` header, same
+  request line. A followed `307` uses the breaker of the address it points to. With a `TrustedProxy`
+  the key is still the destination, not the proxy.
+- **Why the host is taken as written.** The client connects to the ASCII form (`Uri.IdnHost`), but
+  `WebProxy` matches its bypass list against the host as written (`Uri.Host`). So one spelling of an
+  international name can go through the proxy and another direct, and a failing proxy must not block
+  the direct one. `Uri.DnsSafeHost` keeps the spelling and, unlike `Uri.Host`, an IPv6 zone.
 - **Why the path and query count** (owner decision on #131, 2026-12-28: "D1. Option 1."; #131 itself
   proposed scheme and authority). A stranger chooses the address in their DID document. With one
   breaker per server they could name, or redirect to, an address on your mediator's server that fails,
@@ -588,9 +593,9 @@ there, and later changes to the options object do not reach new destinations.
   the table is bounded: 256 destinations, the least recently used forgotten first. Lookup, build and
   removal share one lock, so two first sends to a destination get the same breaker. Forgetting a
   destination closes its breaker early and never blocks a send. Open breakers are not spared, or a
-  stranger could fill the table with dead hosts. A host longer than 255 characters or without an
-  ASCII form, or a path and query longer than 2,048 characters, gets a pipeline that is not
-  remembered: every send to it is tried, and it affects no other destination.
+  stranger could fill the table with dead hosts. A destination with a host longer than 255
+  characters, or a path and query longer than 2,048, is not remembered. It has no breaker, only retry
+  and timeout, so every send to it makes all its attempts, and it affects no other destination.
 - **What a breaker keeps.** Polly's breaker holds its last failed answer, and an answer holds its
   request, payload included, and all its headers. So an answer of 400 or above is disposed inside
   the attempt and replaced by one with only its status code and reason phrase, which is all the
@@ -600,7 +605,9 @@ there, and later changes to the options object do not reach new destinations.
   goes for every destination when the host's `TrustedProxy` is down, or its network is down but names
   still resolve. An address that never answers does not open its breaker when sends go one after
   another, because by default each timeout lasts as long as the window the breaker counts in. A send
-  its caller cancels counts as a success.
+  its caller cancels counts as a success. After the open time one new attempt is let through and
+  decides, unless an attempt that was in flight when the breaker opened ends first: then that one
+  decides (Polly's behaviour).
 
 ## Outbound connections and the trusted proxy (FR-TRN-13)
 

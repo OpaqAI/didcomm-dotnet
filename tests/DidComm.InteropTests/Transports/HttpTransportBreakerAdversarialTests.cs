@@ -35,6 +35,7 @@ public sealed class HttpTransportBreakerAdversarialTests
         "user:pw@mediator.example", "mediator.example%2f@evil.example", "evil.example#@mediator.example", "evil.example?@mediator.example",
         "mediator.example.", "mediator.example\u3002", "mediator\u3002example", "mediator\uff0eexample", "mediator\uff61example",
         "\uff2dediator.example", "med\u00adiator.example", "medi\u200bator.example", "medi\u200dator.example",
+        "b\u00fccher.example", "B\u00dcCHER.example", "bu\u0308cher.example", "xn--bcher-kva.example", "loopback", "localhost",
         "stra\u00dfe.example", "strasse.example", "xn--strae-oqa.example", "\u212aelvin.example", "kelvin.example",
         "127.0.0.1", "127.1", "0x7f000001", "2130706433", "127.0.0.1.", "\uff11\uff12\uff17.0.0.1", "2130706433\u00ad",
         "[::1]", "[0:0:0:0:0:0:0:1]", "[::1%251]", "[::1%252]", "[::ffff:127.0.0.1]", "[::ffff:7f00:1]", "[::127.0.0.1]",
@@ -50,7 +51,8 @@ public sealed class HttpTransportBreakerAdversarialTests
     [Fact]
     public async Task Addresses_that_share_a_breaker_are_one_request_to_the_client()
     {
-        var pipelines = new HttpDestinationPipelines(HttpResiliencePipelineFactory.Create(new HttpTransportOptions()));
+        var options = new HttpTransportOptions();
+        var pipelines = new HttpDestinationPipelines(HttpResiliencePipelineFactory.Create(options), HttpResiliencePipelineFactory.Create(options, circuitBreaker: false)());
         var byBreaker = new Dictionary<ResiliencePipeline<HttpResponseMessage>, List<(string Authority, string Reached)>>();
         foreach (var authority in Authorities.Select(a => $"{a}/inbox").Concat(Targets.Select(t => $"mediator.example{t}")))
         {
@@ -196,16 +198,27 @@ public sealed class HttpTransportBreakerAdversarialTests
 
     /// <summary>
     /// The host and port <see cref="SocketsHttpHandler"/> connects to for <paramref name="uri"/>, and
-    /// the request line and <c>Host</c> header it sends there; <c>null</c> when it cannot send to that
-    /// address.
+    /// the request line and <c>Host</c> header it sends there, both without a proxy and with one that
+    /// some spellings bypass; <c>null</c> when it cannot send to that address.
     /// </summary>
     private static async Task<string?> ReachedByTheClientAsync(Uri uri)
+    {
+        // A bypass list is matched against the address as written, so it can tell two spellings of one
+        // host apart. It bypasses local names too.
+        var proxy = new WebProxy("http://proxy.example:3128", BypassOnLocal: true, ["^http://xn--", @"^http://mediator\.example$"]);
+        return await ReachedByTheClientAsync(uri, proxy: null) is { } direct && await ReachedByTheClientAsync(uri, proxy) is { } routed
+            ? $"{direct}; with a proxy: {routed}"
+            : null;
+    }
+
+    private static async Task<string?> ReachedByTheClientAsync(Uri uri, WebProxy? proxy)
     {
         string? connectedTo = null;
         var wire = new RecordingServer();
         using var handler = new SocketsHttpHandler
         {
-            UseProxy = false,
+            UseProxy = proxy is not null,
+            Proxy = proxy,
             ConnectCallback = (context, _) =>
             {
                 connectedTo = $"{context.DnsEndPoint.Host} port {context.DnsEndPoint.Port}";
