@@ -55,8 +55,8 @@ Two sends to the refused destination were made before the "later send".
 1. **One rule for a proxy's answer: judge it as a destination's answer is judged today.** `5xx` and `408`
    are transient: retried and counted. Every other status is final. So `403` and `407` are final, and
    `502`, `503` and `504` are not.
-   - `407` is final for two reasons. .NET has already answered the challenge with the configured
-     credentials when it surfaces, so another attempt sends the same ones. And some egress proxies use it
+   - `407` is final for two reasons. If the proxy asked for credentials .NET can offer, .NET has already
+     offered them when the `407` surfaces, so another attempt sends the same ones. And some egress proxies use it
      to deny a destination: Stripe's Smokescreen answers a denied host with `407`, and `502` or `504` when
      it can't reach it (`pkg/smokescreen/smokescreen.go`, `rejectResponse`).
 2. **Where it lives.** `TrustedProxyRoute.IsRefusal(HttpRequestException)`, in both copies of that class
@@ -178,7 +178,7 @@ the caller's choice, as for any `4xx` today.
 
 - [x] Each test of a refusal fails on `f2cb596` or under its mutation, and passes after.
 - [x] QA pass (below).
-- [ ] Adversarial pass.
+- [x] Adversarial pass (below).
 - [ ] Local gate: Release build with warnings as errors, full test suite, pack with package validation
       against 1.5.1.
 - [ ] CI green on the pull request's head.
@@ -200,6 +200,25 @@ each one a refusal or a host name the lookup won't take.
 
 Not covered: a mixed public and private answer inside `ConnectAsync` has no committed test, because that
 method has no lookup seam (as before). QA checked it in a patched copy: private addresses are dropped, as before.
+
+## Adversarial pass
+
+The code held: nothing a peer sends (inside a tunnel, through a redirect, through DNS) was read as a proxy's
+refusal or got past the outbound check, no message or log line carries anything new, and mixed, half-open
+and dispose races on both transports ended cleanly. Three sentences were shown to be false:
+
+| Sentence | What became of it |
+|---|---|
+| "A name that does not resolve is retried and counted" | **Fixed**: only when the connection opens. The check before a send refuses it at once, as before |
+| "The proxy's status is judged as a destination's is", said of both transports | **Fixed**: as the HTTP transport judges it. A WebSocket destination's own `403` is still retried |
+| "`407`: the configured credentials were already offered" | **Fixed**: only if the proxy asked for a kind .NET can offer |
+
+Left to #131: "opens after N consecutive failures" in the pipeline's class docs and
+`CircuitBreakerFailureThreshold`. It was already wrong on `f2cb596`: one good answer in the window keeps the
+breaker closed.
+
+Not covered by either pass: real DNS, Linux and Windows (CI runs the tests on both), NTLM and Negotiate
+proxy authentication.
 
 ## Who decided what
 

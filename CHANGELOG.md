@@ -14,9 +14,10 @@ All notable changes to didcomm-dotnet are documented here. Format follows
   check refuses the address as the connection opens, or when your proxy answers the `CONNECT` with a
   status such as `403` or `407`. The WebSocket transport no longer spends its reconnect attempts on such
   an answer from the proxy either.
-- **Still retried and counted:** a `5xx` or a `408` from the proxy, a proxy that can't be reached, a name
-  that does not resolve, a refused connection. A SOCKS proxy's refusal is too, because .NET does not
-  tell it apart from the proxy's other failures.
+- **Still retried and counted:** a `5xx` or a `408` from the proxy, a proxy that can't be reached, a
+  refused connection, a name that does not resolve when the connection opens. (The check before a send
+  still refuses such a name at once.) A SOCKS proxy's refusal is retried and counted too, because .NET
+  does not tell it apart from the proxy's other failures.
 - **`OutboundEndpointGuard.ConnectAsync`** refuses a host name longer than 255 characters with a
   `TransportException`, as `Validate` does. It threw an `ArgumentOutOfRangeException`.
 

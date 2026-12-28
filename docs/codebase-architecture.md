@@ -624,7 +624,7 @@ directly, and a proxy carries their connections only when the host names one.
     `SocketException` and stay transient.
   - *The proxy's.* The handler throws an `HttpRequestException` with
     `HttpRequestError.ProxyTunnelError` and the status the proxy gave its `CONNECT`.
-    `TrustedProxyRoute.IsRefusal` judges that status as a destination's is judged: a `5xx` or a `408` is
+    `TrustedProxyRoute.IsRefusal` judges that status as the HTTP transport judges a destination's: a `5xx` or a `408` is
     transient, any other is final. A forwarded http request needs no rule: the proxy's answer is the
     response.
   - *HTTP.* `HttpResiliencePipelineFactory.IsTransient` is the one predicate behind the retry and the

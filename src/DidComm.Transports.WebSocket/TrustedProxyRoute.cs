@@ -143,11 +143,11 @@ internal sealed class TrustedProxyRoute
 
     /// <summary>
     /// Whether the proxy itself refused the destination: it answered the handler's <c>CONNECT</c> with a
-    /// status another attempt would get again. Its status is judged as a destination's is: a 5xx or a
-    /// 408 is transient (the proxy could not reach the destination, or not in time), any other is the
-    /// proxy's answer, a <c>407</c> included, since the handler has already offered the configured
-    /// credentials. A SOCKS proxy's refusal is not recognised: the handler reports every SOCKS failure
-    /// alike, without a status.
+    /// status another attempt would get again. Its status is judged as the HTTP transport judges a
+    /// destination's: a 5xx or a 408 is transient (the proxy could not reach the destination, or not in
+    /// time), any other is the proxy's answer. So is a <c>407</c>: if the proxy asked for credentials the
+    /// handler can offer, it has already offered them. A SOCKS proxy's refusal is not recognised: the
+    /// handler reports every SOCKS failure alike, without a status.
     /// </summary>
     /// <param name="error">What the handler threw.</param>
     public static bool IsRefusal(HttpRequestException error) =>
