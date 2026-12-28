@@ -574,7 +574,8 @@ its own, so a failing one stops only the sends to itself. All pipelines come fro
 there, and later changes to the options object do not reach new destinations.
 
 - **What a destination is.** Scheme, host and port as `HttpClient` connects to them (`Uri.Scheme`,
-  `Uri.IdnHost`, `Uri.Port`). Spellings that make the same request share a breaker. A trailing dot
+  `Uri.IdnHost`, `Uri.Port`). Spellings share a breaker only when the client connects to the same
+  place for both and sends the same `Host` header. A trailing dot
   makes another destination: the client sends the dot in the `Host` header, and a server that fails
   only for that form must not block its plain name. The path does not count, or a stranger could
   have any number of breakers for one server. A followed `307` uses the breaker of the server it
@@ -591,10 +592,13 @@ there, and later changes to the options object do not reach new destinations.
   transport reads of it.
 - **Known limits.** Everyone behind one scheme, host and port shares a breaker. So a stranger who
   names your mediator's server as their endpoint, or redirects to it, can open its breaker for you if
-  that server fails there and nothing else you send to it succeeds in that time. A server that never
+  the attempts at the address they chose fail and nothing else you send to that server succeeds in
+  that time. The server need not be down: a healthy one can cut the connection on an over-long
+  address, which counts as a failure. A server that never
   answers does not open its breaker when sends go one after another, because by default each timeout
-  lasts as long as the window the breaker counts in. When this host's own network or its
-  `TrustedProxy` is down, each destination is tried until its own breaker opens.
+  lasts as long as the window the breaker counts in. A send its caller cancels counts as a success.
+  When the host's `TrustedProxy` is down, or its network is down but names still resolve, each
+  destination is tried until its own breaker opens.
 
 ## Outbound connections and the trusted proxy (FR-TRN-13)
 

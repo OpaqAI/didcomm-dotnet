@@ -34,17 +34,22 @@ public sealed class HttpTransportOptions
     /// a breaker. A followed 307 redirect counts at the server it points to.
     /// </para>
     /// <para>
-    /// One success within that time keeps the breaker closed. Slow timeouts one after another do not
-    /// add up: by default a timeout takes all of that time, so the breaker of a server that never
-    /// answers opens only when several sends to it overlap.
+    /// A connection that cannot be made or breaks, no answer within <see cref="RequestTimeout"/>, a
+    /// 408 and a 5xx are failures. Every other outcome counts as a success, a send its caller
+    /// cancelled included, and one success within that time keeps the breaker closed.
+    /// </para>
+    /// <para>
+    /// Slow timeouts one after another do not add up: by default a timeout takes all of that time, so
+    /// the breaker of a server that never answers opens only when several sends to it overlap.
     /// </para>
     /// </remarks>
     public int CircuitBreakerFailureThreshold { get; set; } = 5;
 
     /// <summary>
     /// How long sends to a destination fail at once, without an attempt, after its circuit breaker
-    /// opened. Then one attempt is let through: if it succeeds the breaker closes, if it fails the
-    /// breaker stays open for the same time again. This is also the window in which
+    /// opened. Then one attempt is let through, and until it ends other sends still fail at once: if
+    /// it succeeds the breaker closes and counts from zero again, if it fails the breaker stays open
+    /// for the same time again. This is also the window in which
     /// <see cref="CircuitBreakerFailureThreshold"/> counts attempts. Defaults to 30 s.
     /// </summary>
     /// <remarks>

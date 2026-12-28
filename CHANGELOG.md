@@ -14,8 +14,10 @@ port) now has its own.
 
 - No code change is needed, and no option changed.
 - A failing peer's breaker now opens on busy hosts too: a success elsewhere no longer keeps it closed.
-- When your network or your `TrustedProxy` is down, sends to each destination use up their retries
-  until that destination's own breaker opens.
+- Each destination uses up its own retries before its breaker opens. So when your `TrustedProxy` is
+  down, or your network is down but names still resolve, sends take longer to fail than before.
+- Everyone behind one server shares its breaker. A stranger whose endpoint is an address on your
+  mediator's server that fails can open that breaker for you, unless your own sends there succeed.
 - The transport remembers 256 destinations. The least recently used is forgotten first, and its
   breaker starts closed again.
 

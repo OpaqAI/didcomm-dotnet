@@ -52,8 +52,9 @@ internal sealed class HttpDestinationPipelines
     }
 
     /// <summary>
-    /// The pipeline of <paramref name="destination"/>. A host no server can have gets a new pipeline
-    /// that is not remembered: the send then fails in the client, with the client's own error.
+    /// The pipeline of <paramref name="destination"/>. A destination that cannot be remembered
+    /// (<see cref="KeyOf"/>) gets a new pipeline each time: its sends are retried, and nothing is
+    /// counted from one to the next.
     /// </summary>
     /// <param name="destination">The absolute URI a request is about to go to.</param>
     internal ResiliencePipeline<HttpResponseMessage> For(Uri destination)
@@ -92,9 +93,11 @@ internal sealed class HttpDestinationPipelines
     }
 
     /// <summary>
-    /// Scheme, host and port as <see cref="HttpClient"/> uses them: spellings that make the same
-    /// request share a key. A trailing dot stays, because the client sends it in the <c>Host</c>
-    /// header: a server that fails only for the dotted form must not block the plain name.
+    /// Scheme, host and port as <see cref="HttpClient"/> uses them. Two spellings share a key only
+    /// when the client connects to the same place for both and sends the same <c>Host</c> header. A
+    /// trailing dot stays, because the client sends it: a server that fails only for the dotted form
+    /// must not block the plain name. A rare spelling that is not recognised as another (an IPv6
+    /// zone, for example) gets a breaker of its own, which blocks nobody.
     /// </summary>
     /// <param name="destination">The absolute URI.</param>
     /// <returns>The key, or <c>null</c> for a host that is too long or has no ASCII form.</returns>
