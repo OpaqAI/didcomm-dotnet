@@ -212,6 +212,59 @@ public sealed class HttpTransportBreakerPerDestinationTests
         attempts.Count.Should().Be(3, "the second destination is still tried");
     }
 
+    // ----- somebody else's server ----------------------------------------------------------------
+
+    [Theory]
+    [InlineData("https://mediator.example/failing")]
+    [InlineData("https://stranger.example/redirects-there")]
+    public async Task A_failing_address_a_stranger_chose_on_the_mediators_server_does_not_block_its_inbox(string strangersEndpoint)
+    {
+        var endpoints = new ScriptedEndpoints(request => request.RequestUri!.AbsoluteUri switch
+        {
+            "https://mediator.example/failing" => ScriptedEndpoints.Answer(503),
+            "https://stranger.example/redirects-there" => ScriptedEndpoints.Answer(307, "https://mediator.example/failing"),
+            _ => ScriptedEndpoints.Answer(202),
+        });
+        await using var sp = BuildScripted(endpoints);
+        var transport = sp.GetRequiredService<IDidCommTransport>();
+        for (var i = 0; i < 3; i++)
+        {
+            await SendAsync(transport, Other); // A busy host: sends elsewhere succeed all the time.
+            await SendExpectingFailureAsync(transport, strangersEndpoint);
+        }
+
+        var sent = await Record.ExceptionAsync(() => SendAsync(transport, "https://mediator.example/inbox"));
+
+        sent.Should().BeNull();
+        endpoints.Posts[^1].Uri.AbsoluteUri.Should().Be("https://mediator.example/inbox");
+    }
+
+    [Fact]
+    public async Task An_address_a_healthy_server_cuts_the_connection_on_does_not_block_its_inbox()
+    {
+        // Kestrel does this to an address over its limit while the client is still sending.
+        await using var server = new StandInProxy(async c =>
+        {
+            if (!c.RequestLine.StartsWith("POST /inbox ", StringComparison.Ordinal))
+                return;
+            await c.Stream.ReadExactlyAsync(new byte[1], c.Stopping);
+            await c.StatusAsync("202 Accepted", "Connection: close");
+        });
+        await using var sp = Build(o =>
+        {
+            QuickToOpen(o);
+            o.OutboundEndpointPolicy = new OutboundEndpointPolicy { AllowedHosts = { "127.0.0.1" } };
+        });
+        var transport = sp.GetRequiredService<IDidCommTransport>();
+        for (var i = 0; i < 3; i++)
+            await SendExpectingFailureAsync(transport, server.Address() + new string('a', 9000));
+
+        var sent = await Record.ExceptionAsync(() => SendAsync(transport, server.Address() + "inbox"));
+
+        sent.Should().BeNull();
+        server.Requests.Should().EndWith("POST /inbox HTTP/1.1");
+    }
+
     // ----- the table of destinations ------------------------------------------------------------
 
     [Fact]

@@ -28,9 +28,12 @@ internal sealed class HttpDestinationPipelines
     /// <summary>The longest host name DNS allows. A longer one is never remembered.</summary>
     private const int MaxHostLength = 255;
 
+    /// <summary>The longest path and query that is remembered.</summary>
+    private const int MaxTargetLength = 2048;
+
     private readonly Func<ResiliencePipeline<HttpResponseMessage>> _build;
     private readonly object _gate = new();
-    private readonly Dictionary<(string Scheme, string Host, int Port), Entry> _entries = new();
+    private readonly Dictionary<(string Scheme, string Host, int Port, string Target), Entry> _entries = new();
     private long _uses;
 
     /// <summary>Start with no destination remembered.</summary>
@@ -101,7 +104,7 @@ internal sealed class HttpDestinationPipelines
     /// </summary>
     /// <param name="destination">The absolute URI.</param>
     /// <returns>The key, or <c>null</c> for a host that is too long or has no ASCII form.</returns>
-    private static (string Scheme, string Host, int Port)? KeyOf(Uri destination)
+    private static (string Scheme, string Host, int Port, string Target)? KeyOf(Uri destination)
     {
         string host;
         try
@@ -112,7 +115,10 @@ internal sealed class HttpDestinationPipelines
         {
             return null;
         }
-        return host.Length > MaxHostLength ? null : (destination.Scheme, host, destination.Port);
+        var target = destination.PathAndQuery;
+        return host.Length > MaxHostLength || target.Length > MaxTargetLength
+            ? null
+            : (destination.Scheme, host, destination.Port, target);
     }
 
     private sealed class Entry(ResiliencePipeline<HttpResponseMessage> pipeline)
