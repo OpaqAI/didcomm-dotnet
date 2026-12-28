@@ -42,7 +42,7 @@ namespace DidComm.Transports.Http;
 /// </para>
 /// <para>
 /// A send that fails without an HTTP answer (the circuit breaker is open, no answer came in time, the
-/// connection failed, the host's own handler threw) is a <see cref="TransportException"/> too, with no
+/// connection failed, the host's own handler or its factory threw) is a <see cref="TransportException"/> too, with no
 /// <see cref="TransportException.HttpStatusCode"/> and the original exception as its
 /// <see cref="Exception.InnerException"/>.
 /// </para>
@@ -144,10 +144,10 @@ public sealed class HttpDidCommTransport : IDidCommTransport
     /// and not with a 2xx (a redirect that is not followed included). Without one: the endpoint's scheme
     /// is not allowed; the outbound guard refused the destination (the guard's own exception); or the
     /// request got no answer, because the circuit breaker is open, no answer came in time, the
-    /// connection failed or a handler of the host threw. In that last case the original exception is the
-    /// <see cref="Exception.InnerException"/>.
+    /// connection failed or a handler of the host, or the factory that builds it, threw. In that last
+    /// case the original exception is the <see cref="Exception.InnerException"/>.
     /// </exception>
-    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled. Whatever else the send failed with at that point is the <see cref="Exception.InnerException"/>.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the endpoint answered, or while a returned body was read. Whatever else the send failed with at that point is the <see cref="Exception.InnerException"/>.</exception>
     /// <exception cref="FormatException"><see cref="TransportRequest.MediaType"/> is not a media type; nothing was sent.</exception>
     /// <exception cref="ObjectDisposedException">The container the transport's HTTP client comes from is disposed.</exception>
     public async Task<TransportResult> SendAsync(TransportRequest request, CancellationToken ct)
@@ -167,28 +167,33 @@ public sealed class HttpDidCommTransport : IDidCommTransport
         // here, not a failed send.
         _ = MediaTypeHeaderValue.Parse(request.MediaType);
 
-        var httpClient = _httpClientFactory.CreateClient(HttpClientName);
+        HttpClient? httpClient = null;
         var currentUri = request.Endpoint;
 
         for (var hop = 0; hop <= _options.MaxRedirectHops; hop++)
         {
-            // FR-TRN-13: through a TrustedProxy, vet this hop's destination before anything is sent.
-            // Deterministic, so it is thrown before the pipeline: never retried, never counted.
-            if (_destinationCheck is not null)
-                await _destinationCheck.ValidateAsync(currentUri, ct).ConfigureAwait(false);
-
             // Build a fresh HttpRequestMessage on every Polly attempt — the BCL HttpClient
             // refuses to re-send the same instance, so the retry loop would otherwise fail
             // on the second attempt with "request has already been sent".
             var uriForCallback = currentUri;
             HttpResponseMessage response;
+            // Everything up to the answer is in here, so that no failure before it leaves as its own type.
             try
             {
+                // Host code can run and fail here on any send, not only the first: IHttpClientFactory
+                // rebuilds the handler when its lifetime ends.
+                var client = httpClient ??= _httpClientFactory.CreateClient(HttpClientName);
+
+                // FR-TRN-13: through a TrustedProxy, vet this hop's destination before anything is sent.
+                // Deterministic, so it is thrown before the pipeline: never retried, never counted.
+                if (_destinationCheck is not null)
+                    await _destinationCheck.ValidateAsync(currentUri, ct).ConfigureAwait(false);
+
                 response = await _pipeline
                     .ExecuteAsync(async token =>
                     {
                         var httpRequest = BuildRequest(uriForCallback, request);
-                        return await httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+                        return await client.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
                     }, ct)
                     .ConfigureAwait(false);
             }
@@ -247,11 +252,11 @@ public sealed class HttpDidCommTransport : IDidCommTransport
     }
 
     /// <summary>
-    /// What the caller of a send gets for an exception that left the resilience pipeline, or
+    /// What the caller of a send gets for an exception that ended it before an answer, or
     /// <c>null</c> when it gets that exception as it is. The messages are fixed text: they name no
     /// endpoint and repeat nothing of <paramref name="ex"/>.
     /// </summary>
-    /// <param name="ex">The exception that left the pipeline.</param>
+    /// <param name="ex">The exception that ended the send.</param>
     /// <param name="scheme">The scheme of the hop that failed.</param>
     /// <param name="ct">The caller's cancellation token.</param>
     private static Exception? FailureForCaller(Exception ex, string scheme, CancellationToken ct)
@@ -295,7 +300,7 @@ public sealed class HttpDidCommTransport : IDidCommTransport
     /// changes nothing.
     /// </summary>
     /// <param name="scheme">The scheme of the hop that failed.</param>
-    /// <param name="original">The exception that left the pipeline.</param>
+    /// <param name="original">The exception that ended the send.</param>
     /// <param name="failure">What the caller gets for it.</param>
     private void LogFailed(string scheme, Exception original, Exception failure)
     {
@@ -472,6 +477,11 @@ public sealed class HttpDidCommTransport : IDidCommTransport
         {
             // The caller's own cancellation is not a discard: it propagates, first.
             throw;
+        }
+        catch (Exception ex) when (ct.IsCancellationRequested)
+        {
+            // Decided by the token: a host's stream may report the cancellation as a failure of its own.
+            throw new OperationCanceledException("The HTTP send was cancelled.", ex, ct);
         }
         catch (OperationCanceledException)
         {

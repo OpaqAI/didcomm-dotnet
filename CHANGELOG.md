@@ -13,16 +13,26 @@ underneath: Polly's `BrokenCircuitException` or `TimeoutRejectedException`, `Htt
 `TaskCanceledException` for `HttpClient.Timeout`. It now throws the documented `TransportException`, with
 that exception as `InnerException` and no `HttpStatusCode`. Code that catches one of those types around a
 send still compiles but no longer matches: catch `TransportException` and look at `InnerException`. Your
-own cancellation is still an `OperationCanceledException`.
+own cancellation is still an `OperationCanceledException`, and a send after the service container is
+disposed is still an `ObjectDisposedException`.
 
 - **The outbound guard's refusal of a connection** is the guard's own `TransportException`, as it already
   was through a `TrustedProxy`. It used to be inside an `HttpRequestException`.
 - **A `307` whose relative `Location` gives no usable URI** (`//host:99999/`, for example) is a
   `TransportException` with status 307. It used to be a `UriFormatException`.
+- **A handler factory that throws.** `IHttpClientFactory` builds the `"didcomm"` client's handler again
+  every two minutes by default, so your own `ConfigurePrimaryHttpMessageHandler` code can fail in the
+  middle of a running host. That is a failed send too, with your exception inside.
+- **Your cancellation wins in more places.** A send you cancel while the body of a return-route answer is
+  read is an `OperationCanceledException` also when the stream reports it as another type; it could come
+  back as accepted with its response discarded. The same holds for a cancelled send through a
+  `TrustedProxy` to a destination the outbound guard refuses.
 - **Logs and traces.** The "Send failed with ..." line and the trace's error type say
   `TransportException` for these failures. The transport's own Debug line has the original type:
   `HttpDidCommTransport POST over https failed: BrokenCircuitException`. A send that `HttpClient.Timeout`
-  ended is now logged as failed; it used to look like a cancellation.
+  ended is now logged as failed; it used to look like a cancellation. A receiving host whose own handler
+  fails to send now always logs the Error "inbound processing failed". When the endpoint had answered with
+  an error status, it used to log the Warning that the peer's envelope was rejected.
 - **WebSocket sends.** When you cancel a send, it ends in an `OperationCanceledException` also when your
   `Connect` delegate reports the cancellation as a `WebSocketException`, or when the peer fails the
   connection at about the moment you cancel. Both used to be a `TransportException` that said the

@@ -336,7 +336,7 @@ public static class Program
                     }
                     catch (TransportException ex)
                     {
-                        // The same type as above: a send that fails is always a TransportException.
+                        // The same type as above: a send that fails is a TransportException, whatever stopped it.
                         narrator.Step("The transport's own connection check refused it too:");
                         // As above: the message names the host and port, so a production log
                         // records the exception type only.

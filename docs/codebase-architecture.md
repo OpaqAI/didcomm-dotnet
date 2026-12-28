@@ -555,15 +555,18 @@ mediator service section.
    `OutboundEndpointGuard.ConnectAsync` on every connection, pinning it to a vetted address. See
    "Outbound connections and the trusted proxy" below. A send that fails is a `TransportException`
    over both (#132). When no HTTP answer came (the circuit breaker is open, no answer came in time,
-   the connection failed, a handler of the host threw), `HttpDidCommTransport` wraps what left its
-   resilience pipeline: no `HttpStatusCode`, a fixed message that names no endpoint, the original
+   the connection failed, a handler of the host or its factory threw), `HttpDidCommTransport` wraps
+   the exception: no `HttpStatusCode`, a fixed message that names no endpoint, the original
    exception inside, and one Debug line with the original's type. The wrap (`FailureForCaller`) sits
-   outside the pipeline, so what is retried and counted by the breaker is decided on the original.
+   outside the resilience pipeline, so what is retried and counted by the breaker is decided on the
+   original.
    The guard's refusal at connect time is handed on as the guard's own `TransportException`; it is
    looked for only inside an `HttpRequestException`, because an open breaker carries its last
-   failure, which can be about another host. Once the caller's token is cancelled the send ends as an
-   `OperationCanceledException`, whatever type the failure had, over both transports (a WebSocket
-   transport that is disposed still says so first, with `ObjectDisposedException`).
+   failure, which can be about another host. When the caller's token is cancelled, a failure before the
+   answer, or while a returned body is read, is an `OperationCanceledException` whatever type it had;
+   an answer that is already there still counts. Over WebSocket the same holds from the first attempt
+   on; what is refused before it (the guard's check, for one) keeps its own type, and so does a
+   disposed transport's `ObjectDisposedException`.
 8. The facade surfaces it as `SendResult`; for a return-route send over HTTP it first turns the
    response body into `SendResult.Returned`, or a `TransportException` when the body was over the
    cap, late or unreadable. See "Return-route client side" below. `DidCommClient.SendPackedAsync`

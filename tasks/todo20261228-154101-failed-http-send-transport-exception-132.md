@@ -215,3 +215,25 @@ How much this PR covers was put to the owner as two options: every HTTP send tha
 - The unusable 307 `Location` is fixed here, in public.
 - The WebSocket cancellation clause is built, after trying it with a real `ClientWebSocket` as well as with
   a host's `Connect` delegate. The docs and the CHANGELOG say only what was reproduced.
+
+## What changed while building
+
+Ours, inside the approved scope:
+
+- **The `try` starts earlier than planned.** The plan wrapped the pipeline call only. QA showed two things
+  that fail before it: the host's handler factory (`IHttpClientFactory` runs it again every two minutes, so
+  it can fail in a running host) left raw, and a cancelled send through a `TrustedProxy` to a refused
+  destination was the guard's refusal. `CreateClient` and the destination check are now inside the same `try`.
+- **A cancelled read of a returned body** could come back as accepted with its response discarded, when the
+  stream reported the cancellation as another type. One clause, decided by the token.
+- **Two log lines this change would have made worse.** A receiving host whose own handler fails to send logs
+  the Error "inbound processing failed", not the Warning about the peer's envelope (`TransportException` is
+  a `DidCommException`, and `HttpRequestException` was not). The direct push's "the send failed with ..."
+  line also names the innermost type.
+- **The guard's refusal keeps its stack trace** (`ExceptionDispatchInfo`), and the WebSocket clause puts the
+  classified `TransportException` inside the cancellation, never its private `FatalSendException`.
+- **`tools/interop-live`**: three expectations of the mediator leg matched an outer `HttpRequestException`;
+  they now match the `TransportException` with the original inside.
+- **The WebSocket cancellation was seen with a real `ClientWebSocket` too**, when the peer fails the
+  connection within about a millisecond of the caller's cancellation. A cancellation alone was always an
+  `OperationCanceledException`. The CHANGELOG names both cases.
