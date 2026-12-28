@@ -1733,3 +1733,7 @@ Format per entry:
   and check the mark. For each extension point on the path (callback, handler, delegate), ask what a host
   can throw there. When a finding says "this now also catches X", compare X with the base first: if X worked
   before, it is a regression, whatever else the rule gets right. See [[L-051]], [[L-077]].
+- **And in the second review of the same PR, L-098 again, in a test:** the stand-in proxy counted a responder that
+  had returned as an answer. I had proved it with a responder that was missing and one that threw, not with one
+  that returned without writing. A test about an answer checks the answer: what was written, recorded after
+  the write, and what the client got. Its mutation is to delete that write. See [[L-098]].

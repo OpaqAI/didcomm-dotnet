@@ -2,7 +2,7 @@
 
 Branch: `fix/proxy-refusal-not-retried-129`, from `main` at `f2cb596`. Part of #88. Severity Low.
 Status: **plan approved by the owner on 2026-12-28** ("plan for #129 approved"). Built;
-in review (first review answered, see "Review of the pull request").
+in review (two reviews answered, see "Review of the pull request").
 
 ## Cause
 
@@ -234,7 +234,7 @@ Review 6537157452 on `057cf85`. Both findings were reproduced there first.
 | Finding | What became of it |
 |---|---|
 | Medium: any `TransportException` from a host's own connect callback was read as a refusal and no longer retried. On `f2cb596` it was | **Fixed** with the mark (design point 3). `A_transport_failure_of_the_hosts_own_callback_is_retried` and `A_lasting_transport_failure_of_the_hosts_own_callback_is_retried_and_counted` fail on `057cf85`. `A_refusal_by_the_public_guard_in_the_hosts_own_callback_is_tried_once_and_not_counted` keeps the other side |
-| Test gap: the SOCKS test passes when the stand-in only hangs up | **Fixed.** `StandInProxy.WaitForAnswersAsync` completes when the responder has written its answers and throws what a responder threw. The same gap was in the `408`/`502`/`503`/`504` test and in the retried rows of the 14 statuses; they wait for the answers now too |
+| Test gap: the SOCKS test passes when the stand-in only hangs up | **Fixed in part, finished in the second review below.** `StandInProxy.WaitForAnswersAsync` completes when the responder has returned and throws what a responder threw. The same gap was in the `408`/`502`/`503`/`504` test and in the retried rows of the 14 statuses; they wait for the answers now too |
 | `407` was covered as a bare status only | **Covered** for both transports: credentials, a Basic challenge, a second `407`. Two `CONNECT`s, one attempt |
 
 - **The WebSocket transport has no such over-match.** It marks the refusal in its own connect callback,
@@ -246,6 +246,34 @@ Review 6537157452 on `057cf85`. Both findings were reproduced there first.
   mark; either refusal unmarked; `Validate` marked too; the SOCKS responder unset, or failing before its
   reply; a stand-in that hangs up on `CONNECT`; `407` as transient on either transport; a
   `TransportException` not retried over WebSocket.
+
+### Second review
+
+Review 6537434171 on `6af8c49`: findings 1 and 3 confirmed as fixed. One gap was left in the tests: the
+stand-in took "the responder returned" for "the answer was written". With the SOCKS reply deleted, or its code
+changed from 2 to 0, the test still passed. Both reproduced there first. No production code changes.
+
+- **Fixed.** The stand-in records the bytes of a responder's last write, once the write has completed.
+  `WaitForAnswersAsync` returns them, and fails when a responder wrote nothing or threw. The SOCKS test expects
+  four replies with code 2, and code `0x02` in what the client reports, so a record without a write is noticed too.
+  The test of the 14 statuses also compares the status the client reports.
+- **Each mutation alone, ten runs:** reply not written, code 0, a reply write that fails, and a record made
+  before a reply that is never written: red 10 of 10. Restored: green 10 of 10.
+- **The same gap in the other tests of this change**, checked by deleting each responder's last write:
+
+| Responder | On `6af8c49` | Now |
+|---|---|---|
+| SOCKS reply | still green | red |
+| Answer to a forwarded `POST`, rows `408`, `500`, `502`, `503`, `504` of the 14 statuses | still green | red |
+| WebSocket `After_the_proxy_refused_a_destination_the_next_send_asks_it_again`, the first `403` | still green | red: the test checks why the first send failed |
+| Answer to a `CONNECT` (`403`, `407`, `408`, `502`, `503`, `504`, the 14 statuses, the refusal on a retry) | red | red |
+| Answer to a forwarded `POST`, the other nine rows and every accepted send | red | red |
+| `407` with credentials, HTTP and WebSocket: both answers, or the second only | red | red |
+| `307` to a refused address | red | red |
+| WebSocket refused destination (four rows), reconnects (`502`), the tunnelled peer's `101` | red | red |
+
+`ClassificationAndLeakProbes.Http_connect_time_refusal_is_not_retried` expects that nothing reaches its
+stand-ins, so there is no answer to check.
 
 ## Who decided what
 
