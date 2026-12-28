@@ -245,5 +245,12 @@ other than the one named.
 **Mutations.** 29 on the changed key, table and direct-push path. Each turned at least one test red, and the
 tests were green again after each was taken back.
 
-**Local gate.** Release build with warnings as errors: 0 warnings. Full test suite: 13,224 passed, 0 failed,
-18 skipped (none of them in the new tests). `dotnet pack` with package validation: no complaint.
+**After #129 was merged into this branch.** Its predicate, its mark on a refusal and `HttpTransportRefusalTests`
+are unchanged: #129 decides which failures count, this change which breaker counts them. Four conflicts, one
+in code comments and three in docs, keep both texts. The docs of `CircuitBreakerFailureThreshold` now say
+that a refused destination is not a failure. 15 mutations of the merged pipeline, three of them of #129's rule,
+each turned tests red, and the tests were green again after each was taken back.
+
+**Local gate, on the merged branch.** Release build with warnings as errors: 0 warnings. Full test
+suite: 13,297 passed, 0 failed, 17 skipped (none of them in the new tests). `dotnet pack` with package
+validation passed.
