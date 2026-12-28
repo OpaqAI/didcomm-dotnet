@@ -44,6 +44,9 @@ public sealed class TrustedProxyRouteDriftTests
         WebSocketRoute.OptionName.Should().Be("WebSocketTransportOptions.TrustedProxy");
     }
 
+    /// <summary>A host of exactly <paramref name="length"/> characters, each label within the 63-character limit.</summary>
+    private static string HostOf(int length) => string.Join('.', Enumerable.Repeat(new string('a', 49), length / 50)) + "." + new string('b', length % 50);
+
     public static TheoryData<string, string?> Validation => new()
     {
         // Accepted.
@@ -56,6 +59,8 @@ public sealed class TrustedProxyRouteDriftTests
         { "socks4://proxy.internal:1080", null },
         { "socks4a://proxy.internal:1080", null },
         { "socks5://proxy.internal:1080", null },
+        { $"http://{HostOf(254)}:3128", null },
+        { $"http://{HostOf(254)}.:3128", null },
         // Refused, each by its own rule, with the same message in both copies.
         { "no-address", $"{Option} has no Address. Set the proxy's address, for example new WebProxy(\"http://proxy.internal:3128\")." },
         { "relative", $"{Option} must have an absolute Address (scheme, host and port)." },
@@ -63,6 +68,8 @@ public sealed class TrustedProxyRouteDriftTests
         { "ws://127.0.0.1:3128", $"{Option} must use one of the schemes http, https, socks4, socks4a or socks5." },
         { "http://alice:s3cr3t-Pa55@127.0.0.1:3128", $"{Option} must not carry a user name or password in its Address. Set WebProxy.Credentials instead." },
         { "socks5:///", $"{Option} must name a host in its Address." },
+        { $"http://{HostOf(255)}:3128", $"{Option} must name a host of at most 254 characters in its Address." },
+        { $"socks5://{HostOf(255)}:1080", $"{Option} must name a host of at most 254 characters in its Address." },
         { "socks5://127.0.0.1", $"{Option} must name a port in its Address." },
         { "http://127.0.0.1:0", $"{Option} must name a port in its Address." },
         { "http://127.0.0.1:3128/proxy", $"{Option} must be a scheme, host and port only, with no path, query or fragment." },

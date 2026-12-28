@@ -578,8 +578,9 @@ directly, and a proxy carries their connections only when the host names one.
   the transport connects directly and naming the `TrustedProxy` option. The WebSocket invoker is
   always built, so `DefaultConnect` never connects without it.
 - **`TrustedProxy` (a `WebProxy`).** `TrustedProxyRoute.From` checks it (absolute address, scheme
-  `http`/`https`/`socks4`/`socks4a`/`socks5`, a host and a port, no user info, no path, query or
-  fragment; `InvalidOperationException` naming the option, never the address) and copies it. The
+  `http`/`https`/`socks4`/`socks4a`/`socks5`, a port, a host of at most 254 characters (the name
+  lookup takes no more), no user info, no path, query or fragment; `InvalidOperationException`
+  naming the option, never the address) and copies it. The
   HTTP transport reads it once per container (`TrustedProxySnapshot`, shared by every handler
   build and by the transport); the WebSocket transport once, in its constructor. The handler then
   has `UseProxy = true` and `Proxy` = the copy. In the callback, a connection is dialled without

@@ -71,6 +71,19 @@ public sealed class OutboundEndpointGuardLookupRefusalTests
     }
 
     [Fact]
+    public async Task ConnectAsync_does_not_refuse_a_name_that_does_not_resolve()
+    {
+        // The other side of #129's line, and the one difference from Validate: a lookup that failed may
+        // succeed on another attempt, so it stays a SocketException, which the transports retry. No DNS
+        // question can hold an empty label, so the system's lookup fails without asking a server.
+        var guard = new OutboundEndpointGuard(new OutboundEndpointPolicy());
+
+        var caught = await Record.ExceptionAsync(() => guard.ConnectAsync(new System.Net.DnsEndPoint("a..b", 443), default).AsTask());
+
+        caught.Should().BeAssignableTo<System.Net.Sockets.SocketException>();
+    }
+
+    [Fact]
     public void Validate_does_not_look_the_name_up_when_the_policy_says_so()
     {
         var guard = new OutboundEndpointGuard(new OutboundEndpointPolicy { ResolveDnsNames = false });

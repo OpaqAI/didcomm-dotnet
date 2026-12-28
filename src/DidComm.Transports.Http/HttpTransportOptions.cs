@@ -90,10 +90,11 @@ public sealed class HttpTransportOptions
     /// </para>
     /// <para>
     /// <b>When your proxy refuses a destination</b>, the send fails on the first attempt and the circuit
-    /// breaker does not count it. A refusal is a status such as <c>403</c>, or <c>407</c> when the proxy
-    /// does not accept the <see cref="System.Net.WebProxy.Credentials"/>. A 5xx, a 408 and a proxy that
-    /// can't be reached are failures: they are retried and counted. So is a SOCKS proxy's refusal, which
-    /// .NET does not tell from the proxy's other failures.
+    /// breaker does not count it as a failure, as with a 4xx from the destination itself. A refusal is a
+    /// status such as <c>403</c>, or <c>407</c> when the proxy does not accept the
+    /// <see cref="System.Net.WebProxy.Credentials"/>. A 5xx, a 408 and a proxy that can't be reached are
+    /// failures: they are retried and counted. So is a SOCKS proxy's refusal, which .NET does not tell
+    /// from the proxy's other failures.
     /// </para>
     /// <para>
     /// <b>The proxy itself</b> is your explicit choice, so its own address is never refused, even

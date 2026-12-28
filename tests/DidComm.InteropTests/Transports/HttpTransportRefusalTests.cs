@@ -172,6 +172,20 @@ public sealed class HttpTransportRefusalTests
     }
 
     [Fact]
+    public async Task A_refusal_on_a_retry_ends_the_retries_there()
+    {
+        // The proxy can't open the tunnel twice, then says no: the refusal ends the send, whatever came before it.
+        var answered = 0;
+        await using var proxy = new StandInProxy(c => Answer(Interlocked.Increment(ref answered) <= 2 ? "503 Service Unavailable" : "403 Forbidden")(c));
+        var attempts = new AttemptCounter();
+        await using var sp = Transport(attempts, o => o.TrustedProxy = new WebProxy(proxy.Address()));
+
+        var made = await AttemptsOfAFailedSendAsync(sp.GetRequiredService<IDidCommTransport>(), $"https://{RefusedHost}/inbox", attempts);
+
+        made.Should().Be(3, "two failures that were retried, then the refusal, with one retry left over");
+    }
+
+    [Fact]
     public async Task A_socks_proxys_refusal_is_retried_and_counted_the_documented_limit()
     {
         // Reply 2 is "connection not allowed by ruleset" (RFC 1928 §6). .NET reports every SOCKS failure
@@ -293,15 +307,19 @@ public sealed class HttpTransportRefusalTests
     }
 
     [Fact]
-    public async Task An_attempt_the_client_itself_cancels_is_retried()
+    public async Task An_attempt_the_client_itself_cancels_is_retried_and_not_counted()
     {
         // What HttpClient throws when its own Timeout ends an attempt before RequestTimeout does.
         var attempts = new AttemptCounter();
         await using var sp = Transport(attempts, _ => { }, Handler(_ => throw new TaskCanceledException("the client's own timeout", new TimeoutException())));
 
-        var made = await AttemptsOfAFailedSendAsync(sp.GetRequiredService<IDidCommTransport>(), "https://peer.example/inbox", attempts);
+        var transport = sp.GetRequiredService<IDidCommTransport>();
 
-        made.Should().Be(AllAttempts, "the first attempt and every retry");
+        var first = await AttemptsOfAFailedSendAsync(transport, "https://peer.example/inbox", attempts);
+        var second = await AttemptsOfAFailedSendAsync(transport, "https://peer.example/inbox", attempts);
+
+        first.Should().Be(AllAttempts, "the first attempt and every retry");
+        second.Should().Be(AllAttempts, "the breaker counts no cancelled attempt, so it is still closed");
     }
 
     // ----- support ------------------------------------------------------------------------------

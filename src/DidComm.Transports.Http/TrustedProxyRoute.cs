@@ -19,6 +19,9 @@ internal sealed class TrustedProxyRoute
     /// <summary>The proxy schemes <c>SocketsHttpHandler</c> supports.</summary>
     private static readonly string[] Schemes = { "http", "https", "socks4", "socks4a", "socks5" };
 
+    /// <summary>The longest host name <see cref="Dns"/> looks up, without the trailing dot.</summary>
+    private const int MaxHostLength = 254;
+
     /// <summary>
     /// Dials the named proxy: the guard's own connect, with the private-address filter off, because
     /// the proxy's address is the host's explicit choice.
@@ -64,6 +67,9 @@ internal sealed class TrustedProxyRoute
         var host = Normalize(address.IdnHost);
         if (host.Length == 0)
             throw Invalid("must name a host in its Address.");
+        // The name lookup takes no longer name, so no attempt could ever reach the proxy.
+        if (host.Length > MaxHostLength)
+            throw Invalid($"must name a host of at most {MaxHostLength} characters in its Address.");
         if (address.Port <= 0)
             throw Invalid("must name a port in its Address.");
         if (address.AbsolutePath != "/" || address.Query.Length != 0 || address.Fragment.Length != 0)

@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
 using System.Net.WebSockets;
 using System.Runtime.CompilerServices;
@@ -139,6 +141,8 @@ public sealed class WebSocketTrustedProxyTests
         sockets.Value.Should().Be(1, "no reconnect was attempted");
         thrown.Should().BeOfType<TransportException>(Describe(thrown));
         thrown.Message.Should().Contain("the TrustedProxy refused the destination").And.NotContain("exhausting the reconnect budget");
+        Chain(thrown).OfType<HttpRequestException>().Should().ContainSingle("the proxy's own answer stays in the chain. Chain: {0}", Describe(thrown))
+            .Which.StatusCode.Should().Be((HttpStatusCode)int.Parse(status[..3], CultureInfo.InvariantCulture));
     }
 
     [Fact]

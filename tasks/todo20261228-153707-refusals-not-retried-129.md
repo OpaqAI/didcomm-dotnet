@@ -111,7 +111,7 @@ New HTTP tests go in a new file, `Transports/HttpTransportRefusalTests.cs`. They
 that a later send goes out. They don't pin the exception type (#132) or a shared breaker (#131): where a
 breaker has to be open, the blocked send goes to the same destination.
 
-The first eleven rows are in `HttpTransportRefusalTests`. Settings: three retries and a breaker
+The first twelve rows are in `HttpTransportRefusalTests`. Settings: three retries and a breaker
 threshold of four, so one transient failure makes four attempts and opens the breaker, and the next send to
 the same destination makes none. "Before" is the unchanged source. Each mutation was built, tested,
 reverted and rebuilt; the suite was green after the last revert.
@@ -128,7 +128,8 @@ reverted and rebuilt; the suite was green after the last revert.
 | [x] `A_host_name_no_lookup_takes_is_tried_once_and_not_counted` (312 characters) | one attempt for each of five sends | fails | `ConnectAsync` lets `ArgumentException` out |
 | [x] `A_refused_connection_…`, `An_unreachable_proxy_…`, `A_name_that_does_not_resolve_is_retried_and_counted` | still transient | pass | any inner exception is a refusal; the breaker counts nothing |
 | [x] `An_attempt_that_runs_out_of_time_is_retried_and_counted` | the rewritten predicate keeps the timeout | passes | a rejected timeout is not transient |
-| [x] `An_attempt_the_client_itself_cancels_is_retried` | the retry keeps `TaskCanceledException` | passes | the retry ignores it |
+| [x] `An_attempt_the_client_itself_cancels_is_retried_and_not_counted` | the retry keeps `TaskCanceledException`, the breaker still ignores it | passes | the retry ignores it; the breaker counts it |
+| [x] `A_refusal_on_a_retry_ends_the_retries_there` (`503`, `503`, `403`) | three attempts | fails | the predicate ignores the proxy's refusal |
 | [x] `ClassificationAndLeakProbes.Http_connect_time_refusal_is_not_retried` | skipped since the proxy change because of this gap; runs again | fails | the predicate ignores the check's refusal |
 | [x] `WebSocketTrustedProxyTests.A_destination_the_proxy_refuses_ends_the_send_on_the_first_attempt` (ws, wss, `407`, session socket) | one `CONNECT`, one socket | fails | the new branch in `ConnectPinnedAsync` never applies |
 | [x] `WebSocketTrustedProxyTests.After_the_proxy_refused_a_destination_the_next_send_asks_it_again` | a refusal ends one send, not the endpoint | passes | none: a guard on behaviour that did not change |
@@ -176,10 +177,29 @@ the caller's choice, as for any `4xx` today.
 ## Verification
 
 - [x] Each test of a refusal fails on `f2cb596` or under its mutation, and passes after.
-- [ ] QA pass, then one adversarial pass.
+- [x] QA pass (below).
+- [ ] Adversarial pass.
 - [ ] Local gate: Release build with warnings as errors, full test suite, pack with package validation
       against 1.5.1.
 - [ ] CI green on the pull request's head.
+
+## QA pass
+
+1,139 cases compared with `f2cb596` (proxy schemes, statuses, credentials, hang-ups, stalls, direct and
+bypassed connections, settings at their edges, cancellation, direct push, the session socket). 338 differ,
+each one a refusal or a host name the lookup won't take.
+
+| Finding | What became of it |
+|---|---|
+| A proxy whose own host name is too long to look up counted as a refused destination over HTTP | **Fixed.** `TrustedProxyRoute.From` refuses it like its other invalid values, in both copies (`TrustedProxyRouteDriftTests`, 254 and 255 characters). `TrustedProxy` is unreleased |
+| The `TrustedProxy` CHANGELOG entry still said a connect-time refusal is retried and counted | **Fixed**: paragraph removed |
+| FR-TRN-13 said a proxy's refusal is never retried, which a SOCKS proxy's is | **Fixed** |
+| "Not counted" reads as "no effect"; to Polly it is a good answer | **Wording**: "not counted as a failure, as with a `4xx` from the destination". The detail is in the architecture doc |
+| A host that throws our `TransportException` from its own connect callback now has it read as a refusal | **Kept.** A host that uses the public `OutboundEndpointGuard` there gets the right answer this way |
+| .NET also refuses a name of exactly 255 characters | **Kept**: "longer than 255 characters is refused" is true, and matches the existing wording |
+
+Not covered: a mixed public and private answer inside `ConnectAsync` has no committed test, because that
+method has no lookup seam (as before). QA checked it in a patched copy: private addresses are dropped, as before.
 
 ## Who decided what
 
