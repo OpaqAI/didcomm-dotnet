@@ -6,6 +6,118 @@ All notable changes to didcomm-dotnet are documented here. Format follows
 
 ## [Unreleased]
 
+> Three new packages ship for the first time (#88). `DidComm.Mediator` and
+> `DidComm.Mediator.AspNetCore` run a mediator: a service that keeps messages for recipients that
+> can't always be reached. `DidComm.Mediator.Client` is what a wallet uses to receive its messages
+> through one. They support Coordinate Mediation 3.0 and 2.0, and Message Pickup 3.0 and 4.0. If you
+> don't use a mediator, you don't need them.
+>
+> The six packages already on nuget.org have one breaking API change, in `DidComm.Adapters.NetDid`.
+> They also behave differently in ways the compiler does not show, so read the two lists below before
+> you move from 1.5.1.
+
+**What to do when you upgrade from 1.5.1**
+
+1. **Move every `DidComm.*` package to 2.0.0 together.** Packages that call each other's internals now
+   require each other at exactly the same version, so mixing 2.0.0 with a later version gives `NU1608`
+   or `NU1107` at restore. A 1.5.x package left behind restores without a warning, and can fail at run
+   time. ([details][2.0-pins])
+2. **Raise the dependencies you reference yourself** to at least NetDid 5.0.0, NetCrypto 2.0.0,
+   DataProofsDotnet 3.0.0, Microsoft.Extensions 10.0.16 and Polly 8.9.1. A lower direct reference
+   fails restore with `NU1605`. ([details][2.0-dependencies])
+3. **If you use `DidComm.Adapters.NetDid`, change the key store you pass in.** This is the breaking API
+   change: `NetDidKeyStoreSecretsResolver` takes NetCrypto's `ICapableKeyStore`, because NetCrypto
+   2.0.0 removed `IKeyStore`. ([details][2.0-dependencies])
+4. **If your host reaches other agents through a proxy, set `TrustedProxy`** on both the HTTP and the
+   WebSocket transport. They now connect directly and ignore `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`
+   and the system's proxy settings, so until you name the proxy, sends fail or go around it. The proxy
+   must refuse internal destinations itself, because the library can't see where a connection goes
+   after it. ([details][2.0-proxy])
+5. **If you set `AllowSameSocketReplies`, the sender must now ask for replies on its connection.** The
+   first message on the connection must be authcrypted and carry `return_route: all` and a current
+   `created_time`. (`SendOptions.ReturnRoute`, new in 2.0.0, sets both headers.) Otherwise your handler
+   still runs, but its reply is not sent. ([details][2.0-return-route])
+6. **If you wrote your own `IThreadStateStore`, compare ids ignoring letter case,** as the spec
+   requires and the library now does. Otherwise a peer that changes the letter case of an id starts a
+   new thread. ([details][2.0-id-case])
+7. **If you decrypt a forward and then pass it as plaintext to `ForwardProcessor.ProcessAsync(string)`,
+   pass the `UnpackResult` instead.** The string overload now refuses a forward that is not encrypted
+   to a key you hold, with a `ConsistencyException`. ([details][2.0-forward])
+8. *To be completed when #132 merges: what to change if you catch the exceptions of a failed send.*
+9. **Run on .NET 10.0.16 or later, or 11.0.1 or later on .NET 11.** In earlier runtimes, crafted JSON
+   can make `System.Text.Json` use excessive CPU, and only a runtime update fixes that.
+   ([details][2.0-restore])
+
+**What else behaves differently**
+
+If you only pack and unpack messages, only the points on refused input and on `UnpackAsync` concern you.
+
+- **More input is refused:** a message whose `id`, `thid` or `pthid` is longer than 512 characters, both
+  when you pack it and when you unpack it ([details][2.0-id-length]); a P-256, P-384, P-521 or secp256k1
+  key in a JWK without its leading zero bytes, and a did:key or did:peer that is not in its standard form
+  ([details][2.0-dependencies]); an HTTP request or a STOMP frame whose content type is not the one of
+  the envelope in it, with `415` over HTTP ([details, in the entry on direct push][2.0-endpoints]); and,
+  in `ForwardProcessor`, a forward whose attachment is not a DIDComm message ([details][2.0-frames]).
+- **A WebSocket peer has 60 seconds to deliver each message,** and a new connection has 60 seconds for
+  its first one. After that it is closed with status 1008. A connection that has delivered a message
+  may then stay idle. `MessageReceiveTimeout` changes the limit. ([details][2.0-receive-limit])
+- **The endpoints that call your registered handlers** (`MapDidCommEndpoint(pattern)` and
+  `MapDidCommWebSocket(pattern)`) drop two kinds of authcrypted message if they have no current
+  `created_time` or are a repeat: those with `return_route: all` or `thread`, and those of Coordinate
+  Mediation and Message Pickup. `DidCommClient.SendAsync` adds the time itself in 2.0.0. Over HTTP, a
+  message with `return_route: all` can be answered `200` with your handler's reply as the body, instead
+  of `202`. ([details][2.0-return-route])
+- **A message inside a forward addressed to you is read.** Some mediators wrap a message once more, for
+  its recipient. Your endpoint used to answer such a forward `202` and never read the message inside; it
+  now passes that message to your code. ([details, in the entry on direct push][2.0-endpoints])
+- **WebSocket messages go out as text frames,** not binary ones; STOMP frames stay binary. 1.5.x peers
+  accept both. ([details][2.0-frames])
+- **Trust Ping and Discover Features answer in the thread that the request names** with `thid`. They
+  used to answer on the request's `id`. ([details][2.0-threads])
+- **`UnpackAsync` throws `OperationCanceledException` only when you cancel it.** If a timeout inside
+  your key store or DID resolver makes the unpack fail, you now get a `DidCommException` with the timeout
+  as its inner exception. ([details][2.0-unpack])
+- **Disposing the WebSocket transport can take up to `WebSocketTransportOptions.SendTimeout`** (30
+  seconds by default), because it waits for its peers to answer the close.
+  ([details, in the entry on Message Pickup 4.0][2.0-dispose])
+- *To be completed when #131 merges: the circuit breaker of the HTTP transport.*
+- *To be completed when #129 merges: a destination that is refused.*
+
+**Security.** 1.5.1 brings in `Microsoft.Bcl.Cryptography` 10.0.2, which
+[GHSA-jhxf-6qff-p2jg](https://github.com/advisories/GHSA-jhxf-6qff-p2jg) flags. 2.0.0 brings in 10.0.16;
+the .NET runtime needs its own update (step 9) ([details][2.0-restore]). The direct connections, the
+WebSocket time limit and the 512-character limit above are security hardening. The check that keeps
+sends away from private addresses also refuses two more IPv6 forms, and the receive endpoints no longer
+log a rejected message's exception text ([details][2.0-fixes]). If anyone can reach your endpoint, set
+the server limits in [SECURITY.md, "Public endpoints"](SECURITY.md#public-endpoints). Only 2.0.x gets
+security fixes from now on.
+
+The entries below are in the order the work landed, newest first. Where two of them disagree, the one
+nearer the top describes what ships.
+
+[2.0-pins]: #added--samples-sample-11-mediatedagent-sample-04-as-a-routing-relay-cookbook-ccff-exact-versions-between-internals-coupled-packages-97-epic-88
+[2.0-dependencies]: #changed--every-dependency-moves-to-its-latest-stable-release-and-netdidkeystoresecretsresolver-takes-netcryptos-icapablekeystore-breaking-the-next-release-is-200-146
+[2.0-proxy]: #changed--transports-direct-connections-by-default-and-an-explicit-trustedproxy-setting-security-hardening-tracked-privately-epic-88
+[2.0-return-route]: #changed--return-route-receive-side-91
+[2.0-id-case]: #fixed--message-ids-are-compared-ignoring-letter-case-and-the-built-in-responders-answer-as-the-did-that-decrypted-the-request-found-while-fixing-138-pr-141-epic-88
+[2.0-forward]: #changed--forwardprocessor-posture-and-delay_milli-cap-90
+[2.0-restore]: #security--restore-works-again-netcrypto-200-clears-ghsa-jhxf-6qff-p2jg-146
+[2.0-id-length]: #changed--a-message-whose-id-thid-or-pthid-is-longer-than-512-characters-is-refused-security-hardening-tracked-privately-epic-88
+[2.0-endpoints]: #added--the-mediator-can-push-a-stored-message-to-the-recipients-own-endpoint-mediatoroptionsdirectpush-fr-pick-09-step-3-110-epic-88-the-plain-receiving-endpoints-open-a-message-a-mediator-re-wrapped
+[2.0-frames]: #changed--only-didcomm-messages-are-passed-on-and-they-go-out-as-websocket-text-frames-98-epic-88
+[2.0-receive-limit]: #changed--websocket-endpoints-and-the-websocket-transport-close-a-peer-that-takes-too-long-to-deliver-a-message-security-hardening-tracked-privately-epic-88
+[2.0-threads]: #fixed--trust-ping-and-discover-features-replies-stay-in-the-thread-the-request-declares-138-epic-88
+[2.0-unpack]: #fixed--unpack-failures-that-escaped-as-raw-exceptions-or-told-a-key-holder-from-a-stranger-146
+[2.0-dispose]: #added--message-pickup-40-in-both-roles-the-mailbox-refuses-messages-that-are-not-encrypted-a-live-push-that-comes-back-unconfirmed-is-not-pushed-again-fr-pick-12-100-epic-88
+[2.0-fixes]: #fixed--found-by-the-95-qa-and-adversarial-passes-present-before-95-95
+
+### Fixed — flushing the observer queue during shutdown reports that it is disposed (#136, PR #147)
+
+A flush of the inbound observer queue that ran at the same moment as its shutdown could fail with an
+`InvalidOperationException` about a reserved slot. It now fails with `ObjectDisposedException` instead.
+Only the library's own tests flush that queue (the method is internal), so nothing changes for users of
+the packages. Contributed by [Beehtrix](https://github.com/Beehtrix).
+
 ### Security — restore works again: NetCrypto 2.0.0 clears GHSA-jhxf-6qff-p2jg (#146)
 
 - **`Microsoft.Bcl.Cryptography` now resolves to 10.0.16, not 10.0.2.** Through NetCrypto 1.7.1 the
@@ -1204,8 +1316,9 @@ went away, and the messages came back. Both ends now finish properly:
   - the `MessagePickupVersion` enum (`Negotiate`, `V4`, `V3`);
   - `MediatorClientOptions.MessagePickupVersion`, default `Negotiate`.
 
-Nothing changes in Core, the transports, `DidComm.AspNetCore` or DI. The 4.0 message codec is
-internal, so 4.0 adds no public message builders.
+No public API changes in Core, the transports, `DidComm.AspNetCore` or DI; two of them behave
+differently, as the start of this entry says. The 4.0 message codec is internal, so 4.0 adds no public
+message builders.
 
 **What 4.0 changes on the wire**, as built (the 4.0 page at `decentralized-identity/didcomm.org@a26926c`,
 `site/content/protocols/messagepickup/4.0/readme.md`):
@@ -1491,7 +1604,7 @@ must be greater than zero and at most `Int32.MaxValue` milliseconds; the setter 
 
 **Release note for 1.5.1 users (log content).** In 1.5.1, a stranger's message type, and the wire
 values `Message.Validate` quotes in its errors (such as a `thid`), were written into Warning and
-Information log lines at the default configuration, unbounded and with their line breaks. 1.6.0
+Information log lines at the default configuration, unbounded and with their line breaks. 2.0.0
 writes neither (#95).
 
 **API.** Additive only: `DidCommReceiveOptions.MessageReceiveTimeout` and
@@ -2094,7 +2207,7 @@ sends direct), the HTTP transport's connect-time refusal still reaches the resil
 
 **Consumer impact — upgrade every `DidComm.*` package together, patch releases included.**
 Packages that call each other's internals through `InternalsVisibleTo` now depend on each other at an
-exact version (`[1.6.0]`) instead of a minimum (`>= 1.6.0`). This changes three packages that are
+exact version (`[2.0.0]`) instead of a minimum (`>= 2.0.0`). This changes three packages that are
 already on nuget.org: **`DidComm.Transports.WebSocket`, `DidComm.AspNetCore` and
 `DidComm.Extensions.DependencyInjection` now depend on `DidComm.Core` at exactly their own version.**
 (The owner's decision named `DidComm.Transports.WebSocket`; the grants show the other two call Core's
@@ -2104,9 +2217,9 @@ internals as well.) The new packages are pinned the same way: `DidComm.Mediator.
 does not call Core's internals (`DidComm.Core` no longer grants them to the adapter, which never used
 them; no API change). (`DidComm.Transports.Http` kept a minimum dependency here too; since #110 it calls
 a Core internal and is pinned exactly — see the #110 entry.)
-- **What a mixed install sees now.** An app that references, for example, `DidComm.Mediator` 1.6.0
-  and `DidComm.Core` 1.6.1 directly gets **NU1608** at restore ("requires DidComm.Core (= 1.6.0) but
-  version 1.6.1 was resolved") instead of a `MissingMethodException` at run time. Two of our packages
+- **What a mixed install sees now.** An app that references, for example, `DidComm.Mediator` 2.0.0
+  and `DidComm.Core` 2.0.1 directly gets **NU1608** at restore ("requires DidComm.Core (= 2.0.0) but
+  version 2.0.1 was resolved") instead of a `MissingMethodException` at run time. Two of our packages
   at different versions that pin Core differently fail restore with **NU1107**. NU1608 is a warning:
   set `<WarningsAsErrors>NU1608</WarningsAsErrors>`, or keep every `DidComm.*` package on one version
   with central package management, to make a mix fail the build.
@@ -2140,8 +2253,9 @@ a Core internal and is pinned exactly — see the #110 entry.)
 - **`samples/04-MediatorAgent` is now a routing relay only.** The library's routing role
   (`AddRoutingMediator()` behind the registry-aware `MapDidCommEndpoint`) with a host `IForwardSink`
   that waits for the transport acknowledgement and relays to Bob's own inbox with `SendPackedAsync`,
-  each relay bounded by its own timeout. The library's built-in push to a recipient endpoint is
-  deferred to #110. It also shows Discover Features answered on the same request
+  each relay bounded by its own timeout. When this entry was written, the library's built-in push to a
+  recipient endpoint was deferred to #110; it was added later in this same release, see the #110 entry
+  above. It also shows Discover Features answered on the same request
   (`SendOptions.ReturnRoute` → `SendResult.Returned`), a registered recipient with no inbox
   (`NullForwardSink`), a forward for an unregistered DID dropped with 202, the transport's
   connect-time SSRF check, and the same relay composed without a DI container.
@@ -2900,10 +3014,11 @@ gate (#98), Coordinate Mediation 2.0 (#99) and Pickup 4.0 (#100).
   pushes holds a worker at most once every three push timeouts. `MessagePickupQueue.DeliverAsync`
   called by a host with `AllowLive: true`, the default, still pushes live itself, on the caller's
   thread.
-- **Direct push is deferred to #110.** The spec's optional third delivery step — pushing a stored
-  message to an endpoint the host registered for its recipient — is not in this release, by [owner
-  decision](https://github.com/OpaqAI/didcomm-dotnet/issues/88#issuecomment-6871566704); it is
-  tracked in [#110](https://github.com/OpaqAI/didcomm-dotnet/issues/110). A host can push
+- **Direct push was added later in this same release, see the #110 entry above.** When this entry was
+  written, the spec's optional third delivery step — pushing a stored message to an endpoint the host
+  registered for its recipient — was deferred to
+  [#110](https://github.com/OpaqAI/didcomm-dotnet/issues/110), by [owner
+  decision](https://github.com/OpaqAI/didcomm-dotnet/issues/88#issuecomment-6871566704). A host can push
   forwarded messages itself through its own `IForwardSink` (the #90 seam, with
   `AddRoutingMediator()`; `AddMediator()` refuses a host sink).
 - **Start-up checks** (FR-MED-07). In a generic host (`WebApplication`, `Host`) a hosted service
@@ -5548,7 +5663,10 @@ no unpack path accepts one — `UnpackResult` is a positional record, so only a 
   never-snapshotted synthetic message preserves the caller's six positional members for
   compatibility; caller-supplied bindings and addressing are never preserved.
 
-## [1.3.0] - 2026-06-22
+## [1.3.0] - 2026-07-20
+
+> Additive feature release — new public API, no wire change, no breaking change. Closes **#49**
+> and **#50**.
 
 ### Added — fail-closed skid guard on authenticated decrypt (defense in depth, #52)
 
@@ -5573,11 +5691,6 @@ O(plaintext) pass per inbound message. Snapshot registration stays at the unpack
 verified-at-unpack immutability binding from #51 is unchanged, and all #51 correlator/observer trust
 tests pass unmodified. New tests pin the lazy contract (no scan on registration, exact multibyte
 count on first read, memoized thereafter).
-
-## [1.3.0] - 2026-07-19
-
-> Additive feature release — new public API, no wire change, no breaking change. Closes **#49**
-> and **#50**.
 
 ### Added — Discover Features 2.0 initiator round-trip (FR-PROTO-05a)
 

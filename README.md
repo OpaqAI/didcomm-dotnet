@@ -3,7 +3,7 @@
 [![NuGet](https://img.shields.io/nuget/v/DidComm.Core.svg)](https://www.nuget.org/packages/DidComm.Core)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![.NET](https://img.shields.io/badge/.NET-10.0-purple.svg)](https://dotnet.microsoft.com/)
-[![Status](https://img.shields.io/badge/phases%200--6-complete-brightgreen.svg)](#roadmap)
+[![Status](https://img.shields.io/badge/phases%200--7-complete-brightgreen.svg)](#roadmap)
 [![Spec](https://img.shields.io/badge/spec-DIDComm%20v2.1-informational.svg)](https://identity.foundation/didcomm-messaging/spec/v2.1)
 
 A .NET 10 implementation of **DIDComm Messaging v2.1** — the [DIF](https://identity.foundation/) protocol for confidential, integrity-protected, optionally non-repudiable messaging between parties identified by Decentralized Identifiers (DIDs).
@@ -70,7 +70,7 @@ The 24 lines above are the body of [`samples/01-Quickstart`](samples/01-Quicksta
 
 ## Project status
 
-**Phases 0–6 complete.** The library has a public Pack / Unpack / Send
+**Phases 0–7 complete.** The library has a public Pack / Unpack / Send
 surface (`DidCommClient`), DID resolution via [NetDid 5.0.0](https://github.com/OpaqAI/net-did),
 a consumer-supplied `ISecretsResolver` contract, the three protective envelope
 shapes (signed / anoncrypt / authcrypt) and their legal compositions, addressing
@@ -87,6 +87,11 @@ execution-based public-API coverage gate, and the observability and benchmark NF
 [Roadmap](#roadmap) for the per-item status and
 [`tools/interop-live/README.md`](tools/interop-live/README.md) for what each interop run actually
 executes.
+
+Phase 7 added the mediator service, first published in 2.0.0: `DidComm.Mediator` and
+`DidComm.Mediator.AspNetCore` run a mediator, and `DidComm.Mediator.Client` is the recipient side that a
+wallet uses. [Sample 11](samples/11-MediatedAgent/) shows both, and
+[`docs/codebase-architecture.md`](docs/codebase-architecture.md) describes how they work.
 
 Shipped highlights:
 
@@ -148,7 +153,7 @@ package per transport and integration. The badge at the top of this file shows t
 | `DidComm.Extensions.DependencyInjection` | `AddDidComm(...)` wiring with net-did resolution |
 | `DidComm.AspNetCore` | `MapDidCommEndpoint` / `MapDidCommWebSocket` / `MapDidCommOobEndpoint` receive endpoints |
 | `DidComm.Transports.Http`, `DidComm.Transports.WebSocket` | Sender-side transport bindings |
-| `DidComm.Adapters.NetDid` | Optional bridge from a NetDid key store to `ISecretsResolver` |
+| `DidComm.Adapters.NetDid` | Optional bridge from a NetCrypto key store to `ISecretsResolver` and `IOpaqueKeyResolver` |
 | `DidComm.Mediator.Client` | The recipient side of a mediator, for a wallet or other edge agent: `MediationClient` (enrol, register DIDs), `PickupClient` (fetch, acknowledge, live delivery; Message Pickup 4.0 or 3.0, negotiated or pinned), `AddMediatorClient()`, and the Coordinate Mediation / Message Pickup message builders and parsers. No mediator roles, no hosting, no ASP.NET Core |
 | `DidComm.Mediator` | Mediator service: Coordinate Mediation 3.0 and 2.0 and Message Pickup 3.0 and 4.0 (mediator role), store and policy contracts, and `AddMediator()` with the delivery pipeline; brings `DidComm.Mediator.Client` with it |
 | `DidComm.Mediator.AspNetCore` | `MapDidCommMediator`: the mediator's HTTP, WebSocket and out-of-band invitation endpoints |
@@ -315,10 +320,10 @@ app.MapDidCommWebSocket("/ws/didcomm",  async (unpacked, ct) => { /* host dispat
 Every sample builds and runs in CI via an in-process smoke test, and the FR-DX-01 coverage gate
 (`tests/DidComm.InteropTests/DxCoverage/`) fails the build if a public member of the shipped
 packages is not demonstrated. The gate measures **execution, not mention**: it instruments the
-nine shipped assemblies and re-runs all eleven samples plus the 33 cookbook sections in-process,
-then intersects real execution hits with the public surface. Of the 1021 public members, **994 are
-proven to execute**; the other 27 have no executable code at all (enums, const holders, two static
-readonly fields) and are itemized in the test output. The execution gate has no allowlist entries.
+nine shipped assemblies and re-runs all eleven samples plus the 34 cookbook sections in-process,
+then intersects real execution hits with the public surface. **Every public member that has executable
+code is proven to execute**; the others (enums, const holders, static readonly fields) have none and
+are itemized in the test output. The execution gate has no allowlist entries.
 A cheaper metadata-reference gate runs alongside it as a first check and carries 19 justified
 entries for members no sample can reference honestly (const holders, and constructors of results
 only the library produces). A companion test fails if a packable `src/` project is missing from the
@@ -337,7 +342,7 @@ gate's assembly list.
 
 ## Roadmap
 
-didcomm-dotnet is delivered in six phases (see [PRD §12](docs/didcomm-dotnet_PRD.md) for the full plan, exit criteria, and per-phase agent kickoff prompts):
+didcomm-dotnet is delivered in eight phases (0–7; see [PRD §12](docs/didcomm-dotnet_PRD.md) for the full plan, exit criteria, and per-phase agent kickoff prompts):
 
 | Phase | Scope | Status |
 |---|---|---|
@@ -348,7 +353,7 @@ didcomm-dotnet is delivered in six phases (see [PRD §12](docs/didcomm-dotnet_PR
 | **4** | Routing & mediation (Forward protocol, mediator-as-DID-endpoint, rewrapping) | ✅ Complete |
 | **5** | Transports (HTTPS + ASP.NET Core receive, WebSocket) | ✅ Complete |
 | **6** | Protocols, cross-message concerns, live interop, samples, release | ✅ Complete |
-| **7** | Mediator service: return route, Coordinate Mediation, Message Pickup, `AddMediator()`, the recipient client, sample 11 | ✅ Built — the client's slow-sender hardening (#111) was the last issue on the epic ([#88](https://github.com/OpaqAI/didcomm-dotnet/issues/88)) |
+| **7** | Mediator service: return route, Coordinate Mediation, Message Pickup, `AddMediator()`, the recipient client, sample 11 | ✅ Complete, first published in 2.0.0 ([#88](https://github.com/OpaqAI/didcomm-dotnet/issues/88)) |
 
 Phase 6, in detail:
 
@@ -386,8 +391,8 @@ didcomm-dotnet/
 ├── samples/
 │   ├── _shared/                                   # Narrator + PeerIdentityFactory (did:peer:2 via NetDid)
 │   ├── 01-Quickstart/                             # the README quickstart, compiled and CI-verified
-│   ├── 02-Cookbook/                               # one narrated section per PRD §14.2 API task (A–BB)
-│   └── 03…10                                      # the §14.3 sample applications (see the Samples table)
+│   ├── 02-Cookbook/                               # one narrated section per PRD §14.2 API task (A–HH)
+│   └── 03…11                                      # the §14.3 sample applications (see the Samples table)
 ├── tools/
 │   ├── FixtureGen/                                # emits the published `source: didcomm-dotnet` vectors (FR-IX-06)
 │   ├── InteropCli/                                # mint/pack/unpack CLI for the live harness
@@ -395,6 +400,7 @@ didcomm-dotnet/
 ├── benchmarks/
 │   └── DidComm.Benchmarks/                        # NFR-07 BenchmarkDotNet suite (results in its README)
 ├── docs/
+│   ├── codebase-architecture.md                   # the map of what is actually built
 │   └── didcomm-dotnet_PRD.md                      # normative product requirements
 ├── tasks/                                         # phased todo files + lessons.md
 ├── Directory.Build.props
@@ -416,7 +422,7 @@ If you're filing an issue or PR for a specific requirement, please reference its
 
 ## Security
 
-didcomm-dotnet handles cryptographic key material and implements security-critical primitives (JWE, JWS, ECDH-1PU, AES-CBC-HMAC). If you discover a vulnerability, **do not open a public issue**. See [SECURITY.md](SECURITY.md) for the responsible-disclosure process.
+didcomm-dotnet handles cryptographic key material and builds security-critical envelopes (JWE and JWS, with ECDH-1PU and AES-CBC-HMAC). If you discover a vulnerability, **do not open a public issue**. See [SECURITY.md](SECURITY.md) for the responsible-disclosure process.
 
 ## Code of Conduct
 

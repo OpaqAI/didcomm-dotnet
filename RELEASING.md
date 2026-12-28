@@ -29,9 +29,9 @@ A `v*` tag publishes all nine packages plus their `.snupkg` symbol packages
 | `DidComm.AspNetCore` | `MapDidCommEndpoint` / `MapDidCommWebSocket` / `MapDidCommOobEndpoint` receive endpoints |
 | `DidComm.Transports.Http` | HTTPS sender transport binding |
 | `DidComm.Transports.WebSocket` | WebSocket sender transport binding |
-| `DidComm.Adapters.NetDid` | Optional bridge from a NetDid key store to `ISecretsResolver` |
+| `DidComm.Adapters.NetDid` | Optional bridge from a NetCrypto key store to `ISecretsResolver` and `IOpaqueKeyResolver` |
 | `DidComm.Mediator.Client` | The recipient side of a mediator (`MediationClient`, `PickupClient`, `AddMediatorClient()`) and the Coordinate Mediation / Message Pickup message builders and parsers both roles share; what a wallet references |
-| `DidComm.Mediator` | Mediator service: Coordinate Mediation 3.0 and Message Pickup 3.0 (mediator role), store and policy contracts, and `AddMediator()` with the delivery pipeline; depends on `DidComm.Mediator.Client` |
+| `DidComm.Mediator` | Mediator service: Coordinate Mediation 3.0 and 2.0 and Message Pickup 3.0 and 4.0 (mediator role), store and policy contracts, and `AddMediator()` with the delivery pipeline; depends on `DidComm.Mediator.Client` and `DidComm.Transports.Http` |
 | `DidComm.Mediator.AspNetCore` | `MapDidCommMediator`: the mediator's HTTP, WebSocket and out-of-band invitation endpoints |
 
 Tests and samples set `IsPackable=false`, so they are never published.
@@ -40,14 +40,14 @@ Tests and samples set `IsPackable=false`, so they are never published.
 internals of others through `InternalsVisibleTo` — `DidComm.Mediator.AspNetCore` calls internals of
 `DidComm.AspNetCore` (the mediator's WebSocket endpoint) and of `DidComm.Mediator`, `DidComm.Mediator`
 calls internals of `DidComm.Mediator.Client` (the message helpers both roles share), and
-`DidComm.AspNetCore`, `DidComm.Extensions.DependencyInjection`, `DidComm.Transports.WebSocket`,
-`DidComm.Mediator.Client` and `DidComm.Mediator` call internals of `DidComm.Core`. An internal call is
-safe only between packages built from the same commit: always publish all of them together from one
-tag, never one package alone.
+`DidComm.AspNetCore`, `DidComm.Extensions.DependencyInjection`, `DidComm.Transports.Http`,
+`DidComm.Transports.WebSocket`, `DidComm.Mediator.Client` and `DidComm.Mediator` call internals of
+`DidComm.Core`. An internal call is safe only between packages built from the same commit: always
+publish all of them together from one tag, never one package alone.
 
 **Internals-coupled packages depend on each other at an exact version.** Where a package calls
-another's internals, its packed dependency on that package is exact (`[1.6.0]`), not a minimum
-(`>= 1.6.0`), so an app that mixes versions gets a restore warning (NU1608) or error (NU1107) instead
+another's internals, its packed dependency on that package is exact (`[2.0.0]`), not a minimum
+(`>= 2.0.0`), so an app that mixes versions gets a restore warning (NU1608) or error (NU1107) instead
 of a `MissingMethodException` at run time. Every other dependency between `DidComm.*` packages stays a
 minimum. The `<InternalsVisibleTo>` items in the `.csproj` files are the only list: at pack time
 [`Directory.Build.targets`](Directory.Build.targets) makes the dependency on each granting project
@@ -56,7 +56,7 @@ pack step and the release workflow both enforce it. (`-p:DidCommSkipFriendPin=tr
 packing into an empty output directory with it must fail, which shows the check works.)
 `ShippedAssembliesListTests` pins the list of coupled pairs, so a new grant between shipped projects
 is a deliberate change; say what it does to consumers in the CHANGELOG. The detection works only among packages
-packed with this rule (1.6.0 and later): a published 1.5.x package declares a minimum on what is now
+packed with this rule (2.0.0 and later): a published 1.5.x package declares a minimum on what is now
 an internals edge, so an app mixing it with a later package restores without a warning. NU1608 is a
 warning, so an app that wants a mix to fail the build sets `<WarningsAsErrors>NU1608</WarningsAsErrors>`
 (or keeps every `DidComm.*` package on one version through central package management).
@@ -126,8 +126,9 @@ No secret is needed.
 
 ## Versioning policy
 
-- **SemVer.** Pre-1.0 (`0.y.z`) already signals the public API may change between
-  minors; `1.0.0` is reserved for the spec-complete release (see the README).
+- **SemVer.** A breaking change to the public API needs a new major version. Package
+  validation compares each packed package with the previous release and fails on a break
+  that is not declared in a suppression file.
 - **Tag-driven.** The package version comes from the **git tag**, not a file: a tag
   `vX.Y.Z` is stripped of its leading `v` and passed as `-p:DidCommVersion=X.Y.Z` to
   build/pack. The `<DidCommVersion>` in
@@ -142,18 +143,18 @@ No secret is needed.
 
 1. **Green `main`.** Ensure CI is green on the commit you intend to tag.
 2. **Update the CHANGELOG.** In [`CHANGELOG.md`](CHANGELOG.md):
-   - Rename `## [Unreleased]` → `## [0.1.0-preview.1] - YYYY-MM-DD` (the release date).
+   - Rename `## [Unreleased]` → `## [X.Y.Z] - YYYY-MM-DD` (the release date).
    - Add a fresh empty `## [Unreleased]` above it.
    - Update the link footer: add
-     `[0.1.0-preview.1]: https://github.com/OpaqAI/didcomm-dotnet/releases/tag/v0.1.0-preview.1`
+     `[X.Y.Z]: https://github.com/OpaqAI/didcomm-dotnet/compare/vPREVIOUS...vX.Y.Z`
      and point `[Unreleased]` at
-     `.../compare/v0.1.0-preview.1...HEAD`.
+     `.../compare/vX.Y.Z...HEAD`.
    - Land this through a normal PR (never commit to `main` directly).
 3. **Tag the merge commit** on `main` and push the tag:
    ```bash
    git checkout main && git pull --ff-only
-   git tag v0.1.0-preview.1
-   git push origin v0.1.0-preview.1
+   git tag vX.Y.Z
+   git push origin vX.Y.Z
    ```
 4. **Approve the deployment.** The tag triggers the **Release** workflow. Its `pack` job
    builds → tests → `dotnet pack`, then `publish` pauses on the `nuget-release` environment.
@@ -171,10 +172,12 @@ No secret is needed.
 - A scratch project can restore them:
   ```bash
   dotnet new classlib -o /tmp/oob-smoke && cd /tmp/oob-smoke
-  dotnet add package DidComm.Core --prerelease
+  dotnet add package DidComm.Core --version X.Y.Z
   ```
 - Symbols resolve (step into library code with SourceLink in a debugger).
-- Create a GitHub Release from the tag with the CHANGELOG section as the notes.
+- Create a GitHub Release from the tag. Use the CHANGELOG section as the notes. If it is long, use
+  only its lead and link to the CHANGELOG at the tag: GitHub refuses notes over 125,000 characters.
+  Links to headings need the full address there.
 
 ---
 
@@ -184,5 +187,4 @@ NuGet packages **cannot be deleted** once pushed. If a release is broken:
 
 - **Unlist** the version on nuget.org (hides it from search/restore; existing
   pins still resolve) and/or mark it **deprecated** with a message.
-- Ship the fix as a new patch/prerelease (e.g. `v0.1.0-preview.2`) — never re-push the
-  same version.
+- Ship the fix as a new patch release — never re-push the same version.
