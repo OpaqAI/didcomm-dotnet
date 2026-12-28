@@ -219,10 +219,11 @@ public static class DidCommEndpointRouteBuilderExtensions
     /// </para>
     /// <para>
     /// The dispatch carries a transport acknowledgement (<see cref="ProtocolContext.Acknowledged"/>):
-    /// it completes from <c>Response.OnCompleted</c>, once the response (the <c>202</c>, or the
-    /// <c>200</c> carrying the returned message) has been committed to the client, and is cancelled
-    /// when the request is aborted first or when the response turns into the uniform 400 after the
-    /// handler ran. A handler that must not act before the sender holds the response — the
+    /// it completes once the response (the <c>202</c>, or the <c>200</c> carrying the returned message)
+    /// has been committed (from <c>Response.OnCompleted</c>, or earlier for a forward's 202, below), and
+    /// is cancelled when the request is aborted first (not on a server that cannot abort one, below) or when
+    /// the response turns into the uniform 400 after the handler ran. A handler that must not act before
+    /// the sender holds the response — the
     /// mediator's <c>ForwardHandler</c>, whose processor and sink never run before the response is
     /// on the wire (FR-ROUTE-11) — waits on it; other handlers ignore it.
     /// </para>
@@ -230,19 +231,53 @@ public static class DidCommEndpointRouteBuilderExtensions
     /// <b>A forward's 202 has 10 seconds.</b> When the handler that ran is the
     /// <see cref="ForwardHandler"/>, the endpoint completes the <c>202</c> itself, and the
     /// acknowledgement completes as soon as the server has taken the whole response for the
-    /// connection — not later, when completion callbacks run: a slow <c>Response.OnCompleted</c>
-    /// callback of other middleware, or the client closing its connection while such callbacks run,
-    /// can no longer take the acknowledgement back. If the server has not taken the 202 within 10
+    /// connection — not later, when completion callbacks run. If the server has not taken it within 10
     /// seconds of the handler's return (a client that does not read its responses, so the write
-    /// cannot finish), the acknowledgement is cancelled — the forward is dropped as
-    /// <c>Dropped-Unacknowledged</c> and its place in the handler's queue bound is released — and the
-    /// request is aborted, so the sender never receives a 202 for a forward that was not relayed. An
+    /// cannot finish, or middleware that keeps the response back), the request is aborted and the
+    /// forward waits no longer: it is dropped or relayed, as below. An
     /// honest client takes the empty 202 at once; one that does not read its responses (requests
-    /// pipelined on one connection and never read) could otherwise keep a forward reserved for as
-    /// long as the connection lives. The deadline is the same whether or not <c>next</c> is
+    /// pipelined on one connection and never read) could otherwise keep a forward waiting, and its place
+    /// in the handler's queue bounds, for as long as the connection lives. A relayed forward keeps that
+    /// place until the sink has finished with it, however long that takes.
+    /// </para>
+    /// <para>
+    /// <b>A forward dropped as <c>Dropped-Unacknowledged</c> never has a 202</b>, on a server that can abort
+    /// a request (for one that cannot, see below). When the request is
+    /// cancelled (the client closes its connection, or a host's request timeout gives up on it) or the 10
+    /// seconds run out, what counts is whether the server had started the response
+    /// (<c>Response.HasStarted</c>). If it had not, the request is aborted instead of answered and the
+    /// forward is dropped: the sender sees its connection closed (HTTP/2: its stream reset) and can send
+    /// again. If it had, the sender may hold its 202, so the forward is relayed; a sender that did not get
+    /// the 202 after all and sends again is relayed twice. A 202 that fails to start (a callback or a wrapper of
+    /// other middleware throws) is withdrawn in the same way, and the failure rethrown; on a server that
+    /// reports it as started all the same (HTTP.sys, by its source), the forward is relayed.
+    /// </para>
+    /// <para>
+    /// <b>A server that cannot abort a request.</b> A server without an
+    /// <c>IHttpRequestLifetimeFeature</c> of its own (AWS Lambda's) gets ASP.NET Core's default one, whose
+    /// <c>Abort()</c> does nothing: the sender is answered whatever happened to its request. There a
+    /// cancelled request decides nothing, and the endpoint leaves the response to the server: when it has
+    /// ended, the forward is relayed if the response started as a 2xx, and dropped if not. A forward still
+    /// waiting at the 10 seconds is relayed then, unless an error was sent. If its sender gets an error after
+    /// that, or because a callback throws as the response starts, and sends again, it is relayed twice. A
+    /// lifetime feature of the server's own whose <c>Abort()</c> does nothing, or a wrapper around the default
+    /// one, is not recognised, and not supported.
+    /// </para>
+    /// <para>
+    /// <b>A forward is not relayed before the server has started its 202.</b> Middleware may wrap the
+    /// response body in any way. While it keeps the whole response back, the forward waits, within the
+    /// same 10 seconds; if the sender is then answered with anything but a 2xx, the forward is dropped,
+    /// because its sender knows to send again. Middleware must not start the response before the endpoint
+    /// runs, and middleware that replaces the server's <c>IHttpResponseFeature</c> or
+    /// <c>IHttpRequestLifetimeFeature</c> must keep the server's <c>HasStarted</c>, <c>StatusCode</c> and
+    /// <c>Abort</c>.
+    /// </para>
+    /// <para>
+    /// The deadline is the same whether or not <c>next</c> is
     /// registered, and it is timed on the container's <see cref="TimeProvider"/>
     /// (<see cref="TimeProvider.System"/> when none is registered). Because the response is complete
-    /// when the endpoint returns, middleware that runs after it can no longer change that 202. No
+    /// when the endpoint returns, middleware that runs after it can no longer change that 202, unless
+    /// it kept the response back. No
     /// other response of this endpoint has a deadline, and the others are completed by the server
     /// as before.
     /// </para>
@@ -258,8 +293,7 @@ public static class DidCommEndpointRouteBuilderExtensions
     /// How long a <c>202</c> the <see cref="ForwardHandler"/> produced has to be committed, counted
     /// from the handler's return: an honest client takes the empty 202 at once, and Kestrel's own
     /// default minimum data rate (240 B/s after a 5 s grace) would end a single stalled 202 write in
-    /// about 5.4 s; 10 s leaves room for a server under load and for an HTTP/2 connection queueing the
-    /// 202 behind other streams' data.
+    /// about 5.4 s; 10 s leaves room for a server under load.
     /// </summary>
     internal static readonly TimeSpan ForwardResponseDeadline = TimeSpan.FromSeconds(10);
 
@@ -320,10 +354,11 @@ public static class DidCommEndpointRouteBuilderExtensions
             // completes once the response has been committed to the connection — every path below
             // that reaches the handler returns 202, or the 200 carrying the returned message.
             // Cancelled when the request aborts before that, so a forward whose sender never received
-            // its 202 is not relayed. A response returned under a deadline (below) is completed by its
+            // its 202 is not relayed (a server that cannot abort still answers: there the answer decides).
+            // A response returned under a deadline (below) is completed by its
             // result, and the acknowledgement is decided when it has been handed to the transport;
-            // if the deadline passes first (a client that does not read), it is cancelled, then the
-            // request aborted, so the response cannot keep what the handler reserved for it. Any
+            // if the deadline passes first (a client that does not read), the request is aborted and it
+            // is decided then, so the response cannot keep what the handler reserved for it. Any
             // other response completes it from Response.OnCompleted (HttpResponseAcknowledgement).
             var acknowledgement = HttpResponseAcknowledgement.Start(httpContext);
 
@@ -383,15 +418,15 @@ public static class DidCommEndpointRouteBuilderExtensions
                 {
                     var accepted = Results.StatusCode(StatusCodes.Status202Accepted);
                     // Every forward the ForwardHandler judged, registered next or not, gets the same
-                    // deadline (D7): one whose 202 is not handed over in time is never relayed.
+                    // deadline (D7), and one dropped as Dropped-Unacknowledged never has a 202.
                     return outcome.Handler is ForwardHandler
-                        ? acknowledgement.WithDeadline(accepted, time ?? Clock(sp), ForwardResponseDeadline, deadlineLog, logger)
+                        ? acknowledgement.WithDeadline(accepted, time ?? Clock(sp), ForwardResponseDeadline, deadlineLog, logger, acceptsForward: true)
                         : accepted;
                 }
                 var answer = Results.Bytes(returnedBody, DidCommMediaTypes.Encrypted);
                 return time is null
                     ? answer
-                    : acknowledgement.WithDeadline(answer, time, returnedResponseDeadline!(sp) - time.GetElapsedTime(dispatchStarted), deadlineLog, logger);
+                    : acknowledgement.WithDeadline(answer, time, returnedResponseDeadline!(sp) - time.GetElapsedTime(dispatchStarted), deadlineLog, logger, acceptsForward: false);
             }
             catch (OperationCanceledException) when (httpContext.RequestAborted.IsCancellationRequested)
             {

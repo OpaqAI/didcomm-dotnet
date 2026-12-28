@@ -1,18 +1,15 @@
 using System.Globalization;
 using System.Text.Json;
 using AwesomeAssertions;
-using DidComm.Facade;
 using DidComm.Mediator.Coordination;
 using DidComm.Mediator.Pickup;
 using DidComm.Mediator.Pipeline;
 using DidComm.Mediator.Tests.Coordination;
 using DidComm.Messages;
-using DidComm.Protocols;
 using DidComm.Protocols.Routing;
 using DidComm.Resolution;
 using DidComm.Samples.Shared;
 using DidComm.Secrets;
-using DidComm.Transports.ReturnRoute;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Xunit;
@@ -264,15 +261,14 @@ public sealed class HostedServiceQaTests
         await using var fixture = PushFixture.Create(secrets: peers.Secrets, mediatorDid: mediator.Did);
         await fixture.EnrolAsync(peer.Did, "did:example:qa-live-recipient");
         var session = new LiveTestSession(peer.Did, mediator.Did);
-        fixture.Services.GetRequiredService<IReturnRouteSessionRegistry>().Register(session);
-        var client = fixture.Services.GetRequiredService<DidCommClient>();
-        var change = MessagePickup.CreateLiveDeliveryChange(peer.Did, mediator.Did, liveDelivery: true);
-        var packed = await client.PackEncryptedAsync(change, new PackEncryptedOptions(Recipients: new[] { mediator.Did }, From: peer.Did));
-        await fixture.Services.GetRequiredService<ProtocolDispatcher>().DispatchAsync(await client.UnpackAsync(packed.Message), client, fixture.Options, Task.CompletedTask, session, CancellationToken.None);
+        // Waits for the wake-up that turning live delivery on causes: served after the clock moves, it
+        // finds the message due and pushes it.
+        await fixture.GoLiveAsync(session);
         var before = session.Sent.Count;
 
         var result = await fixture.Queue.DeliverAsync("did:example:qa-live-recipient", PushFixture.Payload(40), new PickupDeliveryOptions(NotBefore: fixture.Time.GetUtcNow().AddMilliseconds(500)));
         fixture.Time.Advance(TimeSpan.FromSeconds(1));
+        await fixture.Dispatcher.WaitForIdleAsync(Wait); // a push that falling due started would show below
 
         result.Outcome.Should().Be(PickupDeliveryOutcome.Queued);
         session.Sent.Count.Should().Be(before, "nothing pushes it when it falls due");

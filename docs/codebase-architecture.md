@@ -517,7 +517,7 @@ Around it:
   before; after a client abort it propagates, as before. The close step in `finally` is unchanged.
 
 Not covered: the HTTP endpoints, whose acknowledgement gate is deliberate (#90: a forward whose
-request is aborted before its 202 is committed is never relayed; "Mediator routing core" below),
+request is aborted before its 202 has started is never relayed; "Mediator routing core" below),
 and the callback overload `MapDidCommWebSocket(pattern, onReceive)`, whose token is still the
 request's abort. What a disconnecting peer can still cause is under "Documented limits" in the
 mediator service section.
@@ -672,7 +672,7 @@ Inbound forward:
    the newest is dropped beyond either bound, decided on the request) and the handler returns
    `null`. The item is published to the pump only
    once `ProtocolContext.Acknowledged` completes: the registry-aware `MapDidCommEndpoint` creates
-   it per request, completes it from `Response.OnCompleted` (the 202 is committed) and cancels it
+   it per request, completes it once the 202 is committed (how: below) and cancels it
    on `RequestAborted` or a post-handler 400, passing it through the
    `ProtocolDispatcher.DispatchAsync(…, Task acknowledged, …)` overload — so neither the processing
    nor the sink runs before the 202 is committed (only a forward addressed to the mediator
@@ -694,28 +694,95 @@ Inbound forward:
    the server would), starts it (the `OnStarting` callbacks) and completes it itself
    (`Response.CompleteAsync()`), and once the server has taken the whole response it hands it over
    — the deadline ends and the acknowledgement completes there, not when completion callbacks run.
+   That call counts only if the server has started the response: middleware can collect the whole
+   response and send it later, and until then the forward keeps waiting, under the same deadline.
    Kestrel runs those only after the response was sent, one at a time and the last registered
    first, so a middleware that registers slow `OnCompleted` cleanup after the endpoint used to delay
    the acknowledgement's own callback past the deadline, which then cancelled it and aborted a
    connection whose client already held its 202: silent loss (PR #130 review, P1). A client closing
    its connection while such callbacks ran cancelled it too, through `RequestAborted`. Neither can
-   happen now: after the hand-over the abort registration is disposed. The deadline is
+   happen now: after the hand-over the abort registration is gone.
+   **A `Dropped-Unacknowledged` forward never has a 202 (#151).** (The other drops do, by design: an
+   unknown `next`, for example.) This paragraph is about a server that can abort a request; the next is
+   about one that cannot. A sender holding a 202 does not send again, so the
+   acknowledgement of a forward may be cancelled only when no 202 can reach its sender. When
+   `RequestAborted` is cancelled (the client hung up, or a host's `UseRequestTimeouts` gave up on the
+   request, which leaves the connection open) or the deadline passes, one question decides: had the
+   server started the response (`Response.HasStarted`)? If not, `HttpResponseAcknowledgement` aborts
+   the request and asks again, because the response can start during the abort. Still not started
+   means that nothing of it will ever be sent (Kestrel marks a response as started before it writes the
+   headers, and closes the output under the lock it writes them under), so the forward is dropped. If it
+   had started, the sender may hold the 202, so the forward is relayed when the write ends, whether it
+   finishes or fails, or at the deadline. If what started is not a 2xx, because other middleware answered
+   in the 202's place, its sender knows to send again and the forward is dropped. A sender that got no 202
+   after all and sends again is relayed twice (at-least-once, as above). Nothing else is asked: middleware can clear `Content-Length`,
+   wrap the body so that starting the response already sends it, or fail or hold the completing call,
+   so none of those tells whether the 202 went out. Middleware may therefore wrap the response body in
+   any way, but one that keeps the response back has the deadline to send it. Middleware that replaces the
+   server's `IHttpResponseFeature` or `IHttpRequestLifetimeFeature` must keep its `HasStarted`,
+   `StatusCode` and `Abort`, and none may start the response before the endpoint runs. A 202 that fails to
+   start is withdrawn in the same way, and the failure rethrown, so that middleware which handles it cannot answer 2xx for a dropped forward. The
+   two features are taken when the request arrives and used directly: `HttpContext` is not safe on
+   another thread, and on a server that cancels `RequestAborted` inside `Abort()` (the test server,
+   HTTP.sys) the request can end, and its context be disposed, before `Abort()` returns. The
+   returned 200 is not withdrawn when its request is cancelled: nothing waits on its acknowledgement.
+   It keeps its deadline then. When the request was cancelled before the handler returned, the endpoint
+   aborts it as it makes its result, not when the result runs: a host's endpoint filter can answer with
+   another one.
+   **A server that cannot abort a request (#151, review 3).** A server without an
+   `IHttpRequestLifetimeFeature` of its own gets ASP.NET Core's default one from `HttpContext`, whose
+   `Abort()` does nothing. AWS Lambda's is one (run on `Amazon.Lambda.AspNetCoreServer` 10.3.2, buffered
+   and streamed responses, not on a deployed function). `HttpResponseAcknowledgement` recognises it by the
+   exact type of the default feature. Nothing can be withdrawn there: the sender is answered whatever was
+   cancelled. So a cancelled request decides nothing, the endpoint leaves the response to the server
+   instead of completing it, and the acknowledgement is decided when the server has ended the response, by
+   the status it started with: a 2xx relays the forward, anything else drops it. That status is read in an
+   `OnStarting` callback, because Lambda's server never reports a streamed response as started (an exception
+   handler can still change its status after it was sent), and answers a pipeline that throws with an error
+   of its own, without setting the status. A forward still waiting at the deadline is relayed unless an
+   error has started, because its 202 can go out later. The acknowledgement of any other handler follows
+   the same status there. A server with a feature of its own whose `Abort()` does nothing, or a wrapper
+   around the default one, is not recognised, and not supported. An `Abort()` that throws is taken for a
+   refusal: the forward is relayed if its response is a 2xx, except one dropped while its handler ran. That
+   one's result answers 500, but a host's endpoint filter could still answer 2xx in its place.
+   **Tolerated: relayed twice, not lost.** Where a server does not tell enough, the forward is relayed.
+   HTTP.sys (by its source; not run) and the test server report a response as started although an
+   `OnStarting` callback threw, and HTTP.sys runs `OnCompleted` before it answers a failure, so a 202 that
+   middleware kept back and failed to send still looks like one. Requiring `HasStarted` there would lose
+   the forward on a server that does not report a response other middleware wrote as started.
+   A 202 that middleware kept back and then sent on is acknowledged when the server ends the response; if
+   a slow `OnCompleted` callback of other middleware holds that past the deadline, its connection is
+   aborted without need, and the forward still relayed. On a server that cannot abort, a forward is relayed
+   although its sender gets an error if that error comes after the deadline, or if another component's
+   `OnStarting` callback throws after the status was read. Not run: HTTP.sys, IIS in-process and HTTP/3.
+   The deadline is
    `ForwardResponseDeadline`, 10 s from the handler's return, on the container's `TimeProvider`
    (`TimeProvider.System` when none is registered). An honest client takes the empty 202 at once,
    and Kestrel's own default data rate (240 B/s after a 5 s grace) would end a lone stalled 202
-   write in about 5.4 s. If the write has not finished at the deadline, `HttpResponseAcknowledgement`
-   cancels the acknowledgement first — the forward is `Dropped-Unacknowledged` and its reservation
-   released, whatever the server then does — and aborts the request (`HttpContext.Abort()`), so the
-   sender never receives that 202. The hand-over and the deadline are decided under one lock and
-   the abort is made under it; a write that finished a moment before the deadline fired wins even
-   if its continuation has not handed it over yet (the deadline looks at the completion task). The
-   timer is disposed by the hand-over, a client abort or its own firing. The deadline is armed for
+   write in about 5.4 s. If the write has not ended at the deadline, `HttpResponseAcknowledgement`
+   aborts the request (`HttpContext.Abort()`) and decides as above: a 202 that had not started (on
+   Kestrel, an `OnStarting` callback holds it) is never sent and its forward is `Dropped-Unacknowledged`;
+   one that had started (a client that does not read) counts as acknowledged, before the abort, which a
+   callback of the host's can hold up, and its forward is relayed. A dropped
+   forward's reservation ends there; a relayed one keeps it, as every relayed forward does, until the
+   sink has finished with it, so the deadline bounds the wait for the 202, not the reservation. A write
+   that ended a moment before the deadline fired is left to its continuation (the deadline looks at the
+   completion task). **Threads:** the decision is claimed once, under a lock, but the abort is made
+   outside it. The test server and HTTP.sys run what waits for `RequestAborted`, up to the rest of the
+   request, inside `Abort()`; that rest includes the cleanup of `UseRequestTimeouts`, which waits for the
+   timeout's callbacks, one of which would wait for the lock (PR #151 review 2: both blocked for good).
+   `OnCompleted` returns a task that ends once a running abort is decided: a server waits for it before it
+   uses the request's objects for the next request, which the abort would otherwise hit, or whose
+   `HasStarted` would be read as this one's (measured on Kestrel with a cancellation made to race the start
+   of each 202: without it 181 of 35,466 HTTP/1.1 senders held a 202 for a dropped forward; with it none of
+   64,432, HTTP/2 included). The
+   timer is disposed by whatever decides. The deadline is armed for
    every forward the handler judged, registered `next` or not, so the abort tells a sender nothing
    about registration (D7). Because the 202 is complete when the endpoint returns, middleware that
    runs after the endpoint can no longer change it. Each abort is
    counted on a rate-limited line of the endpoint (first and every 1000th at Warning, no wire
    value). Within the 10 s a sender that does not read can still hold the shared bounds; it has to
-   stall a connection again for every 10 s it wants to keep a reservation (Documented limits of the
+   stall a connection again for every 10 s it wants to keep one waiting (Documented limits of the
    mediator service). The
    clock was read once, at step 3: the same instant fixes the `delay_milli` schedule
    (`ForwardProcessor.ResolveDelay`, under the processor's `MaxDelay` cap → `NotBefore`) carried in
@@ -883,7 +950,7 @@ whoever built the handler (an `AsyncLocal`, a request's activity).
 not a DID or not registered, or, in rewrap mode, a next hop whose DID resolves to no usable
 `keyAgreement` key or is of a refused method — `DidResolutionException`,
 `UnsupportedDidMethodException`, logged "the next hop cannot be reached"), `Dropped-Saturated`, `Dropped-Unacknowledged` (the acknowledgement was cancelled or faulted — over HTTP also when the
-202 was not committed within the 10 s deadline — or the request was cancelled), `Dropped-Shutdown`, or `Faulted` (a fault of the mediator's own
+202 had not started within the 10 s deadline, or the sender was answered with an error in its place — or the request was cancelled), `Dropped-Shutdown`, or `Faulted` (a fault of the mediator's own
 collaborators: the registry, clock or logger while screening, the processor or the sink on the
 pump, a resolver or key service that throws anything else — never a layer a sender built that fails
 to open). A
@@ -1042,8 +1109,8 @@ registry events and does not count against the bounds):
 - Response: bytes → `200` with `Content-Type: application/didcomm-encrypted+json`; none → `202`.
   The abort path and the post-handler uniform `400` also close the session and discard the slot.
   `ProtocolContext.Acknowledged` completes once the `200` or `202` is committed (from
-  `Response.OnCompleted`, or, for a response under a deadline, when the endpoint's own result has
-  handed it to the transport); a forward never has a session, so `ForwardHandler` always waits for
+  `Response.OnCompleted`, or, for a response under a deadline, mostly when the endpoint's own result has
+  handed it to the transport; "Inbound forward", step 4, has the rest); a forward never has a session, so `ForwardHandler` always waits for
   a `202`. The public `MapDidCommEndpoint(pattern)` puts no deadline on a `200`;
   `MapDidCommMediator`'s HTTP endpoint completes its `200`s itself and aborts one the server has
   not taken within the pickup lease (Mediator service, below).
@@ -2019,7 +2086,10 @@ Documented limits:
   dispatch began (before the handler leased anything), on the container's `TimeProvider`: the
   abort comes no later than the lease runs out, so a client that never reads holds at most one copy
   of a leased record at a time, and the records are served again afterwards — nothing is lost. A
-  delivery the server has taken is untouched, however long later completion callbacks run. The public `MapDidCommEndpoint(pattern)` keeps no such bound (it knows no lease).
+  delivery the server has taken is untouched, however long later completion callbacks run. "Taken" can
+  mean buffered: on HTTP/2 Kestrel takes a response of less than 4 KB at once, and only its minimum data
+  rate bounds a client that never reads those. A request that is cancelled (a host's request timeout)
+  keeps this deadline. The public `MapDidCommEndpoint(pattern)` keeps no such bound (it knows no lease).
 - **Live deliveries must be acknowledged.** They stay stored and counted until `messages-received`;
   a recipient that never acknowledges fills its quota.
 - **Many-key recipients.** An envelope larger than the allowance means trimmed batches. A message
@@ -2905,14 +2975,15 @@ The `AddMediator()` and `MediatorOptions` remarks carry this guidance:
   request logging) do not apply to direct pushes.
 - Call `app.UseWebSockets()` before mapping, or the WebSocket endpoint answers `400`.
 - **Responses a client does not read** are bounded on the HTTP endpoint (#98): a forward's `202`
-  has 10 s from the handler's return to be taken by the server — then the forward is
-  `Dropped-Unacknowledged`, its place in the forward queue is released and the request is aborted
-  — and a `200` has `Pickup.LeaseTimeout` from its dispatch — then the request is aborted and the
-  leased records come back when the lease runs out. Both are timed on the container's
-  `TimeProvider` and hold only while the response is being written: the endpoint completes these
-  responses itself, so a slow `Response.OnCompleted` cleanup of other middleware, or a client that
-  closes its connection after reading, changes nothing once the server has the response — and
-  middleware after the endpoint cannot modify them any more. An abort ends the HTTP/1.1 connection (and every request pipelined on it) or
+  has 10 s from the handler's return to be taken by the server — then the request is aborted and
+  the forward waits no longer: it is relayed if the `202` had started (its sender may hold it), and is
+  `Dropped-Unacknowledged` if it had not — and a `200` has `Pickup.LeaseTimeout` from its dispatch — then
+  the request is aborted and the leased records come back when the lease runs out. Both are timed on the
+  container's `TimeProvider` and hold until the server has the response, so also while other middleware
+  keeps it back: the endpoint completes these responses itself, so a slow `Response.OnCompleted` cleanup
+  of other middleware, or a client that closes its connection after reading, changes nothing once the
+  server has the response — and middleware after the endpoint cannot modify them any more (unless it kept
+  them back). An abort ends the HTTP/1.1 connection (and every request pipelined on it) or
   resets the HTTP/2 stream; each is counted on a rate-limited line (first and every 1000th at
   Warning, no wire value). Everything else about slow or idle clients is Kestrel's, and its
   defaults are generous for a public endpoint: `KestrelServerLimits.MinResponseDataRate` (a slow
@@ -3077,7 +3148,7 @@ the same; the `MessageReceiveTimeout` XML docs name the connection limits):
   step of the wall clock changes neither.
 - **Outside a generic host** there are no start-up checks, no invitation and no purge (above).
 - **Ten seconds of a stranger's held 202s.** The forward deadline bounds how long one stalled 202
-  keeps its reservation, not how many a sender can hold within it: each stalled HTTP/1.1
+  keeps its forward waiting, not how many a sender can hold within it: each stalled HTTP/1.1
   connection holds one reservation (an HTTP/2 connection, whose streams share one output, can
   hold one per open stream), and the shared
   bounds (1 024 forwards, 64 MiB) are one sender's for as long as it re-stalls connections every

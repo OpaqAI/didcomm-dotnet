@@ -13,9 +13,8 @@ namespace DidComm.Protocols.Routing;
 /// The sink runs on the handler's background pump, never on the request path, and only after the
 /// transport has acknowledged the forward: the handler publishes to the pump once
 /// <see cref="ProtocolContext.Acknowledged"/> completes, which the registry-aware HTTP endpoint
-/// ties to the committed 202 (<c>Response.OnCompleted</c>); a transport with no wire
-/// acknowledgement (WebSocket, a direct dispatcher caller) publishes immediately. It receives the
-/// handler's shutdown token, not the request's. A sink exception is logged with the message id and
+/// ties to the committed 202; a transport with no wire acknowledgement (WebSocket, a direct
+/// dispatcher caller) publishes immediately. It receives the handler's shutdown token, not the request's. A sink exception is logged with the message id and
 /// the exception type name(s) only — never the exception object or its message, which may name a
 /// DID — and swallowed; it never reaches the transport.
 /// </para>

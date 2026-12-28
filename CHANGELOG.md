@@ -290,6 +290,59 @@ race above stayed open for it. The review on PR #148 found this. Now the lookup 
 decryption decides on its own: a JWK without its public half gets no binding, and the kid is not
 looked up again.
 
+### Fixed — a forward is no longer lost when its sender hangs up right after the 202
+
+- **What happened.** The mediator relays a forward once its `202` has been sent. A sender that read the
+  `202` and closed its connection within the next few microseconds made the mediator treat the `202`
+  as never delivered, so it dropped the forward (`Dropped-Unacknowledged`) although the sender had been
+  told it was accepted. Only HTTP/1.1 was affected: there, Kestrel reports a hang-up after an empty
+  response as an aborted request. It was rare: 2 of 27,009 senders that hung up at once, on two CPUs.
+  The mediator has not been released yet, so no published version has this.
+- **What changes.** A forward dropped as `Dropped-Unacknowledged` never has a `202` any more. When the
+  request is cancelled, or the `202` is still not taken after 10 seconds, the endpoint looks at one
+  thing: whether the server had started the response. If it had not, the connection is closed without a
+  `202` and the forward is dropped, so the sender knows to send again. If it had, the sender may have
+  its `202`, so the forward is relayed. A sender that did not get its `202` after all and sends again
+  is relayed twice. This needs a server that can close a connection (abort a request); the next point
+  is about those that cannot.
+- **Servers that cannot abort a request.** AWS Lambda's ASP.NET Core server cannot: the call does nothing
+  there, so the sender is answered whatever happened to its request. A forward whose request was
+  cancelled used to be dropped although its sender got the `202`. On such a server a cancelled request now
+  decides nothing: the server sends the response, and the forward is relayed if it started as a `2xx`, and
+  dropped if not. A forward that is still waiting after 10 seconds is relayed then. If its sender gets an
+  error after that, or because a callback throws as the response starts, and sends again, it is relayed
+  twice. The acknowledgement other handlers can wait on (`ProtocolContext.Acknowledged`) follows the same
+  status there. The endpoint recognises such a server by ASP.NET Core's default
+  `IHttpRequestLifetimeFeature`. A feature of its own whose `Abort()` does nothing, or a wrapper around the
+  default one, is not recognised, and not supported.
+- **Not relayed too early, either.** Middleware can collect the whole response and send it later. The
+  forward used to be relayed as soon as such middleware had the `202`. If the sender then got an error
+  instead, from a request timeout for example, and sent again, its message was relayed twice. Now the
+  forward waits until the server starts the `202`, and is dropped if the sender is answered with an error.
+- **Request timeouts, too.** With a host request timeout (`UseRequestTimeouts`) that fired just before
+  the `202` was sent, the forward was dropped and the `202` still went out. The same rule covers this,
+  whatever other middleware does to the response body or its headers. Middleware that replaces the
+  server's own `IHttpResponseFeature` or `IHttpRequestLifetimeFeature` must keep its `HasStarted`,
+  `StatusCode` and `Abort`, and none may start the response before the endpoint runs.
+- **A `202` that cannot start.** If other middleware makes the start of a forward's `202` fail, the
+  connection is closed. Before, the sender got a `500`, or whatever an exception handler answered, even
+  a `200`, for a forward that was dropped.
+- **Endpoint filters.** If the request was cancelled while the forward was still being checked, the forward
+  is dropped. A filter that a host adds to the mediator's endpoint could then still answer the sender with
+  a `200` or `202` of its own. The connection is now closed before any filter gets the endpoint's result.
+- **At the 10-second deadline** the connection is still closed and the forward waits no longer for its
+  `202`. New: if the `202` had started (typically a client that does not read its responses), the forward
+  is now relayed instead of dropped. A relayed forward keeps its place in the queue's bounds until the
+  sink has finished with it, as every forward does. FR-ROUTE-11 in the PRD says so.
+- **What a host can notice.** Middleware that keeps a mediator response back has the same time to send
+  it: 10 seconds for a forward's `202`, the pickup lease for a returned `200`. After that the request is
+  aborted.
+- **A returned `200` keeps its deadline when its request is cancelled.** A host's request timeout used to
+  end the deadline early, so a pickup response that was still stuck could stay so past its lease.
+- **No deadlock when two timeouts meet.** On a server that runs the rest of a request inside its abort
+  (ASP.NET Core's test server does), a request timeout that fired while the 10-second deadline was
+  aborting the same request could block both threads for good.
+
 ### Changed — the repository moved to OpaqAI
 
 - The repository moved from `github.com/moisesja/didcomm-dotnet` to

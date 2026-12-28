@@ -22,6 +22,8 @@ using DidComm.Transports.ReturnRoute;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Xunit;
@@ -86,6 +88,61 @@ public sealed class MediatorAcknowledgementDeadlineKestrelTests : IDisposable
         (await MediatorRecipient.UnpackFromSenderAsync(bob, fetched.Should().ContainSingle().Subject.Payload, host.Alice)).Message.Id.Should().Be(note.Id);
     }
 
+    /// <summary>
+    /// The sender reads its 202 and closes its connection before the server's own next step after
+    /// sending it. Kestrel then cancels <c>RequestAborted</c> (it holds that back once the last byte of
+    /// a body is written, but an empty 202 has none), and the forward used to be dropped although its
+    /// sender held a 202: CI run 52151022625, and 2 of 27,009 such senders on two CPUs. The server is
+    /// paused inside <c>CompleteAsync</c>, after the 202 went out, until it has seen the hang-up.
+    /// </summary>
+    [Fact]
+    public async Task On_Kestrel_a_forward_whose_sender_hangs_up_right_after_reading_its_202_is_relayed_once()
+    {
+        var time = new QaManualTimeProvider();
+        await using var host = await DeadlineKestrelMediator.StartAsync(time);
+        var bob = await host.EnrolAsync();
+        var (forward, note) = await host.ForwardFromAliceAsync(bob);
+
+        var hangUp = host.PauseNextPostAfterItsResponseUntilTheClientHangsUp();
+        var response = await host.PostAsync(forward, closeAfterReading: true);
+        await hangUp.Seen.Task.WaitAsync(MediatorTestServer.Timeout);
+        await host.Handler.FlushAsync(MediatorTestServer.Timeout);
+
+        response.Status.Should().Be(HttpStatusCode.Accepted);
+        hangUp.SentBeforeThePause.Should().BeTrue("precondition: the server had taken the whole 202 before the client hung up");
+        host.Outcomes.Should().Equal(new[] { ForwardOutcomes.Queued }, "never Dropped-Unacknowledged after the client has its 202");
+        host.Store.MessageCount.Should().Be(1, "the sender holds a 202, so the forward is relayed, exactly once");
+        host.Logs.Entries.Should().NotContain(e => e.Contains(DeadlineLine, StringComparison.Ordinal));
+        await MediatorTestServer.WaitUntilAsync(() => time.ScheduledTimers == host.IdleTimers, "the 202's deadline is gone");
+        var fetched = await host.FetchAsync(bob);
+        (await MediatorRecipient.UnpackFromSenderAsync(bob, fetched.Should().ContainSingle().Subject.Payload, host.Alice)).Message.Id.Should().Be(note.Id);
+    }
+
+    /// <summary>
+    /// A host's request timeout (<c>UseRequestTimeouts</c>) replaces <c>RequestAborted</c> and cancels
+    /// it without closing the connection. When that happened after the handler had returned, the forward
+    /// was dropped and the 202 still went out to the waiting sender.
+    /// </summary>
+    [Fact]
+    public async Task On_Kestrel_a_forward_dropped_because_the_request_timed_out_is_never_answered_202_on_a_live_connection()
+    {
+        var time = new QaManualTimeProvider();
+        await using var host = await DeadlineKestrelMediator.StartAsync(time);
+        var bob = await host.EnrolAsync();
+        var (forward, _) = await host.ForwardFromAliceAsync(bob);
+
+        host.TimeOutNextPostAsItsResponseStarts();
+        var answer = await Record.ExceptionAsync(() => host.PostAsync(forward));
+        await host.Handler.FlushAsync(MediatorTestServer.Timeout);
+
+        host.Outcomes.Should().Equal(new[] { ForwardOutcomes.DroppedUnacknowledged }, "precondition: the timeout came before the 202");
+        host.Store.MessageCount.Should().Be(0);
+        answer.Should().BeOfType<HttpRequestException>("the sender of a dropped forward never holds a 202, so it knows to send again");
+        (await host.PostAsync(forward)).Status.Should().Be(HttpStatusCode.Accepted);
+        await host.Handler.FlushAsync(MediatorTestServer.Timeout);
+        host.Store.MessageCount.Should().Be(1, "sent again, it is relayed");
+    }
+
     [Fact]
     public async Task On_Kestrel_a_delivery_the_client_has_read_is_not_aborted_although_a_later_completion_callback_outlasts_the_lease()
     {
@@ -132,6 +189,45 @@ internal sealed class DeadlineCompletionHold
 }
 
 /// <summary>
+/// A client that hangs up in the moment between the server sending its response and the endpoint's
+/// next step: <see cref="Seen"/> once the server saw the connection close.
+/// </summary>
+internal sealed class HangUpAfterResponse
+{
+    public TaskCompletionSource Seen { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Whether the server had taken the whole response when the pause began.</summary>
+    public bool SentBeforeThePause { get; set; }
+}
+
+/// <summary>
+/// Pauses the thread inside <c>CompleteAsync</c> once the server has sent the response, until the
+/// client's hang-up has been seen. It blocks rather than awaits: it stands for the operating system
+/// taking the thread off the CPU at that point, so the call still returns a finished task.
+/// </summary>
+internal sealed class PausedCompletion(IHttpResponseBodyFeature inner, HangUpAfterResponse hangUp) : IHttpResponseBodyFeature
+{
+    public Stream Stream => inner.Stream;
+
+    public System.IO.Pipelines.PipeWriter Writer => inner.Writer;
+
+    public void DisableBuffering() => inner.DisableBuffering();
+
+    public Task StartAsync(CancellationToken cancellationToken = default) => inner.StartAsync(cancellationToken);
+
+    public Task SendFileAsync(string path, long offset, long? count, CancellationToken cancellationToken = default)
+        => inner.SendFileAsync(path, offset, count, cancellationToken);
+
+    public Task CompleteAsync()
+    {
+        var sent = inner.CompleteAsync();
+        hangUp.SentBeforeThePause = sent.IsCompletedSuccessfully;
+        hangUp.Seen.Task.Wait(MediatorTestServer.Timeout);
+        return sent;
+    }
+}
+
+/// <summary>
 /// A mediator (<c>AddMediator</c>, <c>MapDidCommMediator("/didcomm")</c>) on real Kestrel at its
 /// defaults, with a hand-moved <see cref="TimeProvider"/> in its container and a middleware that can
 /// hold a completion callback it registers after the endpoint ran, as cleanup middleware does.
@@ -141,6 +237,9 @@ internal sealed class DeadlineKestrelMediator : IAsyncDisposable
     private readonly ConcurrentQueue<DeadlineCompletionHold> _holds = new();
     // Every hold made, taken by a POST or not: disposal releases them all.
     private readonly ConcurrentQueue<DeadlineCompletionHold> _made = new();
+    private readonly ConcurrentQueue<HangUpAfterResponse> _hangUps = new();
+    private readonly ConcurrentQueue<Func<HttpContext, RequestDelegate, Task>> _middleware = new();
+    private int _timeOutNext;
     private readonly List<IAsyncDisposable> _owned = new();
 
     private readonly MediatorTestMeterFactory _meters;
@@ -178,7 +277,11 @@ internal sealed class DeadlineKestrelMediator : IAsyncDisposable
 
     public IReadOnlyList<string?> Outcomes => Measurements.TagValues(ForwardOutcomes.ForwardOutcomesInstrument, ForwardOutcomes.OutcomeTag);
 
-    public static async Task<DeadlineKestrelMediator> StartAsync(QaManualTimeProvider time)
+    /// <param name="time">The clock of the host's container.</param>
+    /// <param name="http2">Serve and call HTTP/2 only (without TLS), instead of HTTP/1.1.</param>
+    /// <param name="filter">An endpoint filter the host puts on the mediator's endpoints.</param>
+    public static async Task<DeadlineKestrelMediator> StartAsync(
+        QaManualTimeProvider time, bool http2 = false, Func<EndpointFilterInvocationContext, EndpointFilterDelegate, ValueTask<object?>>? filter = null)
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -194,6 +297,8 @@ internal sealed class DeadlineKestrelMediator : IAsyncDisposable
 
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls($"http://127.0.0.1:{port}");
+        if (http2)
+            builder.WebHost.ConfigureKestrel(k => k.ConfigureEndpointDefaults(l => l.Protocols = HttpProtocols.Http2));
         builder.Logging.ClearProviders();
         builder.Logging.SetMinimumLevel(LogLevel.Trace);
         builder.Logging.AddProvider(logs);
@@ -207,11 +312,32 @@ internal sealed class DeadlineKestrelMediator : IAsyncDisposable
         });
         var app = builder.Build();
         DeadlineKestrelMediator? self = null;
+        app.Use((HttpContext context, RequestDelegate next)
+            => HttpMethods.IsPost(context.Request.Method) && self!._middleware.TryDequeue(out var middleware) ? middleware(context, next) : next(context));
         app.Use(async (HttpContext context, RequestDelegate next) =>
         {
             DeadlineCompletionHold? hold = null;
             if (HttpMethods.IsPost(context.Request.Method))
-                self!._holds.TryDequeue(out hold);
+            {
+                if (Interlocked.Exchange(ref self!._timeOutNext, 0) == 1)
+                {
+                    // As the request timeouts middleware does: a linked token in its place, cancelled
+                    // with the connection left open. OnStarting runs after the handler has returned.
+                    var timeout = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+                    context.Response.RegisterForDispose(timeout);
+                    context.RequestAborted = timeout.Token;
+                    context.Response.OnStarting(() => timeout.CancelAsync());
+                }
+                self._holds.TryDequeue(out hold);
+                if (self._hangUps.TryDequeue(out var hangUp))
+                {
+                    // Registered before the endpoint's own abort callback, so it runs after it: once
+                    // the hang-up is seen here, the endpoint has seen it too.
+                    context.RequestAborted.Register(static state => ((HangUpAfterResponse)state!).Seen.TrySetResult(), hangUp);
+                    context.Features.Set<IHttpResponseBodyFeature>(
+                        new PausedCompletion(context.Features.GetRequiredFeature<IHttpResponseBodyFeature>(), hangUp));
+                }
+            }
             await next(context);
             // Registered after the endpoint ran, so Kestrel runs it before the endpoint's own callback.
             if (hold is not null)
@@ -232,8 +358,15 @@ internal sealed class DeadlineKestrelMediator : IAsyncDisposable
             }
         });
         app.UseWebSockets();
-        app.MapDidCommMediator("/didcomm");
+        var endpoints = app.MapDidCommMediator("/didcomm");
+        if (filter is not null)
+            endpoints.AddEndpointFilter(filter);
         self = new DeadlineKestrelMediator(app, port, identity.Did, logs, meters, measurements);
+        if (http2)
+        {
+            self._http.DefaultRequestVersion = HttpVersion.Version20;
+            self._http.DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact;
+        }
         await app.StartAsync();
         await time.WaitForScheduledTimersAsync(1, MediatorTestServer.Timeout); // the purge loop
         self.Alice = await MediatorSender.CreateAsync(new MediatorNetwork(), new TestClock(DateTimeOffset.UtcNow));
@@ -248,6 +381,20 @@ internal sealed class DeadlineKestrelMediator : IAsyncDisposable
         _made.Enqueue(hold);
         _holds.Enqueue(hold);
         return hold;
+    }
+
+    /// <summary>The next POST passes through <paramref name="middleware"/> before it reaches the endpoint.</summary>
+    public void RunNextPostThrough(Func<HttpContext, RequestDelegate, Task> middleware) => _middleware.Enqueue(middleware);
+
+    /// <summary>The next POST's <c>RequestAborted</c> is cancelled as its response starts, with the connection left open.</summary>
+    public void TimeOutNextPostAsItsResponseStarts() => Volatile.Write(ref _timeOutNext, 1);
+
+    /// <summary>The next POST's thread is paused right after its response went out, until the client's hang-up has been seen.</summary>
+    public HangUpAfterResponse PauseNextPostAfterItsResponseUntilTheClientHangsUp()
+    {
+        var hangUp = new HangUpAfterResponse();
+        _hangUps.Enqueue(hangUp);
+        return hangUp;
     }
 
     /// <summary>Bob, granted mediation with his own DID registered (through the store: no request, no timer).</summary>
@@ -284,7 +431,9 @@ internal sealed class DeadlineKestrelMediator : IAsyncDisposable
     /// </summary>
     public async Task<(HttpStatusCode Status, string Body)> PostAsync(string packed, bool closeAfterReading = false)
     {
-        using var own = closeAfterReading ? new HttpClient { Timeout = MediatorTestServer.Timeout } : null;
+        using var own = closeAfterReading
+            ? new HttpClient { Timeout = MediatorTestServer.Timeout, DefaultRequestVersion = _http.DefaultRequestVersion, DefaultVersionPolicy = _http.DefaultVersionPolicy }
+            : null;
         var http = own ?? _http;
         using var content = new ByteArrayContent(Encoding.UTF8.GetBytes(packed));
         content.Headers.ContentType = MediaTypeHeaderValue.Parse(MediaTypes.Encrypted);

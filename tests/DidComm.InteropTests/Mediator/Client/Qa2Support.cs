@@ -191,6 +191,15 @@ internal static class Qa2
     public static Task StreamIdleAsync(MediatorClientHarness harness, QaManualTimeProvider time)
         => MediatorTestServer.WaitUntilAsync(() => harness.Channel.PendingCount == 0 && time.ScheduledTimers >= 1, "the live stream is waiting for its next cycle");
 
+    /// <summary>
+    /// The same after the stream acknowledged something. For a moment then no request is pending, the
+    /// timer of the acknowledgement's own flush is still scheduled and the next cycle may not be: a test
+    /// that moves the clock there leaves the stream waiting for a cycle armed after the move. So the one
+    /// timer left must be the next cycle's.
+    /// </summary>
+    public static Task StreamIdleAfterAcknowledgingAsync(MediatorClientHarness harness, QaManualTimeProvider time, TimeSpan nextCycle)
+        => MediatorTestServer.WaitUntilAsync(() => harness.Channel.PendingCount == 0 && time.HasOnlyTimerDueIn(nextCycle), "the live stream acknowledged and is waiting for its next cycle");
+
     /// <summary>Wait until the mediator's store holds exactly <paramref name="count"/> messages.</summary>
     public static Task StoreHoldsAsync(MediatorTestServer mediator, int count, string because)
         => MediatorTestServer.WaitUntilAsync(() => MessageCount(mediator) == count, because);

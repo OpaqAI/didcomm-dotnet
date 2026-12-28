@@ -33,10 +33,14 @@ public sealed record ProtocolContext(
     /// FR-ROUTE-11) awaits it before starting that work. <see cref="Task.CompletedTask"/> when the transport provides no such
     /// ordering — dispatcher-only use (tests, samples, the WebSocket endpoints), where the handler
     /// proceeds immediately. A cancelled or faulted task means the inbound was never acknowledged
-    /// (the client aborted, the response turned into a rejection after the handler ran, or the
-    /// response missed the endpoint's deadline — the registry-aware HTTP endpoint completes a 202 of
+    /// (the request was cancelled first, the response turned into a rejection after the handler ran, or
+    /// the response missed the endpoint's deadline). The registry-aware HTTP endpoint completes a 202 of
     /// the <see cref="Routing.ForwardHandler"/> itself, acknowledges it once the server has taken it,
-    /// and aborts the request when that takes longer than 10 seconds); a
+    /// and aborts the request when that takes longer than 10 seconds. It cancels only when that 202 can
+    /// no longer be sent, or the sender was answered with an error in its place; one that has started may
+    /// be with its sender and counts as acknowledged. On a server that cannot abort a request (AWS
+    /// Lambda's), the sender is answered even if its request was cancelled: there the status its response
+    /// started with decides, not the cancellation, for every handler. A
     /// handler that was waiting on it must drop the deferred work. Set by
     /// <see cref="ProtocolDispatcher.DispatchAsync(UnpackResult, DidCommClient?, DidCommOptions, Task, CancellationToken)"/>.
     /// </summary>

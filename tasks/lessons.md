@@ -1661,3 +1661,61 @@ Format per entry:
   the counts and outcomes of the code it changes ("one", "once", "nothing more", "the same
   exception", "always") and re-check each against every path, including the new one. Write a count
   together with the condition it holds under. See [[L-091]].
+
+## L-095 — "Known limit" is a claim: reproduce it at its smallest before writing it down.
+
+- **Lesson:** on PR #151 a review agent found that an abort during a completion that is still pending
+  drops a forward whose sender has its `202`. I accepted that as a rare limit ("64 KB of pipelined
+  responses") and wrote it into the class remarks and the PR. The owner's review reproduced it with one
+  request and a response wrapper that finishes late, 2 of 2.
+- **Why:** I described the one way I had found to reach the state, not the state. Anything else that
+  leads there was missed. The code also inferred "was it sent?" from things other middleware controls
+  (`Content-Length`, the task `CompleteAsync` returns), so every such middleware was another way in.
+- **How to apply:** when a review finds a state that breaks the contract, ask what else produces it, and
+  try the cheapest (one request, one wrapper) before calling it a limit. Decide from the fact the
+  contract is about, read from whoever owns it (here the server's `HasStarted`), not from signals others
+  can change. When a rule needs one exception after another, look for the question that needs none.
+
+## L-096 — Moving work out of a lock gives up what the lock was protecting: list that first.
+
+- **Lesson:** the second review of PR #151 found a deadlock: the acknowledgement aborted the request while
+  it held its lock, and some servers run other code inside `Abort()`. The suggested fix (`Unregister` in
+  place of `Dispose`) passed the reported case but still deadlocked with the real `UseRequestTimeouts`.
+  Moving the abort out of the lock fixed both, and opened a new loss: Kestrel could end the request and
+  use its objects for the next one while the abort was still running, so `HasStarted` was read from the
+  wrong request (27 of 3,637 senders held a 202 for a dropped forward).
+- **Why:** the lock had a second job nobody had written down: it kept the request from ending during the
+  abort. The first version of the race test compared totals, so it could not see the loss either.
+- **How to apply:** never call code you don't own (an abort, a callback, a `Dispose` that waits) while
+  holding a lock. Before moving it out, write down what each waiter was being kept from, and give every one
+  of those its own guard. Try a suggested fix against the real component, not only the reported case. Check
+  a race test round by round, and let it run some thousand rounds once. See [[L-095]].
+
+## L-097 — "Done" must come from the last one in the chain.
+
+- **Lesson:** the endpoint took "`CompleteAsync` returned" for "the server has the 202". With middleware
+  that collects the response, only the wrapper had it: the forward was relayed, the sender got a 504 and
+  would send again. My own test covered that middleware, but looked at the result only at the end.
+- **How to apply:** when a step is "finished", ask who said so and whether something can stand between that
+  one and the goal. In a test about order, check the state in between, not only the final one. See
+  [[L-095]].
+
+## L-098 — A call that returns has not proved that it did anything.
+
+- **Lesson:** the third review of PR #151 found a server on which `Abort()` is an empty method: ASP.NET Core
+  supplies it when a server brings none, as AWS Lambda's does. The endpoint counted the call as an abort
+  that worked, dropped the forward and let the 202 go out. I had read Lambda's source and used it as a
+  reason in the design, and told the reviewer "always a duplicate, never a loss", but had not run it. Run,
+  it lost the message in 13 of 21 cases.
+- **Why:** the source was read for one question (what does `HasStarted` say?), and the answer was then used
+  for a wider claim. The suggested three-line fix had the same shape: it treated the empty call as a
+  refusal, but the forward had already been dropped while the handler ran, so a host's filter could still
+  answer 2xx.
+- **How to apply:** when a rule rests on an action (abort, close, cancel), ask what happens where that action
+  does nothing, and check which default stands in when nobody implements it. Run a server that is used as a
+  reason in the design. Say "never" only for what was run, and name what was not. Where the action is missing,
+  look for the rule that does not need it (here: what the sender is answered). See [[L-095]], [[L-096]].
+- **And once more, in the same round:** my first version of that rule read the status when the response had
+  ended. I had run it on Lambda's buffered mode only. An independent review ran the streaming mode, where the
+  status can change after the 202 was sent, and found five more lost messages. A server has modes: run each,
+  or name the one that was run.

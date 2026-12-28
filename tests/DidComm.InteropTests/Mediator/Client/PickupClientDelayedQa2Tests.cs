@@ -95,7 +95,7 @@ public sealed class PickupClientDelayedQa2Tests
 
         var next = stream.MoveNextAsync().AsTask();
         await Qa2.StoreHoldsAsync(mediator, 1, "the pushed one was acknowledged; the delayed one waits");
-        await Qa2.StreamIdleAsync(harness, time);
+        await Qa2.StreamIdleAfterAcknowledgingAsync(harness, time, TimeSpan.FromMinutes(1));
         next.IsCompleted.Should().BeFalse();
         time.Advance(TimeSpan.FromMinutes(1));
         (await PickupE2E.Within(next)).Should().BeTrue("the cycle's drain reaches it");
