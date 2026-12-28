@@ -204,7 +204,10 @@ public sealed class OutboundEndpointGuard
                 $"Refusing to connect to '{host}:{endpoint.Port}': every resolved address is private or reserved (SSRF defense). " +
                 "Allowlist the host via the transport's OutboundEndpointPolicy.AllowedHosts, or set BlockPrivateNetworks = false, if this destination is trusted.",
                 httpStatusCode: null,
-                scheme: null);
+                scheme: null)
+            {
+                RefusedAtConnect = true,
+            };
         }
 
         var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };

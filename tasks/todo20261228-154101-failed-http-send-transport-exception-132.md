@@ -1,6 +1,6 @@
 # #132: a failed HTTP send reaches callers as TransportException
 
-Status: **built and verified; in external review.** Owner decision on 2026-12-28, quoted literally: "plan for #132 approved, cover
+Status: **first external review answered; waiting for the next.** Owner decision on 2026-12-28, quoted literally: "plan for #132 approved, cover
 every failed HTTP send". The scope is the owner's decision (option 1 at the end of this file). Everything
 else here is ours, approved by the owner with the plan.
 Branch `fix/open-breaker-transport-exception-132`, from `main` at `f2cb596`. Part of #88 (2.0.0).
@@ -47,6 +47,9 @@ retries open the breaker: it made two POSTs and still ended in `BrokenCircuitExc
 | 307 whose relative `Location` is not a usable URI (`//[bad`, `//host:99999/`) | `UriFormatException`, thrown after the pipeline | `TransportException` with status 307, as for an unusable absolute `Location` today |
 
 The last row is a second gap in the same contract, found while reproducing. No open issue covers it.
+
+Two rows are no longer true after the first review: "Anything already a `TransportException`" and
+`ObjectDisposedException`. See "After the first review" below.
 
 ## Design
 
@@ -257,3 +260,56 @@ and 5 skipped, Mediator 6754 and 9, Interop 3253 and 3, none failed; pack with p
   before), the two warnings for hosts that retry (written), and three behaviours no test pinned (tests added).
 - **Left as it is:** other log lines that name the type of a failed send now say `TransportException`; the
   transport's Debug line has the original type, and the CHANGELOG says so.
+
+## After the first review (2026-12-28, on `5296e7a`)
+
+All four findings were reproduced on the reviewed commit before anything was changed, and all four are
+valid. The changes to the approved plan here are ours, made because of the review; the owner did not decide
+them.
+
+**The rule now.** An exception that comes out of the pipeline call was made by host code or by a library
+under us, unless our own guard marked it. A type proves nothing, because a host can throw any of them. So
+the design's rules 2 and 3 are replaced:
+
+| Told apart | By |
+|---|---|
+| The caller's cancellation | the state of the caller's token, first |
+| The disposed container | asking the container whether it is disposed |
+| The guard's refusal at connect time | the guard's own mark (`RefusedAtConnect`), set where it refuses; the same two hunks as in PR #152 |
+| Everything else, a `TransportException` with or without a status included | wrapped: fixed text, no status, the original inside |
+
+The guard's check before the pipeline (with a `TrustedProxy`) is our own code. Its call is outside the
+mapped `try` again, so its refusal needs no rule there.
+
+- [x] **Finding 1** (a regression of this PR): a `TransportException` that a host's own connect callback
+      threw came out as if the guard had refused. Only a marked one is handed on now.
+- [x] **Finding 2**: one passing `ObjectDisposedException` under one send ended a polling loop. It leaves as
+      it is only when the container is disposed. A transport built by hand has no container to ask; there it
+      is a failed send, the side on which a loop goes on.
+- [x] **Finding 3**: a 401 that a host's handler threw kept its status, and the direct push read it as the
+      recipient's refusal. Wrapped without a status.
+- [x] **Finding 4**: a cancelled read that ended early was "accepted, response discarded". Every discard goes
+      through one method, which asks the token first. The sweep found one more exit: without a declared
+      length, a stream that reports the cancellation as its end gave back a cut-off body as if it were whole.
+
+**What a disposed container really does** (run, not assumed): `IHttpClientFactory` hands out a handler that
+is already built without asking the container, so sends go on working after disposal until the handler's
+lifetime ends (two minutes by default). Then, or when none was built, the send ends in an
+`ObjectDisposedException`. The CHANGELOG and the docs said "a send after disposal is an
+`ObjectDisposedException`"; they are corrected.
+
+**The same two rules elsewhere:**
+
+- *WebSocket transport*: it had finding 2 as well (an `ObjectDisposedException` from a host's `Connect`
+  delegate, with the transport alive). Fixed by its own disposed flag. A host's `TransportException` with a
+  status was already wrapped without one.
+- *Direct push*: it decides on `HttpStatusCode` only, so the fix in the transport is enough. Its private
+  transport is built by hand; a disposed object under a push is a push that did not deliver.
+- *`DidCommClient`, return route*: a cancelled unpack that a resolver reports as its own failure was a
+  `TransportException` with status 200. Now a cancellation, decided by the token.
+
+**Tests that changed, because they pinned the wrong behaviour:** the row that let a handler's
+`TransportException` and `ObjectDisposedException` through is gone, and both types are now rows of the test
+that expects a wrap; the WebSocket test that threw an `ObjectDisposedException` from a live transport and
+expected it raw now disposes the transport for real and has the live twin. The new tests dispose a real
+container. Lesson L-102.

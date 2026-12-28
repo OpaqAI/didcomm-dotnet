@@ -8,6 +8,7 @@ using DidComm.Transports;
 using DidComm.Transports.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Polly.CircuitBreaker;
 using Polly.Timeout;
 using Xunit;
@@ -20,8 +21,9 @@ namespace DidComm.InteropTests.Transports;
 /// (#132, FR-TRN-08): one documented type, <see cref="TransportException"/>, with no
 /// <see cref="TransportException.HttpStatusCode"/> and the original exception inside, whether the
 /// circuit breaker is open, no answer came in time, the connection failed or the host's own handler
-/// threw. The outbound guard's refusal is the guard's own exception, and the caller's cancellation is
-/// always an <see cref="OperationCanceledException"/>.
+/// threw. The outbound guard's refusal is the guard's own exception, told by the guard's mark; a
+/// disposed container is an <see cref="ObjectDisposedException"/>, told by asking the container; and the
+/// caller's cancellation is always an <see cref="OperationCanceledException"/>, told by the token.
 /// </summary>
 /// <remarks>
 /// The transport is built the way a host builds it (<c>UseHttpTransport</c>). Most cases replace the
@@ -88,6 +90,8 @@ public sealed class HttpTransportSendFailureTests
     [InlineData(nameof(OperationCanceledException))] // of the handler's own making: the caller cancelled nothing
     [InlineData(nameof(IsolatedCircuitException))]   // from a breaker of the host's own
     [InlineData(nameof(HttpRequestException))]
+    [InlineData(nameof(TransportException))]         // our own type: a handler may use this library too
+    [InlineData(nameof(ObjectDisposedException))]    // of something under this one send: the container is alive
     public async Task Whatever_a_hosts_own_handler_throws_is_a_TransportException(string kind)
     {
         var fault = Fault(kind);
@@ -98,31 +102,20 @@ public sealed class HttpTransportSendFailureTests
         ShouldWrap(thrown).Should().BeSameAs(fault);
     }
 
-    [Theory]
-    [InlineData(nameof(TransportException))]
-    [InlineData(nameof(ObjectDisposedException))] // the container is gone: not a failed send
-    public async Task A_TransportException_and_an_ObjectDisposedException_reach_the_caller_as_they_are(string kind)
-    {
-        var fault = Fault(kind);
-        var logs = new HttpTransportResponseTests.ListLogger();
-        await using var sp = BuildWith(new Peer((_, _) => throw fault), logger: logs);
-
-        var thrown = await FailureAsync(sp);
-
-        thrown.Should().BeSameAs(fault);
-        logs.Entries.Should().BeEmpty("the transport writes its failure line only for a failure it reports itself");
-    }
-
     // A host's authentication handler may report its own token server's 401 this way. HttpStatusCode
     // is the recipient's answer, and direct push reads it as "the recipient refused this message".
     [Theory]
-    [InlineData(false)] // the status is on the HttpRequestException
-    [InlineData(true)]  // the status is on a TransportException inside it
-    public async Task A_status_another_server_answered_is_never_reported_as_the_recipients(bool nested)
+    [InlineData("on an HttpRequestException")]
+    [InlineData("on a TransportException inside an HttpRequestException")]
+    [InlineData("on a TransportException")]
+    public async Task A_status_another_server_answered_is_never_reported_as_the_recipients(string where)
     {
-        var fault = nested
-            ? new HttpRequestException("token server", new TransportException("token server said 401", 401, "https"))
-            : new HttpRequestException("token server said 401", inner: null, HttpStatusCode.Unauthorized);
+        Exception fault = where switch
+        {
+            "on an HttpRequestException" => new HttpRequestException("token server said 401", inner: null, HttpStatusCode.Unauthorized),
+            "on a TransportException" => new TransportException("token server said 401", 401, "https"),
+            _ => new HttpRequestException("token server", new TransportException("token server said 401", 401, "https")),
+        };
         await using var sp = BuildWith(new Peer((_, _) => throw fault));
 
         var thrown = await FailureAsync(sp);
@@ -144,6 +137,85 @@ public sealed class HttpTransportSendFailureTests
         peer.Posts.Should().Be(2);
     }
 
+    // ----- a disposed container --------------------------------------------------------------------
+
+    // What a disposed container really does to a send, not a handler that throws the exception. The
+    // client factory hands out a handler it has built without asking the container again.
+    [Fact]
+    public async Task A_send_that_needs_the_disposed_container_is_an_ObjectDisposedException()
+    {
+        var peer = new Peer((_, _) => Answer(HttpStatusCode.Accepted));
+        var sp = BuildWith(peer);
+        var transport = sp.GetRequiredService<IDidCommTransport>();
+        await sp.DisposeAsync();
+
+        var thrown = await SendExpectingFailureAsync(transport, Endpoint);
+
+        thrown.Should().BeOfType<ObjectDisposedException>("no handler was built, and none can be any more");
+        peer.Posts.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_handler_that_is_already_built_serves_after_the_container_is_disposed_until_it_has_to_be_rebuilt()
+    {
+        var peer = new Peer((_, _) => Answer(HttpStatusCode.Accepted));
+        var sp = BuildWith(peer, more: s => s.AddHttpClient(HttpDidCommTransport.HttpClientName).SetHandlerLifetime(TimeSpan.FromSeconds(1)));
+        var transport = sp.GetRequiredService<IDidCommTransport>();
+        await SendAsync(transport, Endpoint);
+        await sp.DisposeAsync();
+
+        // Sends go out until the factory drops the handler; the one that meets that says why it fails.
+        Exception? thrown = null;
+        using var hangGuard = new CancellationTokenSource(HangGuard);
+        while (thrown is null)
+        {
+            await Task.Delay(50, hangGuard.Token);
+            thrown = await Record.ExceptionAsync(() => SendAsync(transport, Endpoint));
+        }
+
+        thrown.Should().BeOfType<ObjectDisposedException>(Describe(thrown));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_handler_that_asks_the_container_on_every_send_is_told_apart_by_the_containers_state(bool containerDisposed)
+    {
+        // A scope of the handler's own is disposed, or the container itself.
+        IServiceProvider? asked = null;
+        var sp = BuildWith(new Peer((_, _) =>
+        {
+            asked!.GetService<ILoggerFactory>();
+            return Answer(HttpStatusCode.Accepted);
+        }));
+        var scope = sp.CreateScope();
+        asked = containerDisposed ? sp : scope.ServiceProvider;
+        var transport = sp.GetRequiredService<IDidCommTransport>();
+        await SendAsync(transport, Endpoint);
+        scope.Dispose();
+        if (containerDisposed)
+            await sp.DisposeAsync();
+
+        var thrown = await SendExpectingFailureAsync(transport, Endpoint);
+
+        if (containerDisposed)
+            thrown.Should().BeOfType<ObjectDisposedException>(Describe(thrown));
+        else
+            ShouldWrap(thrown).Should().BeOfType<ObjectDisposedException>();
+        await sp.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task A_transport_built_by_hand_knows_no_container_so_a_disposed_object_is_a_failed_send()
+    {
+        var fault = Fault(nameof(ObjectDisposedException));
+        var transport = new HttpDidCommTransport(new FaultyFactory(fault), Options.Create(new HttpTransportOptions { MaxRetryAttempts = 0 }));
+
+        var thrown = await SendExpectingFailureAsync(transport, Endpoint);
+
+        ShouldWrap(thrown).Should().BeSameAs(fault);
+    }
+
     // ----- the outbound guard's refusal ----------------------------------------------------------
 
     [Fact]
@@ -162,6 +234,20 @@ public sealed class HttpTransportSendFailureTests
         Chain(thrown).Should().ContainSingle("the refusal is not wrapped a second time");
         logs.Entries.Should().ContainSingle()
             .Which.Should().Be((LogLevel.Debug, "HttpDidCommTransport POST over http failed: TransportException"));
+    }
+
+    // A host's handler may use this library for a side trip of its own (a token service, a relay) and
+    // report what that threw. It has the guard's shape, and nothing but the mark tells it apart.
+    [Fact]
+    public async Task A_TransportException_of_a_handlers_own_is_not_taken_for_the_guards_refusal()
+    {
+        var fault = new HttpRequestException("handler failure", new TransportException("prior wss://other.example/private", httpStatusCode: null, scheme: "wss"));
+        await using var sp = BuildWith(new Peer((_, _) => throw fault));
+
+        var thrown = await FailureAsync(sp);
+
+        ShouldWrap(thrown).Should().BeSameAs(fault);
+        thrown.Message.Should().Be("The HTTP send failed (Unknown). The inner exception says why.");
     }
 
     // This is the exact shape Polly builds: a breaker that opened because the guard refused a host puts
@@ -406,6 +492,12 @@ public sealed class HttpTransportSendFailureTests
             Interlocked.Increment(ref _posts);
             return respond(request, cancellationToken);
         }
+    }
+
+    /// <summary>A client factory of a host that builds the transport without a container.</summary>
+    private sealed class FaultyFactory(Exception fault) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name) => throw fault;
     }
 
     private sealed class ThrowingLogger : ILogger<HttpDidCommTransport>

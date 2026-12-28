@@ -55,6 +55,27 @@ public sealed class DirectPushEgressTests
         host.AssertNoWireValuesLogged(endpoint, Failing);
     }
 
+    // Only the recipient's endpoint can refuse a message. A primary handler of the host's own may throw
+    // a 401 too (its token service's), and then no recipient answered.
+    [Fact]
+    public async Task A_401_the_endpoint_answers_is_Refused_and_a_401_the_hosts_handler_throws_is_not()
+    {
+        var fault = new TransportException("token service", 401, "https");
+        await using var answering = DirectPushHost.Build(primary: new ScriptedEndpoints(_ => ScriptedEndpoints.Answer(401)));
+        await using var throwing = DirectPushHost.Build(primary: new ScriptedEndpoints(_ => throw fault));
+        var endpoint = new Uri($"https://{Failing}/inbox");
+
+        var answered = await answering.PushResultAsync(endpoint);
+        var thrown = await Record.ExceptionAsync(() => throwing.PushResultAsync(endpoint));
+
+        answered.Should().Be(DirectSendResult.Refused);
+        answering.SenderLines.Should().ContainSingle().Which.Should().Contain("the endpoint answered 401");
+        var failure = thrown.Should().BeOfType<TransportException>().Which;
+        failure.HttpStatusCode.Should().BeNull("no endpoint answered");
+        failure.InnerException.Should().BeSameAs(fault);
+        throwing.SenderLines.Should().BeEmpty();
+    }
+
     [Theory]
     [InlineData("connection")]
     [InlineData("timeout")]

@@ -5,6 +5,7 @@ using AwesomeAssertions;
 using DidComm.Exceptions;
 using DidComm.InteropTests.AspNetCore;
 using DidComm.Messages;
+using DidComm.Secrets;
 using DidComm.Transports;
 using DidComm.Transports.Http;
 using DidComm.Transports.ReturnRoute;
@@ -45,6 +46,51 @@ public sealed class HttpTransportSendFailureQaTests
         logs.Warnings.Should().BeEmpty("a cancelled send is not a discarded response");
     }
 
+    private const int Cap = 100_000;
+
+    /// <summary>The declared length, the bytes that arrive before the body ends, and what the send is when its caller does not cancel.</summary>
+    public static TheoryData<int?, int, string> BodiesThatEnd => new()
+    {
+        { 1, 0, "discarded" },                 // short, on the exact-size path
+        { 65_537, 0, "discarded" },            // short, on the chunked path
+        { 65_537, 10, "discarded" },
+        { null, Cap + 1, "discarded" },        // over the cap while it is read
+        { Cap + 1, 0, "discarded" },           // over the cap as declared: never read
+        { null, 0, "accepted, no body" },
+        { null, 10, "returned" },
+    };
+
+    // A stream may report the caller's cancellation as the end of the body. The token says which it was.
+    [Theory]
+    [MemberData(nameof(BodiesThatEnd))]
+    public async Task A_body_that_ends_as_the_caller_cancels_is_a_cancellation_and_is_judged_only_when_the_caller_does_not(int? declared, int arrives, string otherwise)
+    {
+        using var caller = new CancellationTokenSource();
+        var cancelled = new HttpTransportResponseTests.ListLogger();
+        await using var cancelling = BuildOver(_ => BodyThatEnds(caller), cancelled);
+        await using var patient = BuildOver(_ => BodyThatEnds(null), new HttpTransportResponseTests.ListLogger());
+
+        var thrown = await Record.ExceptionAsync(() => cancelling.GetRequiredService<IDidCommTransport>().SendAsync(Request(Cap), caller.Token));
+        var result = await patient.GetRequiredService<IDidCommTransport>().SendAsync(Request(Cap), CancellationToken.None);
+
+        thrown.Should().BeAssignableTo<OperationCanceledException>("the caller gave up on the send")
+            .Which.CancellationToken.Should().Be(caller.Token);
+        cancelled.Warnings.Should().BeEmpty("a cancelled send is not a discarded response");
+        result.Accepted.Should().BeTrue();
+        result.ResponseDiscarded.Should().Be(otherwise == "discarded");
+        (result.ResponsePayload?.Length ?? 0).Should().Be(otherwise == "returned" ? arrives : 0);
+
+        HttpResponseMessage BodyThatEnds(CancellationTokenSource? cancels)
+        {
+            if (declared > Cap)
+                cancels?.Cancel();
+            var content = new StreamContent(new EndingRead(arrives, cancels));
+            content.Headers.TryAddWithoutValidation("Content-Type", MediaTypes.Encrypted).Should().BeTrue();
+            content.Headers.ContentLength = declared;
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+        }
+    }
+
     [Fact]
     public async Task A_return_route_send_cancelled_during_the_body_read_is_a_cancellation_at_the_facade()
     {
@@ -58,6 +104,32 @@ public sealed class HttpTransportSendFailureQaTests
 
         caller.IsCancellationRequested.Should().BeTrue("precondition: the body was read");
         thrown.Should().BeAssignableTo<OperationCanceledException>(Describe(thrown!));
+    }
+
+    // The unpack of a returned message runs host code too: the secrets resolver, the DID resolver.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_return_route_send_cancelled_during_the_unpack_is_a_cancellation_whatever_the_resolver_reports(bool callerCancels)
+    {
+        using var caller = new CancellationTokenSource();
+        await using var host = await ReturnRouteTestHost.StartAsync();
+        var secrets = new FailsOnceAnswered(host.Alice.Secrets, callerCancels ? caller : null);
+        host.Recorder.Behavior = (message, _) =>
+        {
+            secrets.Answered = true;
+            return (Array.Empty<Message>(), ReturnRouteHttpTests.ReplyTo(host, message, host.Alice.Did));
+        };
+        await using var client = ReturnRouteClientHarness.Create(host, configureDidComm: b => b.UseSecretsResolver(secrets));
+
+        var thrown = await Record.ExceptionAsync(() => client.Client.SendAsync(
+            host.RecordingMessage(host.Alice).Build(), client.ToServer() with { ReturnRoute = ReturnRouteMode.All }, caller.Token));
+
+        if (callerCancels)
+            thrown.Should().BeAssignableTo<OperationCanceledException>(Describe(thrown!)).Which.CancellationToken.Should().Be(caller.Token);
+        else
+            thrown.Should().BeOfType<TransportException>().Which.HttpStatusCode.Should().Be(200);
+        thrown!.InnerException.Should().BeOfType<CryptoException>("that is how the unpack reports the resolver's failure");
     }
 
     // ----- the destination check through a TrustedProxy --------------------------------------------
@@ -205,6 +277,51 @@ public sealed class HttpTransportSendFailureQaTests
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             => Task.FromResult(respond(request));
+    }
+
+    /// <summary>Secrets that are there for the send and fail once the server has <see cref="Answered"/>.</summary>
+    private sealed class FailsOnceAnswered(ISecretsResolver inner, CancellationTokenSource? cancels) : ISecretsResolver
+    {
+        public volatile bool Answered;
+
+        public Task<DataProofsDotnet.Jose.Jwk?> FindAsync(string kid, CancellationToken ct = default)
+        {
+            FailIfAnswered();
+            return inner.FindAsync(kid, ct);
+        }
+
+        public Task<IReadOnlyList<string>> FindPresentAsync(IEnumerable<string> kids, CancellationToken ct = default)
+        {
+            FailIfAnswered();
+            return inner.FindPresentAsync(kids, ct);
+        }
+
+        private void FailIfAnswered()
+        {
+            if (!Answered)
+                return;
+            cancels?.Cancel();
+            throw new InvalidOperationException("the vault went away");
+        }
+    }
+
+    /// <summary>A body of <paramref name="arrives"/> bytes that then ends, cancelling <paramref name="cancels"/> with its last read.</summary>
+    private sealed class EndingRead(int arrives, CancellationTokenSource? cancels) : MemoryStream
+    {
+        private int _left = arrives;
+        private readonly bool _overCap = arrives > Cap;
+
+        public override bool CanSeek => false;
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var n = Math.Min(_left, buffer.Length);
+            _left -= n;
+            // Over the cap the transport stops at the last byte and never sees the end.
+            if (_left == 0 && (n == 0 || _overCap))
+                cancels?.Cancel();
+            return ValueTask.FromResult(n);
+        }
     }
 
     private sealed class CancelledRead(CancellationTokenSource caller, Exception failure) : MemoryStream

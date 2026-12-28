@@ -560,13 +560,21 @@ mediator service section.
    exception inside, and one Debug line with the original's type. The wrap (`FailureForCaller`) sits
    outside the resilience pipeline, so what is retried and counted by the breaker is decided on the
    original.
-   The guard's refusal at connect time is handed on as the guard's own `TransportException`; it is
-   looked for only directly inside an `HttpRequestException`, because an open breaker carries its last
-   failure, which can be about another host. When the caller's token is cancelled, a failure before the
-   answer, or while a returned body is read, is an `OperationCanceledException` whatever type it had;
-   an answer that is already there still counts. Over WebSocket the same holds from the first attempt
-   on; what is refused before it (the guard's check, for one) keeps its own type, and so does a
-   disposed transport's `ObjectDisposedException`.
+   No rule there goes by the exception's type alone, because a host's handler can throw any type, a
+   `TransportException` with a status of its own included: that one is wrapped like the rest. Three
+   things are told apart, each by a mark or a state. The guard's refusal at connect time carries the
+   guard's own mark (`RefusedAtConnect`) and is handed on as it is; it is looked for only directly
+   inside an `HttpRequestException`, because an open breaker carries its last failure, which can be
+   about another host. An `ObjectDisposedException` leaves as it is only when the container the
+   transport came from is disposed, which the transport asks the container itself. (A handler that is
+   already built goes on serving after that, until `IHttpClientFactory` has to build it again.) Where
+   the container is not known, as in a transport built by hand, a disposed object is a failed send: a
+   loop that retries is not ended by a fault that passes. And the caller's token, asked first: when it
+   is cancelled, a failure before the answer, while a returned body is read, or while the returned
+   message is unpacked is an `OperationCanceledException` whatever type it had, and so is a body that
+   ends early or goes over the limit. An answer that is already read still counts. Over WebSocket the
+   same holds from the first attempt on; what is refused before it (the guard's check, for one) keeps
+   its own type, and an `ObjectDisposedException` leaves as it is only when the transport is disposed.
 8. The facade surfaces it as `SendResult`; for a return-route send over HTTP it first turns the
    response body into `SendResult.Returned`, or a `TransportException` when the body was over the
    cap, late or unreadable. See "Return-route client side" below. `DidCommClient.SendPackedAsync`

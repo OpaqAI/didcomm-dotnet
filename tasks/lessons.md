@@ -1719,3 +1719,19 @@ Format per entry:
   ended. I had run it on Lambda's buffered mode only. An independent review ran the streaming mode, where the
   status can change after the 202 was sent, and found five more lost messages. A server has modes: run each,
   or name the one that was run.
+
+## L-102 — A test that throws the exception a state would cause pins the guess, not the state.
+
+- **Lesson:** the first review of PR #153 found that one passing `ObjectDisposedException` under one HTTP
+  send ended a host's polling loop, the very defect the PR fixes. The rule let that type through because "it
+  says the container is gone". The test for it had a handler that threw the type, with the container alive.
+  So the test showed the wrong behaviour and called it right.
+- **Why:** I had taken the meaning from the type and never disposed a container. Doing so took a few lines
+  and showed that the assumption was wrong twice: sends go on working after disposal while the handler is
+  already built, and the type comes from other places too. The same test let a host's `TransportException`
+  through "as it is", and its 401 was then read as the endpoint's refusal.
+- **How to apply:** when a rule is about a state (disposed, cancelled, refused, open), let the test bring
+  about that state for real, and add the twin where the same exception comes without the state. If the two
+  give the same result, the rule goes by the type: ask the state, or have the place that decides leave a
+  mark. When the state can't be asked, choose the side on which the caller can go on, and say so in the
+  docs. See [[L-077]], [[L-100]].

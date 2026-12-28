@@ -799,6 +799,11 @@ public sealed partial class DidCommClient
         {
             unpacked = await UnpackAsync(Encoding.UTF8.GetString(payload.Span), ct).ConfigureAwait(false);
         }
+        catch (Exception ex) when (ct.IsCancellationRequested && ex is not OperationCanceledException)
+        {
+            // Decided by the token: a host's resolver may report the cancellation as a failure of its own.
+            throw new OperationCanceledException("The send was cancelled while the returned message was unpacked.", ex, ct);
+        }
         catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
         {
             // The outer text names no DID; the typed inner exception keeps the FR-API-07 detail.

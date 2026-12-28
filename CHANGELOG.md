@@ -13,8 +13,8 @@ underneath: Polly's `BrokenCircuitException` or `TimeoutRejectedException`, `Htt
 `TaskCanceledException` for `HttpClient.Timeout`. It now throws the documented `TransportException`, with
 that exception as `InnerException` and no `HttpStatusCode`. Code that catches one of those types around a
 send still compiles but no longer matches: catch `TransportException` and look at `InnerException`. Your
-own cancellation is still an `OperationCanceledException`, and a send after the service container is
-disposed is still an `ObjectDisposedException`.
+own cancellation is still an `OperationCanceledException`, and a send that needs the service container
+after it is disposed is still an `ObjectDisposedException`.
 
 **If you retry on `TransportException`:** an open breaker fails at once, so a loop without a delay of its
 own spins until the breaker closes. Wait between tries; `RetryAfter` on the `BrokenCircuitException` inside,
@@ -28,10 +28,16 @@ have received it before the time ran out or the connection dropped, so send it a
 - **A handler factory that throws.** `IHttpClientFactory` builds the `"didcomm"` client's handler again
   every two minutes by default, so your own `ConfigurePrimaryHttpMessageHandler` code can fail in the
   middle of a running host. That is a failed send too, with your exception inside.
+- **A `TransportException` or an `ObjectDisposedException` from your own handler** is inside the transport's
+  `TransportException` as well. It used to reach the caller as it was, so a status on it read as the
+  endpoint's answer: the mediator's direct push took a 401 that a host's handler had thrown about its own
+  token server for the recipient's endpoint refusing the message. `HttpStatusCode` is now only ever what
+  the endpoint answered.
 - **Your cancellation wins in more places.** A send you cancel while the body of a return-route answer is
-  read is an `OperationCanceledException` also when the stream reports it as another type; it could come
-  back as accepted with its response discarded. The same holds for a cancelled send through a
-  `TrustedProxy` to a destination the outbound guard refuses.
+  read is an `OperationCanceledException` also when the stream reports it as another type, or as the end of
+  the body. It could come back as accepted, with its response discarded or cut short. The same holds for a
+  send you cancel while the returned message is unpacked, and for a cancelled send through a `TrustedProxy`
+  to a destination the outbound guard refuses.
 - **Logs and traces.** The "Send failed with ..." line, the other lines that name the type of a failed
   send, and the trace's error type say `TransportException` for these failures. The transport's own
   Debug line has the original type:
@@ -44,7 +50,8 @@ have received it before the time ran out or the connection dropped, so send it a
 - **WebSocket sends.** When you cancel a send, it ends in an `OperationCanceledException` also when your
   `Connect` delegate reports the cancellation as a `WebSocketException`, or when the peer fails the
   connection at about the moment you cancel. Both used to be a `TransportException` that said the
-  reconnect budget was exhausted.
+  reconnect budget was exhausted. And an `ObjectDisposedException` from your own code under one send is now
+  inside a `TransportException`; it is thrown as it is only when the transport itself is disposed.
 
 ### Security — restore works again: NetCrypto 2.0.0 clears GHSA-jhxf-6qff-p2jg (#146)
 

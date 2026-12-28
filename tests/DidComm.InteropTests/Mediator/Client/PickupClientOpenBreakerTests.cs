@@ -11,7 +11,7 @@ using Xunit;
 namespace DidComm.InteropTests.Mediator.Client;
 
 /// <summary>
-/// A host's polling loop lives through a mediator outage (#132). The loop catches the one exception the
+/// A host's polling loop lives through a mediator outage, and through a fault of one send (#132). The loop catches the one exception the
 /// library documents for a failed send, <see cref="TransportException"/>. While the mediator is down
 /// the HTTP transport's circuit breaker opens, and the loop has to see that as the same type: an
 /// exception of any other type ends the loop, and the recipient gets no more messages.
@@ -66,6 +66,55 @@ public sealed class PickupClientOpenBreakerTests
                     await Task.Delay(TimeSpan.FromMilliseconds(20), hangGuard.Token);
                 }
             }
+        }
+    }
+
+    // One send meets a disposed object of the host's, in a handler, while the container is alive. The
+    // fault passes; the loop must be there for the next fetch.
+    [Fact]
+    public async Task A_loop_that_catches_only_TransportException_outlives_a_disposed_object_under_one_send()
+    {
+        var fault = new OneFault();
+        await using var mediator = await MediatorTestServer.StartAsync();
+        await using var harness = await MediatorClientHarness.CreateAsync(mediator, o => o.ConfigureServices = services =>
+        {
+            services.PostConfigure<HttpTransportOptions>(http => http.MaxRetryAttempts = 0);
+            services.AddHttpClient(HttpDidCommTransport.HttpClientName).AddHttpMessageHandler(() => new DisposedBufferHandler(fault));
+        });
+        var (bob, recipient) = await PickupE2E.EnrolAsync(mediator, harness);
+        var alice = await harness.NewAliceAsync();
+        var note = await PickupE2E.SendAsync(mediator, alice, recipient);
+
+        fault.Arm();
+        var first = await Record.ExceptionAsync(() => harness.Pickup.FetchAsync(mediator.Did, bob.Did, limit: 10));
+        var batch = await harness.Pickup.FetchAsync(mediator.Did, bob.Did, limit: 10);
+
+        first.Should().BeOfType<TransportException>("the loop catches nothing else")
+            .Which.InnerException.Should().BeOfType<ObjectDisposedException>();
+        PickupE2E.ShouldBeAlicesNote(batch.Items.Should().ContainSingle().Subject, alice, recipient, note);
+    }
+
+    private sealed class OneFault
+    {
+        private int _armed;
+
+        public void Arm() => Volatile.Write(ref _armed, 1);
+
+        public bool Take() => Interlocked.Exchange(ref _armed, 0) == 1;
+    }
+
+    /// <summary>Reads a buffer it has already disposed, once.</summary>
+    private sealed class DisposedBufferHandler(OneFault fault) : DelegatingHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (fault.Take())
+            {
+                var buffer = new MemoryStream(new byte[1]);
+                buffer.Dispose();
+                buffer.ReadByte();
+            }
+            return base.SendAsync(request, cancellationToken);
         }
     }
 

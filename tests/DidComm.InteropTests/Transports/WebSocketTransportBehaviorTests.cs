@@ -789,12 +789,17 @@ public sealed class WebSocketTransportBehaviorTests
             .Which.Message.Should().Contain("expected version 1.2");
     }
 
-    [Fact]
-    public async Task A_disposed_transport_stays_an_ObjectDisposedException_when_the_caller_cancels_too()
+    [Theory]
+    [InlineData(false, false)] // a disposed object of the host's under this one send: a failed send
+    [InlineData(false, true)]  // and a cancellation when the caller gave up
+    [InlineData(true, false)]  // the transport itself is being disposed: a fact about its lifecycle
+    [InlineData(true, true)]   // which comes before the cancellation
+    public async Task An_ObjectDisposedException_leaves_as_it_is_only_when_the_transport_is_disposed(bool transportDisposed, bool cancels)
     {
-        // That the transport is gone is a fact about its lifecycle, so it comes before the cancellation.
         using var cts = new CancellationTokenSource();
-        var disposed = new ObjectDisposedException(nameof(WebSocketDidCommTransport));
+        var disposed = new ObjectDisposedException("an object of the host's");
+        WebSocketDidCommTransport? transport = null;
+        var disposing = Task.CompletedTask;
         var options = Options.Create(new WebSocketTransportOptions
         {
             AllowedSchemes = new[] { "ws" },
@@ -802,15 +807,25 @@ public sealed class WebSocketTransportBehaviorTests
             WebSocketFactory = () => new TrackingWebSocket(),
             Connect = (_, _, _) =>
             {
-                cts.Cancel();
+                if (transportDisposed)
+                    disposing = transport!.DisposeAsync().AsTask(); // sets its flag, then waits for this send
+                if (cancels)
+                    cts.Cancel();
                 return Task.FromException(disposed);
             },
         });
-        await using var transport = new WebSocketDidCommTransport(options);
+        transport = new WebSocketDidCommTransport(options);
 
         var thrown = await Record.ExceptionAsync(() => transport.SendAsync(NewRequest(), cts.Token));
 
-        thrown.Should().BeSameAs(disposed);
+        if (transportDisposed)
+            thrown.Should().BeSameAs(disposed);
+        else if (cancels)
+            thrown.Should().BeOfType<OperationCanceledException>().Which.InnerException.Should().BeSameAs(disposed);
+        else
+            thrown.Should().BeOfType<TransportException>().Which.InnerException.Should().BeSameAs(disposed);
+        await disposing;
+        await transport.DisposeAsync();
     }
 
     [Fact]

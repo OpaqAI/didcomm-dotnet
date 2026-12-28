@@ -139,6 +139,54 @@ public sealed class DirectPushEndpointsQaTests
         int BobPosts() => site.Posts + elsewhere.Posts + landing.Requests.Count(r => r != "POST /own");
     }
 
+    // The dispatcher goes on to the next message at once after a refusal, and pauses after any other
+    // failure. A 401 that the host's own primary handler throws is not the recipient's refusal.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_401_of_the_endpoint_goes_on_to_the_next_message_and_a_401_the_hosts_handler_throws_pauses(bool thrown)
+    {
+        var network = new MediatorNetwork();
+        await using var site = await ScriptedSite.StartAsync(network, Site);
+        site.Respond = Script;
+        var throws = 0;
+        await using var world = await DirectPushWorld.StartAsync(o => o.PostConfigureServices = s =>
+            s.AddHttpClient(HttpDidCommTransport.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => new TokenHandler(network.CreateHandler(), request =>
+            {
+                if (thrown && request.RequestUri!.Host == Site)
+                {
+                    Interlocked.Increment(ref throws);
+                    throw new TransportException("token service", 401, "https");
+                }
+            })), network: network);
+        var (bob, b, _) = await world.EnrolAsync("bob");
+        world.Endpoints.Set(bob.Did, site.At("/status/401"));
+        var alice = await world.Mediator.NewSenderAsync();
+        // Stored before the first wake-up, so that one run finds all three.
+        for (var i = 0; i < 3; i++)
+            await Qa.SendNoteAsync(world.Mediator, alice, b);
+
+        await world.OutcomesAsync(PushOutcomes.Failed, thrown ? 1 : 3);
+
+        site.Posts.Should().Be(thrown ? 0 : 3);
+        throws.Should().Be(thrown ? 1 : 0, "one attempt, then the recipient's direct pushes pause");
+        world.Mediator.PushOutcome(PushOutcomes.Failed).Should().Be(thrown ? 1 : 3);
+        world.Mediator.Logs.Records.Any(r => r.Text.StartsWith("Direct pushes to a recipient paused for", StringComparison.Ordinal)).Should().Be(thrown);
+        (await world.Mediator.FetchAsync(bob)).Should().HaveCount(3, "every message waits for pickup");
+    }
+
+    /// <summary>A host's own primary handler: does something before each request, then sends it.</summary>
+    private sealed class TokenHandler(HttpMessageHandler network, Action<HttpRequestMessage> before) : HttpMessageHandler
+    {
+        private readonly HttpMessageInvoker _network = new(network);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            before(request);
+            return _network.SendAsync(request, cancellationToken);
+        }
+    }
+
     // The control of the theory above: in the same configuration the host's own breaker is live, and
     // the host's own 5xx failures open it for every one of its sends.
     [Fact]
