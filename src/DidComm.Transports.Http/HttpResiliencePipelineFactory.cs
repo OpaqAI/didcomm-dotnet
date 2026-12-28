@@ -11,13 +11,13 @@ namespace DidComm.Transports.Http;
 /// <see cref="HttpDidCommTransport"/> (FR-TRN-08). Order of strategies (outer-to-inner):
 /// <list type="number">
 ///   <item>Retry — exponential backoff with jitter on 5xx + timeout (handles transient failures).</item>
-///   <item>Circuit breaker — opens after N consecutive failures, half-open after the cooldown.</item>
+///   <item>Circuit breaker — opens when every attempt of the window failed and there were at least <see cref="HttpTransportOptions.CircuitBreakerFailureThreshold"/> of them, half-open after the cooldown.</item>
 ///   <item>Timeout — caps each individual attempt at <see cref="HttpTransportOptions.RequestTimeout"/>.</item>
 /// </list>
 /// </summary>
 internal static class HttpResiliencePipelineFactory
 {
-    internal static ResiliencePipeline<HttpResponseMessage> Create(HttpTransportOptions options)
+    internal static Func<ResiliencePipeline<HttpResponseMessage>> Create(HttpTransportOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
 
@@ -63,7 +63,7 @@ internal static class HttpResiliencePipelineFactory
         }
         builder.AddCircuitBreaker(circuit);
         builder.AddTimeout(timeout);
-        return builder.Build();
+        return builder.Build;
     }
 
     private static bool IsTransient(HttpResponseMessage response)

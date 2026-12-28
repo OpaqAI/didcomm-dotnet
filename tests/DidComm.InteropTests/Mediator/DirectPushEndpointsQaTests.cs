@@ -13,7 +13,6 @@ using DidComm.Transports.Http;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
-using Polly.CircuitBreaker;
 using Xunit;
 
 namespace DidComm.InteropTests.Mediator;
@@ -79,6 +78,7 @@ public sealed class DirectPushEndpointsQaTests
             h.MaxRetryAttempts = 2;
             h.RetryBaseDelay = TimeSpan.FromMilliseconds(1);
             h.CircuitBreakerFailureThreshold = 2;
+            h.CircuitBreakerOpenDuration = TimeSpan.FromMinutes(30);
         }), network: network);
         var (bob, b, _) = await world.EnrolAsync("bob");
         world.Endpoints.Set(bob.Did, site.At(path));
@@ -121,10 +121,11 @@ public sealed class DirectPushEndpointsQaTests
         else
             (await world.Mediator.FetchAsync(bob)).Should().HaveCount(4, "every message that was not delivered waits for pickup (OD-2)");
 
-        // After: the host's own send still goes out; no push touched its breaker.
-        var after = await Record.ExceptionAsync(() => HostEgress.SendAsync(world.Mediator, landing.At("/own")));
+        // After: the host's own send to the same server still goes out; no push touched the host's
+        // breaker for it.
+        var after = await Record.ExceptionAsync(() => HostEgress.SendAsync(world.Mediator, site.At("/own")));
         after.Should().BeNull("the host's own transport never saw the pushes");
-        landing.Requests.Count(r => r == "POST /own").Should().Be(1);
+        site.Requests.Count(r => r == "POST /own").Should().Be(1);
         HostEgress.OwnLines(world.Mediator).Should().NotContain(
             line => line.Contains(Site, StringComparison.OrdinalIgnoreCase)
                     || line.Contains(Elsewhere, StringComparison.Ordinal)
@@ -135,11 +136,11 @@ public sealed class DirectPushEndpointsQaTests
             "no line the library writes carries an endpoint or a Location");
         world.Mediator.LeakingLogLines(b.Did, c.Did).Should().BeEmpty();
 
-        int BobPosts() => site.Posts + elsewhere.Posts + landing.Requests.Count(r => r != "POST /own");
+        int BobPosts() => site.Posts + elsewhere.Posts + landing.Posts;
     }
 
-    // The control of the theory above: in the same configuration the host's own breaker is live, and
-    // the host's own 5xx failures open it for every one of its sends.
+    // The control of the theory above: in the same configuration the host's own breakers are live, and
+    // the host's own 5xx failures at a server open the one for that server, and only that one.
     [Fact]
     public async Task Control_the_hosts_own_breaker_opens_on_its_own_failures_in_this_configuration()
     {
@@ -152,14 +153,18 @@ public sealed class DirectPushEndpointsQaTests
             h.MaxRetryAttempts = 2;
             h.RetryBaseDelay = TimeSpan.FromMilliseconds(1);
             h.CircuitBreakerFailureThreshold = 2;
+            h.CircuitBreakerOpenDuration = TimeSpan.FromMinutes(30);
         }), network: network);
 
         var own = await Record.ExceptionAsync(() => HostEgress.SendAsync(world.Mediator, site.At("/status/503")));
-        var blocked = await Record.ExceptionAsync(() => HostEgress.SendAsync(world.Mediator, landing.At("/own")));
+        var blocked = await Record.ExceptionAsync(() => HostEgress.SendAsync(world.Mediator, site.At("/own")));
+        var elsewhere = await Record.ExceptionAsync(() => HostEgress.SendAsync(world.Mediator, landing.At("/own")));
 
         own.Should().NotBeNull();
-        blocked.Should().BeOfType<BrokenCircuitException>("the host's own breaker opens on the host's own failures");
-        landing.Posts.Should().Be(0);
+        blocked.Should().NotBeNull("the host's own breaker opens on the host's own failures");
+        site.Requests.Should().Equal(["POST /status/503", "POST /status/503"], "the second send to the failing server makes no POST");
+        elsewhere.Should().BeNull("another server has a breaker of its own");
+        landing.Posts.Should().Be(1);
     }
 
     [Fact]

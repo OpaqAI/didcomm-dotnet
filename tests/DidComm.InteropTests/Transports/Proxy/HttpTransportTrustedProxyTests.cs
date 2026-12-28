@@ -16,7 +16,7 @@ namespace DidComm.InteropTests.Transports.Proxy;
 /// FR-TRN-13, <see cref="HttpTransportOptions.TrustedProxy"/>: only the proxy the host names carries
 /// the transport's connections. The proxy itself is dialled even on loopback; every request (each
 /// attempt, each followed 307) is checked before it is handed to the proxy, a refusal is a
-/// <see cref="TransportException"/> that is neither retried nor counted by the shared circuit
+/// <see cref="TransportException"/> that is neither retried nor counted by the destination's circuit
 /// breaker, and a destination the proxy bypasses gets the full connect-time guard.
 /// </summary>
 /// <remarks>
@@ -171,15 +171,17 @@ public sealed class HttpTransportTrustedProxyTests
         attempts.Count.Should().Be(1, "only the first hop is sent; the redirect hop is refused in the transport, before its client sees it");
     }
 
-    // ----- the shared circuit breaker -----------------------------------------------------------
+    // ----- the circuit breaker ------------------------------------------------------------------
 
     [Fact]
-    public async Task Refusals_do_not_count_toward_the_shared_circuit_breaker()
+    public async Task Refusals_do_not_count_toward_the_destinations_circuit_breaker()
     {
         await using var standIn = new StandInProxy(Accept202);
+        var policy = new OutboundEndpointPolicy();
         await using var sp = Build(o =>
         {
             o.TrustedProxy = new WebProxy(standIn.Address());
+            o.OutboundEndpointPolicy = policy;
             o.CircuitBreakerFailureThreshold = 2;
             o.CircuitBreakerOpenDuration = TimeSpan.FromMinutes(5);
         });
@@ -189,14 +191,16 @@ public sealed class HttpTransportTrustedProxyTests
         {
             var thrown = await SendExpectingFailureAsync(transport, "http://10.0.0.1/x");
             // Only "refused by the guard" here (the refusal's own type is pinned elsewhere), so a
-            // refusal the breaker counts fails this test at the good send below, where it shows.
+            // refusal the breaker counts fails this test at the allowed send below, where it shows.
             Chain(thrown).OfType<TransportException>().Should().NotBeEmpty("refusal {0}: {1}", i + 1, Describe(thrown));
         }
 
-        var result = await SendAsync(transport, $"http://{PublicHost}/inbox");
+        // The same destination once the host allows it: only its breaker could still stop this send.
+        policy.AllowedHosts.Add("10.0.0.1");
+        var result = await SendAsync(transport, "http://10.0.0.1/x");
 
-        result.Accepted.Should().BeTrue("six refusals must not have opened the breaker the good send shares");
-        standIn.Requests.Should().Equal($"POST http://{PublicHost}/inbox HTTP/1.1");
+        result.Accepted.Should().BeTrue("six refusals must not have opened the breaker of the destination");
+        standIn.Requests.Should().Equal("POST http://10.0.0.1/x HTTP/1.1");
     }
 
     // ----- the policy is honoured on the proxied path -------------------------------------------

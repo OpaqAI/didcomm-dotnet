@@ -22,10 +22,35 @@ public sealed class HttpTransportOptions
     /// <summary>Base delay for exponential backoff between retries. Defaults to 1 s; jittered ±50 % at runtime.</summary>
     public TimeSpan RetryBaseDelay { get; set; } = TimeSpan.FromSeconds(1);
 
-    /// <summary>Number of consecutive failures before the circuit opens. Defaults to 5. Values below 2 are clamped up to 2 (Polly's minimum throughput floor).</summary>
+    /// <summary>
+    /// When the circuit breaker of a destination opens: once at least this many attempts at it,
+    /// retries included, were made within <see cref="CircuitBreakerOpenDuration"/> and all of them
+    /// failed. Defaults to 5. Values below 2 count as 2.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Each destination (scheme, host and port) has its own breaker, so a failing one stops only the
+    /// sends to itself. The path does not count: everything behind one scheme, host and port shares
+    /// a breaker. A followed 307 redirect counts at the server it points to.
+    /// </para>
+    /// <para>
+    /// One success within that time keeps the breaker closed. Slow timeouts one after another do not
+    /// add up: by default a timeout takes all of that time, so the breaker of a server that never
+    /// answers opens only when several sends to it overlap.
+    /// </para>
+    /// </remarks>
     public int CircuitBreakerFailureThreshold { get; set; } = 5;
 
-    /// <summary>How long the circuit stays open after tripping. Defaults to 30 s.</summary>
+    /// <summary>
+    /// How long sends to a destination fail at once, without an attempt, after its circuit breaker
+    /// opened. Then one attempt is let through: if it succeeds the breaker closes, if it fails the
+    /// breaker stays open for the same time again. This is also the window in which
+    /// <see cref="CircuitBreakerFailureThreshold"/> counts attempts. Defaults to 30 s.
+    /// </summary>
+    /// <remarks>
+    /// The transport remembers at most 256 destinations. The least recently used is forgotten first,
+    /// and its breaker then starts closed again.
+    /// </remarks>
     public TimeSpan CircuitBreakerOpenDuration { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>

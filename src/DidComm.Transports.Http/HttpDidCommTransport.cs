@@ -4,7 +4,6 @@ using DidComm.Exceptions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using Polly;
 
 namespace DidComm.Transports.Http;
 
@@ -13,7 +12,7 @@ namespace DidComm.Transports.Http;
 /// envelope per <c>HTTP POST</c>; treats any 2xx as success (FR-TRN-05); follows 307 redirects
 /// only (FR-TRN-06) and refuses 301/308 + non-2xx with <see cref="TransportException"/>; and
 /// retries, breaks the circuit and times out each attempt through its own Polly resilience
-/// pipeline (FR-TRN-08), built from <see cref="HttpTransportOptions"/>.
+/// pipelines (FR-TRN-08), one per destination, built from <see cref="HttpTransportOptions"/>.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -56,7 +55,7 @@ public sealed class HttpDidCommTransport : IDidCommTransport
 
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly HttpTransportOptions _options;
-    private readonly ResiliencePipeline<HttpResponseMessage> _pipeline;
+    private readonly HttpDestinationPipelines _pipelines;
     private readonly ILogger<HttpDidCommTransport> _logger;
     // Non-null only with a TrustedProxy: the connect-time pin then sees the proxy's socket, so the
     // checks that need no socket run here, on every hop, before the request is sent.
@@ -110,7 +109,7 @@ public sealed class HttpDidCommTransport : IDidCommTransport
         _options = options.Value;
         _destinationCheck = route is null ? null : new OutboundEndpointGuard(policy);
         _logger = logger ?? NullLogger<HttpDidCommTransport>.Instance;
-        _pipeline = HttpResiliencePipelineFactory.Create(_options);
+        _pipelines = new HttpDestinationPipelines(HttpResiliencePipelineFactory.Create(_options));
     }
 
     /// <inheritdoc />
@@ -156,11 +155,11 @@ public sealed class HttpDidCommTransport : IDidCommTransport
             // refuses to re-send the same instance, so the retry loop would otherwise fail
             // on the second attempt with "request has already been sent".
             var uriForCallback = currentUri;
-            var response = await _pipeline
+            var response = await _pipelines.For(currentUri)
                 .ExecuteAsync(async token =>
                 {
                     var httpRequest = BuildRequest(uriForCallback, request);
-                    return await httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+                    return HttpDestinationPipelines.StatusOnly(await httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false));
                 }, ct)
                 .ConfigureAwait(false);
 
