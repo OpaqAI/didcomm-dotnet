@@ -151,7 +151,7 @@ bound of 256 and by not storing over-long ones.
 - [x] QA pass, adversarial pass (results below).
 - [x] The key is the endpoint address: code, tests, docs, CHANGELOG.
 - [x] Mutations on the changed key, a short adversarial look at it.
-- [ ] Local gate, PR.
+- [x] Local gate, PR.
 
 ### New tests: `tests/DidComm.InteropTests/Transports/HttpTransportBreakerPerDestinationTests.cs`
 
@@ -244,3 +244,6 @@ other than the one named.
 
 **Mutations.** 29 on the changed key, table and direct-push path. Each turned at least one test red, and the
 tests were green again after each was taken back.
+
+**Local gate.** Release build with warnings as errors: 0 warnings. Full test suite: 13,224 passed, 0 failed,
+18 skipped (none of them in the new tests). `dotnet pack` with package validation: no complaint.
