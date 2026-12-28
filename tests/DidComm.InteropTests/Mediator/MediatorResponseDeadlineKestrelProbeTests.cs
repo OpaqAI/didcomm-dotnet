@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Diagnostics.Metrics;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
@@ -32,8 +33,8 @@ namespace DidComm.InteropTests.Mediator;
 /// <list type="bullet">
 /// <item><description>D3-F3: one raw client pipelines thousands of forwards to its own self-enrolled DID
 /// and never reads. Once the kernel buffers and Kestrel's output pipe are full, the 202 at the stall
-/// cannot be committed; its reservation is released at the forward deadline (10 s) and Kestrel ends the
-/// connection.</description></item>
+/// cannot be committed; its reservation is released at the forward deadline (10 s), by relaying it (the
+/// 202 had started, so the client may hold it; PR #151), and Kestrel ends the connection.</description></item>
 /// <item><description>D3-F2: a raw client posts a <c>delivery-request</c> with <c>return_route: all</c> and
 /// never reads the 200; with <c>LeaseTimeout</c> = 5 s the request is aborted at about 5 s and the
 /// records stay queued.</description></item>
@@ -55,10 +56,13 @@ public sealed class MediatorResponseDeadlineKestrelProbeTests
     {
         using var floor = Qa.RaiseThreadPoolFloor();
         var requests = new ProbeRequestTracker();
-        await using var host = await ProbeKestrel.StartAsync(requests);
+        using var meters = new MediatorTestMeterFactory();
+        using var measurements = new MediatorMeasurements(meters);
+        await using var host = await ProbeKestrel.StartAsync(requests, meters: meters);
         var handler = host.App.Services.GetRequiredService<ForwardHandler>();
         await using var mallory = await MediatorCast.MintPeerAsync();
         await host.EnrolAsync(mallory);
+        var enrolment = requests.Requests;
 
         var forward = ForwardMessage.Create(host.MediatorDid, mallory.Did, new[] { Qa.JsonPayloadOfSize(64) });
         var body = Encoding.UTF8.GetBytes((await mallory.Client.PackEncryptedAsync(forward, new PackEncryptedOptions(Recipients: new[] { host.MediatorDid }, From: null, Forward: false))).Message);
@@ -83,8 +87,11 @@ public sealed class MediatorResponseDeadlineKestrelProbeTests
         var ended = await ProbeKestrel.UntilAsync(() => requests.InFlight == 0, Guard);
         var endedAfter = Stopwatch.GetElapsedTime(stalledAt);
         var readAfterAbort = await ProbeKestrel.DrainAsync(stream);
+        await handler.FlushAsync(Guard);
+        var dropped = measurements.Sum(ForwardOutcomes.ForwardOutcomesInstrument, ForwardOutcomes.OutcomeTag, ForwardOutcomes.DroppedUnacknowledged);
+        var outcomes = measurements.Sum(ForwardOutcomes.ForwardOutcomesInstrument);
 
-        Report($"F3 Kestrel: {takenAtStall} pipelined forwards taken before the stall, {reservedAtStall} reserved at the stall; released {(released ? $"{releasedAfter.TotalSeconds:N1} s" : "never")} after the stall was seen; connection ended {(ended ? $"{endedAfter.TotalSeconds:N1} s" : "never")} after; the client then read {readAfterAbort.Bytes} B and saw {readAfterAbort.End}.");
+        Report($"F3 Kestrel: {takenAtStall} pipelined forwards taken before the stall, {reservedAtStall} reserved at the stall; released {(released ? $"{releasedAfter.TotalSeconds:N1} s" : "never")} after the stall was seen; connection ended {(ended ? $"{endedAfter.TotalSeconds:N1} s" : "never")} after; the client then read {readAfterAbort.Bytes} B and saw {readAfterAbort.End}; {outcomes} forwards had an outcome, {dropped} of them Dropped-Unacknowledged.");
         stop.Cancel();
         tcp.Dispose();
         await Record.ExceptionAsync(() => writer);
@@ -94,6 +101,8 @@ public sealed class MediatorResponseDeadlineKestrelProbeTests
         // The stall is seen about 2 s after the stalled request's dispatch; the deadline is 10 s after it.
         releasedAfter.Should().BeLessThan(TimeSpan.FromSeconds(20));
         ended.Should().BeTrue("the abort ends the stalled connection");
+        outcomes.Should().Be(takenAtStall - enrolment, "each forward taken has one outcome");
+        dropped.Should().Be(0, "every 202 had started, so its sender may hold it: each forward is relayed, the stalled one too");
     }
 
     [Adv98ProbeFact]
@@ -252,7 +261,7 @@ internal sealed class ProbeKestrelHost(WebApplication app, int port, string medi
 
 internal static class ProbeKestrel
 {
-    public static async Task<ProbeKestrelHost> StartAsync(ProbeRequestTracker requests, Action<MediatorOptions>? mediator = null)
+    public static async Task<ProbeKestrelHost> StartAsync(ProbeRequestTracker requests, Action<MediatorOptions>? mediator = null, MediatorTestMeterFactory? meters = null)
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -266,6 +275,8 @@ internal static class ProbeKestrel
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.UseUrls($"http://127.0.0.1:{port}");
+        if (meters is not null)
+            builder.Services.AddSingleton<IMeterFactory>(meters);
         builder.Services.AddDidComm(b =>
         {
             b.UseNetDidResolver();

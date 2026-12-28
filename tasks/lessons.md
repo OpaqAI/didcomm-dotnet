@@ -1661,3 +1661,17 @@ Format per entry:
   the counts and outcomes of the code it changes ("one", "once", "nothing more", "the same
   exception", "always") and re-check each against every path, including the new one. Write a count
   together with the condition it holds under. See [[L-091]].
+
+## L-095 — "Known limit" is a claim: reproduce it at its smallest before writing it down.
+
+- **Lesson:** on PR #151 a review agent found that an abort during a completion that is still pending
+  drops a forward whose sender has its `202`. I accepted that as a rare limit ("64 KB of pipelined
+  responses") and wrote it into the class remarks and the PR. The owner's review reproduced it with one
+  request and a response wrapper that finishes late, 2 of 2.
+- **Why:** I described the one way I had found to reach the state, not the state. Anything else that
+  leads there was missed. The code also inferred "was it sent?" from things other middleware controls
+  (`Content-Length`, the task `CompleteAsync` returns), so every such middleware was another way in.
+- **How to apply:** when a review finds a state that breaks the contract, ask what else produces it, and
+  try the cheapest (one request, one wrapper) before calling it a limit. Decide from the fact the
+  contract is about, read from whoever owns it (here the server's `HasStarted`), not from signals others
+  can change. When a rule needs one exception after another, look for the question that needs none.

@@ -298,13 +298,23 @@ looked up again.
   told it was accepted. Only HTTP/1.1 was affected: there, Kestrel reports a hang-up after an empty
   response as an aborted request. It was rare: 2 of 27,009 senders that hung up at once, on two CPUs.
   The mediator has not been released yet, so no published version has this.
-- **What changes.** Once the server has taken the `202`, a hang-up no longer drops the forward. One that
-  comes before, or while the `202` is still waiting on a client that does not read, drops it as before,
-  and the 10-second deadline is unchanged. When the server cannot tell which came first, it relays: a
-  sender that did not get its `202` and sends again can be relayed twice.
-- **The reverse, too.** With a host request timeout (`UseRequestTimeouts`) that fired just before the
-  `202` was sent, the forward was dropped and the `202` still went out. The connection is now closed
-  instead, so the sender knows to send again.
+- **What changes.** A forward dropped as `Dropped-Unacknowledged` never has a `202` any more. When the
+  request is cancelled, or the `202` is still not taken after 10 seconds, the endpoint looks at one
+  thing: whether the server had started the response. If it had not, the connection is closed without a
+  `202` and the forward is dropped, so the sender knows to send again. If it had, the sender may have
+  its `202`, so the forward is relayed. A sender that did not get its `202` after all and sends again
+  is relayed twice.
+- **Request timeouts, too.** With a host request timeout (`UseRequestTimeouts`) that fired just before
+  the `202` was sent, the forward was dropped and the `202` still went out. The same rule covers this,
+  whatever other middleware does to the response body or its headers. Middleware that replaces the
+  server's own `IHttpResponseFeature` or `IHttpRequestLifetimeFeature` must keep its `HasStarted` and
+  `Abort`, and none may start the response before the endpoint runs.
+- **A `202` that cannot start.** If other middleware makes the start of a forward's `202` fail, the
+  connection is closed. Before, the sender got a `500`, or whatever an exception handler answered, even
+  a `200`, for a forward that was dropped.
+- **At the 10-second deadline** the connection is still closed and the forward still leaves the queue.
+  New: if its `202` had started (typically a client that does not read its responses), the forward is
+  now relayed instead of dropped. FR-ROUTE-11 in the PRD says so.
 
 ### Changed — the repository moved to OpaqAI
 

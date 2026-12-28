@@ -230,17 +230,28 @@ public static class DidCommEndpointRouteBuilderExtensions
     /// <b>A forward's 202 has 10 seconds.</b> When the handler that ran is the
     /// <see cref="ForwardHandler"/>, the endpoint completes the <c>202</c> itself, and the
     /// acknowledgement completes as soon as the server has taken the whole response for the
-    /// connection — not later, when completion callbacks run: a slow <c>Response.OnCompleted</c>
-    /// callback of other middleware, or the client closing its connection after that, cannot take the
-    /// acknowledgement back. A request cancelled before that (a host's request timeout, for example)
-    /// is aborted rather than answered 202. If the server has not taken the 202 within 10
+    /// connection — not later, when completion callbacks run. If the server has not taken it within 10
     /// seconds of the handler's return (a client that does not read its responses, so the write
-    /// cannot finish), the acknowledgement is cancelled — the forward is dropped as
-    /// <c>Dropped-Unacknowledged</c> and its place in the handler's queue bound is released — and the
-    /// request is aborted, so the sender never receives a 202 for a forward that was not relayed. An
+    /// cannot finish), the request is aborted and the forward leaves the handler's queue bound. An
     /// honest client takes the empty 202 at once; one that does not read its responses (requests
     /// pipelined on one connection and never read) could otherwise keep a forward reserved for as
-    /// long as the connection lives. The deadline is the same whether or not <c>next</c> is
+    /// long as the connection lives.
+    /// </para>
+    /// <para>
+    /// <b>A forward dropped as <c>Dropped-Unacknowledged</c> never has a 202.</b> When the request is
+    /// cancelled (the client closes its connection, or a host's request timeout gives up on it) or the 10
+    /// seconds run out, what counts is whether the server had started the response
+    /// (<c>Response.HasStarted</c>). If it had not, the request is aborted instead of answered and the
+    /// forward is dropped: the sender sees its connection closed and can send again. If it had, the
+    /// sender may hold its 202, so the forward is relayed; a sender that did not get the 202 after all
+    /// and sends again is relayed twice. A 202 that fails to start (a callback or a wrapper of
+    /// other middleware throws) is withdrawn in the same way, and the failure rethrown. Middleware may
+    /// wrap the response body in any way, but must not start the response before the endpoint runs.
+    /// Middleware that replaces the server's <c>IHttpResponseFeature</c> or
+    /// <c>IHttpRequestLifetimeFeature</c> must keep the server's <c>HasStarted</c> and <c>Abort</c>.
+    /// </para>
+    /// <para>
+    /// The deadline is the same whether or not <c>next</c> is
     /// registered, and it is timed on the container's <see cref="TimeProvider"/>
     /// (<see cref="TimeProvider.System"/> when none is registered). Because the response is complete
     /// when the endpoint returns, middleware that runs after it can no longer change that 202. No
@@ -323,8 +334,8 @@ public static class DidCommEndpointRouteBuilderExtensions
             // Cancelled when the request aborts before that, so a forward whose sender never received
             // its 202 is not relayed. A response returned under a deadline (below) is completed by its
             // result, and the acknowledgement is decided when it has been handed to the transport;
-            // if the deadline passes first (a client that does not read), it is cancelled, then the
-            // request aborted, so the response cannot keep what the handler reserved for it. Any
+            // if the deadline passes first (a client that does not read), the request is aborted and it
+            // is decided then, so the response cannot keep what the handler reserved for it. Any
             // other response completes it from Response.OnCompleted (HttpResponseAcknowledgement).
             var acknowledgement = HttpResponseAcknowledgement.Start(httpContext);
 
@@ -384,15 +395,15 @@ public static class DidCommEndpointRouteBuilderExtensions
                 {
                     var accepted = Results.StatusCode(StatusCodes.Status202Accepted);
                     // Every forward the ForwardHandler judged, registered next or not, gets the same
-                    // deadline (D7): one whose 202 is not handed over in time is never relayed.
+                    // deadline (D7), and one dropped as Dropped-Unacknowledged never has a 202.
                     return outcome.Handler is ForwardHandler
-                        ? acknowledgement.WithDeadline(accepted, time ?? Clock(sp), ForwardResponseDeadline, deadlineLog, logger)
+                        ? acknowledgement.WithDeadline(accepted, time ?? Clock(sp), ForwardResponseDeadline, deadlineLog, logger, acceptsForward: true)
                         : accepted;
                 }
                 var answer = Results.Bytes(returnedBody, DidCommMediaTypes.Encrypted);
                 return time is null
                     ? answer
-                    : acknowledgement.WithDeadline(answer, time, returnedResponseDeadline!(sp) - time.GetElapsedTime(dispatchStarted), deadlineLog, logger);
+                    : acknowledgement.WithDeadline(answer, time, returnedResponseDeadline!(sp) - time.GetElapsedTime(dispatchStarted), deadlineLog, logger, acceptsForward: false);
             }
             catch (OperationCanceledException) when (httpContext.RequestAborted.IsCancellationRequested)
             {

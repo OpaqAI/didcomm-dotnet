@@ -76,9 +76,10 @@ public static class MediatorEndpointRouteBuilderExtensions
     /// </para>
     /// <para>
     /// <b>Responses a client does not read.</b> A <c>202</c> the forward handler produced must be
-    /// taken by the server within 10 seconds, as on every registry-aware endpoint, or the forward is
-    /// dropped (<c>Dropped-Unacknowledged</c>) and the request aborted: a sender that does not read
-    /// its responses cannot keep the forward queue's shared bound. A <c>200</c> — the answer to a
+    /// taken by the server within 10 seconds, as on every registry-aware endpoint, or the request is
+    /// aborted: a sender that does not read its responses cannot keep the forward queue's shared bound.
+    /// Its forward is relayed if the <c>202</c> had started, because the sender may hold it, and dropped
+    /// (<c>Dropped-Unacknowledged</c>) if it had not. A <c>200</c> — the answer to a
     /// Coordinate Mediation or pickup request — must be taken within
     /// <see cref="MessagePickupOptions.LeaseTimeout"/> of its dispatch, or the request is aborted:
     /// the messages a <c>delivery</c> carries are leased for that long, so a client that never reads

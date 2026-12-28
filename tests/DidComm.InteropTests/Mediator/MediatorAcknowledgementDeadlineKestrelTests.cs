@@ -23,6 +23,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Xunit;
@@ -237,6 +238,7 @@ internal sealed class DeadlineKestrelMediator : IAsyncDisposable
     // Every hold made, taken by a POST or not: disposal releases them all.
     private readonly ConcurrentQueue<DeadlineCompletionHold> _made = new();
     private readonly ConcurrentQueue<HangUpAfterResponse> _hangUps = new();
+    private readonly ConcurrentQueue<Func<HttpContext, RequestDelegate, Task>> _middleware = new();
     private int _timeOutNext;
     private readonly List<IAsyncDisposable> _owned = new();
 
@@ -275,7 +277,9 @@ internal sealed class DeadlineKestrelMediator : IAsyncDisposable
 
     public IReadOnlyList<string?> Outcomes => Measurements.TagValues(ForwardOutcomes.ForwardOutcomesInstrument, ForwardOutcomes.OutcomeTag);
 
-    public static async Task<DeadlineKestrelMediator> StartAsync(QaManualTimeProvider time)
+    /// <param name="time">The clock of the host's container.</param>
+    /// <param name="http2">Serve and call HTTP/2 only (without TLS), instead of HTTP/1.1.</param>
+    public static async Task<DeadlineKestrelMediator> StartAsync(QaManualTimeProvider time, bool http2 = false)
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -291,6 +295,8 @@ internal sealed class DeadlineKestrelMediator : IAsyncDisposable
 
         var builder = WebApplication.CreateBuilder();
         builder.WebHost.UseUrls($"http://127.0.0.1:{port}");
+        if (http2)
+            builder.WebHost.ConfigureKestrel(k => k.ConfigureEndpointDefaults(l => l.Protocols = HttpProtocols.Http2));
         builder.Logging.ClearProviders();
         builder.Logging.SetMinimumLevel(LogLevel.Trace);
         builder.Logging.AddProvider(logs);
@@ -304,6 +310,8 @@ internal sealed class DeadlineKestrelMediator : IAsyncDisposable
         });
         var app = builder.Build();
         DeadlineKestrelMediator? self = null;
+        app.Use((HttpContext context, RequestDelegate next)
+            => HttpMethods.IsPost(context.Request.Method) && self!._middleware.TryDequeue(out var middleware) ? middleware(context, next) : next(context));
         app.Use(async (HttpContext context, RequestDelegate next) =>
         {
             DeadlineCompletionHold? hold = null;
@@ -350,6 +358,11 @@ internal sealed class DeadlineKestrelMediator : IAsyncDisposable
         app.UseWebSockets();
         app.MapDidCommMediator("/didcomm");
         self = new DeadlineKestrelMediator(app, port, identity.Did, logs, meters, measurements);
+        if (http2)
+        {
+            self._http.DefaultRequestVersion = HttpVersion.Version20;
+            self._http.DefaultVersionPolicy = HttpVersionPolicy.RequestVersionExact;
+        }
         await app.StartAsync();
         await time.WaitForScheduledTimersAsync(1, MediatorTestServer.Timeout); // the purge loop
         self.Alice = await MediatorSender.CreateAsync(new MediatorNetwork(), new TestClock(DateTimeOffset.UtcNow));
@@ -365,6 +378,9 @@ internal sealed class DeadlineKestrelMediator : IAsyncDisposable
         _holds.Enqueue(hold);
         return hold;
     }
+
+    /// <summary>The next POST passes through <paramref name="middleware"/> before it reaches the endpoint.</summary>
+    public void RunNextPostThrough(Func<HttpContext, RequestDelegate, Task> middleware) => _middleware.Enqueue(middleware);
 
     /// <summary>The next POST's <c>RequestAborted</c> is cancelled as its response starts, with the connection left open.</summary>
     public void TimeOutNextPostAsItsResponseStarts() => Volatile.Write(ref _timeOutNext, 1);
@@ -411,7 +427,9 @@ internal sealed class DeadlineKestrelMediator : IAsyncDisposable
     /// </summary>
     public async Task<(HttpStatusCode Status, string Body)> PostAsync(string packed, bool closeAfterReading = false)
     {
-        using var own = closeAfterReading ? new HttpClient { Timeout = MediatorTestServer.Timeout } : null;
+        using var own = closeAfterReading
+            ? new HttpClient { Timeout = MediatorTestServer.Timeout, DefaultRequestVersion = _http.DefaultRequestVersion, DefaultVersionPolicy = _http.DefaultVersionPolicy }
+            : null;
         var http = own ?? _http;
         using var content = new ByteArrayContent(Encoding.UTF8.GetBytes(packed));
         content.Headers.ContentType = MediaTypeHeaderValue.Parse(MediaTypes.Encrypted);

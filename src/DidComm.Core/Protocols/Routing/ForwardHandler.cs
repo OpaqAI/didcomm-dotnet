@@ -44,8 +44,8 @@ namespace DidComm.Protocols.Routing;
 /// and a sink that pushes to a live session, queues, or re-encrypts (rewrap mode) never holds a
 /// request. The WebSocket endpoints and a direct <c>ProtocolDispatcher.DispatchAsync</c> caller
 /// provide no wire acknowledgement (<see cref="Task.CompletedTask"/>) and publish immediately.
-/// An acknowledgement that is cancelled or faulted (client abort before the response was
-/// committed; a rejection after the handler ran) releases the reservation and drops the forward
+/// An acknowledgement that is cancelled or faulted (the request was cancelled before the response
+/// started; a rejection after the handler ran) releases the reservation and drops the forward
 /// with a Warning — fail closed. The queued work runs on this handler's own shutdown token, never
 /// the request token: a client that aborts after the 202 must not cancel the relay. The queue is
 /// bounded twice — <see cref="DefaultCapacity"/> forwards reserved, queued or in flight, and
@@ -88,12 +88,11 @@ namespace DidComm.Protocols.Routing;
 /// <strong>An acknowledgement that does not come.</strong> A reservation waits for its
 /// acknowledgement for as long as the transport takes to decide, so the bounds above hold only as
 /// well as the transport bounds that wait. The registry-aware HTTP endpoint completes a 202 of this
-/// handler itself and acknowledges it as soon as the server has taken it (a later completion
-/// callback or client abort cannot take that back), and gives it 10 seconds: a 202 the server has
-/// not taken by then (a client that does not read its responses) cancels the acknowledgement — the
-/// forward is dropped as
-/// <c>Dropped-Unacknowledged</c> and its reservation released — and aborts the request, for a
-/// registered and an unknown <c>next</c> alike. One sender therefore cannot keep the shared bounds
+/// handler itself and acknowledges it as soon as the server has taken it, and gives it 10 seconds:
+/// when the server has not taken it by then (a client that does not read its responses), the endpoint
+/// aborts the request and decides, for a registered and an unknown <c>next</c> alike. A 202 that had
+/// not started can no longer be sent: the forward is dropped as <c>Dropped-Unacknowledged</c>. One that
+/// had started may be with its sender: the forward is relayed. Either way its reservation ends. One sender therefore cannot keep the shared bounds
 /// longer than that; within those 10 seconds it can still fill them, which is why the mediator's
 /// endpoints want rate limiting in front. A host that dispatches with an acknowledgement of its own
 /// owns that bound.
@@ -627,8 +626,8 @@ public sealed class ForwardHandler : IProtocolHandler, IProtocolHandlerRoles, ID
         }
         catch (Exception)
         {
-            // Cancelled (client abort before the response was committed; a rejection after the
-            // handler ran) or faulted: the sender never received the 202, so nothing is relayed.
+            // Cancelled (the request was cancelled before the response started; a rejection after the
+            // handler ran) or faulted: the sender never receives a 202, so nothing is relayed.
             // The exception's text stays out of the logs.
             ReleaseSlot(item.Bytes);
             Dropped(DropReason.Unacknowledged, "Forward {MessageId} dropped: the transport did not acknowledge it; not relayed.", id);
