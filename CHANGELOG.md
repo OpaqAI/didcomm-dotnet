@@ -6,6 +6,34 @@ All notable changes to didcomm-dotnet are documented here. Format follows
 
 ## [Unreleased]
 
+### Fixed — the mediator treats the two spellings of one `did:peer` DID as one recipient (#126; epic #88)
+
+A `did:peer` DID can be written in two ways: a `did:peer:2` and the `did:peer:3` computed from it, or
+the long and the short form of a `did:peer:4`. Anyone who knows the long one can compute the short
+one. This concerns the mediator service, which first ships in 2.0.0; nothing changes in what 1.5.1
+published, except that `DidComm.Core` now names NetCid 1.7.0, which it already brought in through
+NetDid.Core, as a direct dependency.
+
+- **Before:** the mediator compared the DIDs that wallets register, a forward's `next` and a pickup
+  filter as plain text. Another wallet could register the other spelling of your DID and get the
+  messages that senders addressed to it. When nobody had, those messages were dropped, and asking for
+  your own messages by the other spelling counted none.
+- **Now:** both spellings are one recipient. Registering the second one is `no_change` for you and
+  `client_error` for anyone else; either one removes it; a message to either waits in your mailbox;
+  the mediator refuses both spellings of its own DIDs. A long `did:peer:4` whose hash does not match
+  its document is refused. Replies and listings keep the spelling that was sent. One case still drops
+  the message: a mediator that re-wraps (`RewrapMode.ReanoncryptToNext`) has to resolve `next`, and the
+  default resolver cannot resolve a `did:peer:3` or a short `did:peer:4`.
+- **If you write your own `IMediationStore`:** `UpdateRecipientsAsync` gets a list of
+  `RecipientChange`. Make `RecipientDid` the unique column and keep `SentAs` for listing. For a
+  `did:peer:2` recipient the store holds its `did:peer:3`, also in `QueuedMessage.RecipientDid`.
+- **If you compare recipient DIDs yourself** (a list in an `IMediationPolicy`, a table in an
+  `IForwardSink` or an `IForwardRecipientRegistry`): these still get the DID as it was sent. Convert
+  both sides with the new `RecipientDids.Canonicalize`, or a deny-list misses the other spelling.
+  Cookbook section II shows a policy and a store.
+- **If you write a wallet:** keep signing in with the DID you enrolled with. The mediator compares
+  that one exactly, so its other spelling is another wallet with an empty mailbox.
+
 ### Security — restore works again: NetCrypto 2.0.0 clears GHSA-jhxf-6qff-p2jg (#146)
 
 - **`Microsoft.Bcl.Cryptography` now resolves to 10.0.16, not 10.0.2.** Through NetCrypto 1.7.1 the

@@ -48,27 +48,27 @@ waits in Bob's mailbox instead of a stranger's.
 
 ## 3. Design
 
-- [ ] New internal `CanonicalDid` in `DidComm.Core/Consistency`, next to `DidSubject`. The canonical form is:
+- [x] New internal `CanonicalDid` in `DidComm.Core/Consistency`, next to `DidSubject`. The canonical form is:
   - of a did:peer:2: its did:peer:3;
   - of a did:peer:4 long form whose hash matches its document: the short form;
   - of a did:peer:4 long form whose hash does not match: none. Nobody can resolve it (did:peer spec,
     numalgo 4, "Resolving a DID", long form, step 2: "Verify the hash");
   - of anything else, a did:peer:3 and a did:peer:4 short form included: the DID itself. So applying it
     twice gives the same result.
-- [ ] did:peer:3 is the prefix `did:peer:3` plus the SHA-256 multihash, base58btc, of the did:peer:2
+- [x] did:peer:3 is the prefix `did:peer:3` plus the SHA-256 multihash, base58btc, of the did:peer:2
   without its `did:peer:2` prefix (did:peer spec, "Method 3"). One step of the spec says "SHA-256
   hash" and its example says "multi-hash". We follow the example, pinned by a test:
   `did:peer:3zQmS19jtYDvGtKVrJhQnRFpBQAx3pJ9omx2HpNrcXFuRCz9`.
-- [ ] The hash is `SHA256.HashData` plus `Multihash.EncodeBase58Btc` from NetCid. NetDid 5.0.0 has no public
+- [x] The hash is `SHA256.HashData` plus `Multihash.EncodeBase58Btc` from NetCid. NetDid 5.0.0 has no public
   conversion for either method.
-- [ ] A DID without a canonical form is refused as a value that isn't a bare DID is refused today:
+- [x] A DID without a canonical form is refused as a value that isn't a bare DID is refused today:
   `client_error` on add and remove, dropped as `next`, an empty status as a pickup filter. Such a
   filter must never be read as "no filter".
-- [ ] **Nothing on the wire changes to a canonical form.** Update results, `status` and `delivery` echo the
+- [x] **Nothing on the wire changes to a canonical form.** Update results, `status` and `delivery` echo the
   request (Pickup 3.0 L116 and 4.0 L168 require "the matching value"). `recipient` and `keylist` list
   the spelling that was registered. Resolvers get the string as sent.
-- [ ] Adding the other spelling to the same grant is `no_change`. A remove by either spelling removes it.
-- [ ] Cost: the length bound first, then one SHA-256 over the value sent for each conversion, before any
+- [x] Adding the other spelling to the same grant is `no_change`. A remove by either spelling removes it.
+- [x] Cost: the length bound first, then one SHA-256 over the value sent for each conversion, before any
   lookup. The work never depends on whether the DID is registered. did:peer:2 is the common case, so
   nearly every forward now pays this; it is measured against the base before the PR.
 
@@ -149,10 +149,10 @@ NetDid.Core, so its nuspec lists one more dependency.
 
 **`DidComm.Mediator` (unpublished, first ships in 2.0.0):**
 
-- [ ] new `RecipientChange(string did, RecipientUpdateAction action)` with `RecipientDid` (canonical), `SentAs` and
+- [x] new `RecipientChange(string did, RecipientUpdateAction action)` with `RecipientDid` (canonical), `SentAs` and
   `Action`. It computes the canonical form itself, so the two can't disagree.
-- [ ] `IMediationStore.UpdateRecipientsAsync` takes `IReadOnlyList<RecipientChange>`.
-- [ ] new `RecipientDids.Canonicalize(string didOrDidUrl)`: the canonical form, or `null`. Called `KeyOf` in an
+- [x] `IMediationStore.UpdateRecipientsAsync` takes `IReadOnlyList<RecipientChange>`.
+- [x] new `RecipientDids.Canonicalize(string didOrDidUrl)`: the canonical form, or `null`. Called `KeyOf` in an
   earlier version; "recipient key" already means a cryptographic key in DIDComm.
 
 It is one method because `RecipientChange` for the policy would not do: a deny-list entry written as a
@@ -202,18 +202,18 @@ Both methods (did:peer:4, did:peer:2 with 3) in every row where they can differ.
 | 12 | Direct calls to the in-memory stores and registry work with every spelling, and refuse a wrong hash | remove one conversion |
 | 13 | Strict fakes of both stores: over every request type each recipient DID they get is canonical and each peer DID is as authenticated; the policy, the registry and the routing-key provider get the DID as sent | drop any one conversion |
 
-- [ ] `A_long_form_whose_hash_does_not_match_its_document_never_takes_bobs_did` keeps its guard and also
+- [x] `A_long_form_whose_hash_does_not_match_its_document_never_takes_bobs_did` keeps its guard and also
   asserts that the short form belongs to Bob.
-- [ ] The existing forward lookup and timing tests pass unchanged.
-- [ ] A cookbook section shows a correct allow-list and deny-list for recipient DIDs, and a store over a
+- [x] The existing forward lookup and timing tests pass unchanged.
+- [x] A cookbook section shows a correct allow-list and deny-list for recipient DIDs, and a store over a
   table with a unique column. Samples 04 and 11: direct store calls use `RecipientChange`; sample 04's
   relay sink looks up its inbox table by canonical form.
-- [ ] PRD: §4.3 defines the canonical recipient DID next to `DidSubjectOf`; FR-ROUTE-06, FR-ROUTE-11, FR-MED-05,
+- [x] PRD: §4.3 defines the canonical recipient DID next to `DidSubjectOf`; FR-ROUTE-06, FR-ROUTE-11, FR-MED-05,
   FR-MED-08, FR-MED-10, FR-PICK-02, FR-PICK-03 and FR-PICK-11 use it; FR-MED-05 states the limit of
   section 7 and what a store holds.
-- [ ] `docs/codebase-architecture.md`: the same in the routing, coordination, pickup and client parts.
-- [ ] XML docs: the interfaces of section 5, `QueuedMessage`, `RecipientPage`, `MessagePickupQueue`.
-- [ ] CHANGELOG: one entry under `## [Unreleased]`.
+- [x] `docs/codebase-architecture.md`: the same in the routing, coordination, pickup and client parts.
+- [x] XML docs: the interfaces of section 5, `QueuedMessage`, `RecipientPage`, `MessagePickupQueue`.
+- [x] CHANGELOG: one entry under `## [Unreleased]`.
 - [ ] Full local gate, one QA pass, one adversarial pass, then the PR.
 
 Out of scope: resolving short spellings in the default resolver; `src/DidComm.Transports.*`; #127, #128.
@@ -232,4 +232,24 @@ isn't there.
 
 ## 10. Review
 
-(To be filled in after the work.)
+The full gate, the QA pass, the adversarial pass and the PR are still open.
+
+**Different from the plan**
+
+- `RecipientChange`'s constructor refuses a value that is not a bare DID. Converting `did:peer:2…#key-1`
+  as it stands would hash the fragment too and give a did:peer:3 that names nobody.
+- `CanonicalDid.OfSubject` checks the length itself (4096 characters), so no caller can forget it.
+- A pickup filter is a type of its own (`PickupFilter`). It throws if a filter that names nobody is about
+  to reach a store, where `null` means the whole queue.
+- `coverage-allowlist.json` loses its entry for `RecipientPage`: the cookbook's table store now builds one,
+  and the coverage test asks for the entry to go.
+
+**What the plan had wrong or left out**
+
+- Mutation 3 (the exact string in the mediation registry) stays green over the in-memory store, because
+  that store converts too. Tests 3 and 13 therefore run over stores that compare ordinally, as a table does.
+- A mediator that re-wraps (`RewrapMode.ReanoncryptToNext`) resolves `next` as it was sent, so with the
+  default resolver it still drops a forward to a short spelling. That was so before; it is now documented
+  (PRD FR-ROUTE-06) and pinned by a test. Closing it would mean re-wrapping for the registered spelling.
+
+**Mutations.** 35 mutations, 39 runs (four of them against two test projects), each red. They cover every row of section 8.

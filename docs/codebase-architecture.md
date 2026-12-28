@@ -10,7 +10,7 @@ listed here names a folder or type that exists in `src/`, `tests/`, `tools/` or 
 
 | Package (`src/`) | What it holds |
 | --- | --- |
-| `DidComm.Core` | The library proper. Folders: `Messages` (plaintext model), `Jose` and `Crypto` (JWS/JWE primitives), `Composition` (envelope reader/writer, `ForwardWrapper`), `Consistency`, `Facade` (`DidCommClient`, `DidCommOptions`, `PackEncryptedOptions`, `UnpackResult`), `Resolution` (`IServiceEndpointResolver`, DID key services, and `DidCommServiceBuilder`, which builds the `DIDCommMessaging` service entry a DID publishes), `Secrets`, `Threading` (internal `ThreadIds.ResponseThreadId`: the thread a reply joins, the request's `thid`, else its `id`; #138), `Profiles`, `Diagnostics` (`DidCommDiagnostics`: the `ActivitySource` name and the meter name, `didcomm-dotnet`; internal `LogValues`: bounded message ids and exception type names for log lines, and bounded message types for span tags, shared with `DidComm.AspNetCore` and `DidComm.Mediator.Client`, whose `MediatorLog` the mediator roles use too), `Exceptions`, `Json`, `Protocols`, `Transports`. Internal, for the recipient-side mediator client (#96; package `DidComm.Mediator.Client` since #113), in `Facade/DidCommClient.Mediated.cs`: `DidCommClient.ResolveDirectEndpointAsync` (the direct endpoint `SendAsync` would select), `ReceivesPushesOn` (whether the transport hands pushes to the inbound consumer) and `UnpackDeliveredAsync` with `DeliveredUnpack` (opens re-wrapped deliveries). |
+| `DidComm.Core` | The library proper. Folders: `Messages` (plaintext model), `Jose` and `Crypto` (JWS/JWE primitives), `Composition` (envelope reader/writer, `ForwardWrapper`), `Consistency` (internal `DidSubject`, and `CanonicalDid`: the one form in which recipient DIDs are compared, #126, "Recipient DIDs" below), `Facade` (`DidCommClient`, `DidCommOptions`, `PackEncryptedOptions`, `UnpackResult`), `Resolution` (`IServiceEndpointResolver`, DID key services, and `DidCommServiceBuilder`, which builds the `DIDCommMessaging` service entry a DID publishes), `Secrets`, `Threading` (internal `ThreadIds.ResponseThreadId`: the thread a reply joins, the request's `thid`, else its `id`; #138), `Profiles`, `Diagnostics` (`DidCommDiagnostics`: the `ActivitySource` name and the meter name, `didcomm-dotnet`; internal `LogValues`: bounded message ids and exception type names for log lines, and bounded message types for span tags, shared with `DidComm.AspNetCore` and `DidComm.Mediator.Client`, whose `MediatorLog` the mediator roles use too), `Exceptions`, `Json`, `Protocols`, `Transports`. Internal, for the recipient-side mediator client (#96; package `DidComm.Mediator.Client` since #113), in `Facade/DidCommClient.Mediated.cs`: `DidCommClient.ResolveDirectEndpointAsync` (the direct endpoint `SendAsync` would select), `ReceivesPushesOn` (whether the transport hands pushes to the inbound consumer) and `UnpackDeliveredAsync` with `DeliveredUnpack` (opens re-wrapped deliveries). |
 | `DidComm.Core/Protocols` | `ProtocolDispatcher`, `ProtocolHandlerRegistry`, `IProtocolHandler`, `IProtocolHandlerRoles`, `IProtocolObserver`, `ObserverDelivery`, `IInboundCorrelator`, `ProtocolContext`, `MessageTypeUri` (internal: `IInboundCorrelator`, whose `OnInbound` reports whether it claimed the message, and `InboundMessageSnapshot`, with `Pthid` and `Verified` since #96, and `Detach` / `Detached` since #98); built-in protocols under `DiscoverFeatures`, `Empty`, `OutOfBand`, `ProblemReport`, `Rotation` (`from_prior`), `Routing` (`ForwardMessage`, `ForwardProcessor` / `ForwardProcessorOptions` / `ForwardProcessingResult`, `ForwardHandler`, `IForwardSink` / `NullForwardSink`, `IForwardRecipientRegistry` / `InMemoryForwardRecipientRegistry`, `IRecipientRoutingKeyProvider` / `StaticRecipientRoutingKeyProvider`; internal `ForwardMetrics` / `ForwardOutcomes` (the `didcomm.forward.outcomes` counter), `RateLimitedLog` and `HeldForward` (what a waiting forward keeps, #98)), `Trace`, `TrustPing`. |
 | `DidComm.Core/Transports` | `IDidCommTransport`, `ITransportRouter` / `TransportRouter`, `TransportRequest` / `TransportResult`, `SendOptions` / `SendResult`, `OutboundEndpointGuard` + `OutboundEndpointPolicy`, `Stomp` (`StompFrame`, `StompFrameCodec`), and `ReturnRoute` — public: `ReturnRouteMode`, `ReturnRouteHeader`, `ReturnRouteTransport`, `IReturnRouteSession`, `IReturnRouteSessionRegistry` / `InMemoryReturnRouteSessionRegistry`, `SessionRegistration` / `SessionRegistrationOutcome`, `ReturnRouteSessionEventArgs` / `SessionCloseReason`, `ReturnRouteSessionOptions`, `IInboundReplayGuard` / `InMemoryReplayGuard`, `ReplayAdmission`, `ReplayProtectionOptions`, `MediatorServiceProtocols`, `QueueTransport`, `IInboundFrameConsumer` / `InboundFrame` (the client's inbound seam); internal: `ReturnRouteEligibility` (over an `UnpackResult` or an `InboundMessageSnapshot`, one shared core), `ReturnRouteAddressing`, `ReturnRouteHeaderWriter`, `OutgoingCreatedTime`, `ReturnRouteIdentity`, `InboundReplayGate`, `IInboundReceivingTransport` (a transport says whether pushes reach the inbound consumer; #96), `TransportRouter.Select` (the one transport selection for a send and for questions about it), and `ReceiveDeadline` (the per-message receive timer both WebSocket sides use, and the setter rule of their `MessageReceiveTimeout`; FR-TRN-14). |
 | `DidComm.Adapters.NetDid` | `NetDidKeyStoreSecretsResolver`: optional bridge from a NetCrypto key store (`ICapableKeyStore`) to `ISecretsResolver` and `IOpaqueKeyResolver`. Each signer or key-agreement handle is bound to the key instance it resolved, and a key-agreement handle states that key's public half (`IEcdhKeyWithPublicKey`, in Core's `Secrets`). |
@@ -19,7 +19,7 @@ listed here names a folder or type that exists in `src/`, `tests/`, `tools/` or 
 | `DidComm.Transports.Http` | `HttpDidCommTransport` (HTTPS sender; reads a capped, time-bounded `200` DIDComm response body only for a return-route send), `HttpTransportOptions` (including `TrustedProxy`), `HttpResiliencePipelineFactory`, `UseHttpTransport()`; internal `TrustedProxyRoute` (the checked copy of the named proxy and the test that recognises its socket) and `TrustedProxySnapshot` (one reading per container). |
 | `DidComm.Transports.WebSocket` | `WebSocketDidCommTransport` (WebSocket sender: one pooled socket per endpoint, never read except while dispose closes it, plus return-route session sockets per (endpoint, local DID, peer DID), each read by its own loop), `WebSocketTransportOptions` (including `ReceiveInbound` and `TrustedProxy`), `WebSocketLifecycleEventArgs`, `UseWebSocketTransport()`. The transport implements Core's internal `IInboundReceivingTransport` (`ReceiveInbound` on and STOMP off) through `InternalsVisibleTo` (#96), so it ships in lockstep with `DidComm.Core`. |
 | `DidComm.Mediator.Client` | The recipient side of the mediator service and the message helpers both roles share (Phase 7; split out of `DidComm.Mediator` by #113 before either was published, namespaces unchanged). A wallet references this package only. **The recipient-side client** (#96), namespace `DidComm.Mediator.Client` — public: `MediationClient`, `PickupClient`, `MediatorClientOptions`, `CoordinateMediationVersion`, `PickupBatch`, `PickupItem`, `RecipientQueryResult`, `MediationProtocolException`, `MediationNotSupportedException`, `AddMediatorClient()` (`MediatorClientBuilderExtensions`) and `DidCommServiceBuilder.ForMediation(grant)` (`MediationServiceBuilderExtensions`, a C# 14 static extension member); internal, namespace `DidComm.Mediator.Client.Internal`: `MediatorClientChannel` (the correlator: pending map, matcher, routes, live-stream registry) behind `IMediatorExchange`, with `PendingRequest`, `MediatorAnswerTypes`, `MediatorExchangeSpec`, `MediatorRoute`, `GuardedDeadline`, `OwnDeadline`, `MediatorBusyException`, `MediatorProblemCode`, `SingleLoggerFactory`; `FeatureNegotiation`, `NegotiatedVersionCache` and `CoordinateMediationWire` (Coordinate Mediation); `DeliveryReader`, `LiveRegistration`, `LiveDeliveryStream`, `Alarm` and `PickupLog` (pickup); `DeliveredMessageUnpacker` with `DeliveryScope`, `SenderPartition`, `UnpackReservations` and `SlowMemory` (opening a delivery, #111), `DeliveredOutcome` and `DuplicateFilter`. **Shared by both roles** — namespace `DidComm.Mediator.Coordination`, public: `CoordinateMediation` (type URIs, `Create…` builders, `TryParse…` parsers), `MediationGrant`, `RecipientUpdate` / `RecipientUpdateResult` / `RecipientQueryPaging` / `RecipientPagination` and their enums; internal: `MediationBodies` (body codecs), `BareDid`, and the 2.0 codec `CoordinateMediation20` (both directions since #99: the client's requests and the mediator's answers). Namespace `DidComm.Mediator.Pickup`, public: `MessagePickup` (type URIs, `Create…` builders, `TryParse…` parsers), `PickupStatus`, `DeliveredMessage`; internal: `PickupBodies` (body and attachment codecs, with `ReadAttachmentsEach` / `DeliveredAttachment` for the client). Namespace `DidComm.Mediator.Internal`, internal: `MediatorLog` (safe logging, bounded ids, the fault-boundary cancellation rule), `WireJson` (strict body readers). Its package depends on `DidComm.Core`, `DidComm.Extensions.DependencyInjection`, `Microsoft.Extensions.DependencyInjection.Abstractions` and `Microsoft.Extensions.Logging.Abstractions` only (`Microsoft.Extensions.Options`, which `AddMediatorClient()` uses, arrives through Core and the DI package) — never `DidComm.Mediator`, `Microsoft.Extensions.Hosting.Abstractions` or ASP.NET Core (pinned by `ClientPackageReferencesTests`). Calls Core internals (`IInboundCorrelator`, `InboundMessageSnapshot`, `DidCommClient.UnpackDeliveredAsync`, …) through `InternalsVisibleTo`, and grants its own to `DidComm.Mediator` and the two test projects, so it ships in lockstep with both. |
-| `DidComm.Mediator` | The mediator service (Phase 7): two mediator roles and the pipeline that joins them. **Coordinate Mediation 3.0 and 2.0**, namespace `DidComm.Mediator.Coordination` — public: `IMediationStore` / `InMemoryMediationStore`, `RecipientPage`, `RecipientStoreOutcome`, `IMediationPolicy` / `DefaultMediationPolicy` / `MediationDecision`, `IMediatorIdentity` / `MediatorIdentity`, `CoordinateMediationOptions`, `CoordinateMediationHandler` (3.0), `CoordinateMediation20Handler` (2.0, #99), `AddCoordinateMediation()`; internal: `MediationCoordinator` (the role's logic without the wire format, one instance per handler), `MediationForwardRecipientRegistry`, `ConfiguredMediatorIdentity`. **Message Pickup 3.0**, namespace `DidComm.Mediator.Pickup` — public: `IMessageStore` / `InMemoryMessageStore` with `QueuedMessage`, `MessageLease`, `MessageLeaseRequest`, `QueueStatus`, `EnqueueOutcome`, `MessagePickupOptions`, `MessagePickupQueue` with `PickupDeliveryOptions` / `PickupDeliveryResult` / `PickupDeliveryOutcome` / `GrantRevocation`, `MessagePickupHandler`, `AddMessagePickup()`; internal: `PickupCoordinator` (the role's logic without the wire format), `PickupSessionTracker` (live mode with its arrival mark, and lease owner, per live session), `PickupSizing` (the delivery byte budget), `PickupIds` (random queue ids) and `PickupIdSource` (the test seam for them). **The mediator service**, namespace `DidComm.Mediator` — public: `AddMediator()` (`MediatorBuilderExtensions`), `MediatorOptions`, `IRecipientEndpointDirectory` (#110: the host's directory of recipient endpoints for the direct push); internal, namespace `DidComm.Mediator.Pipeline`: `MediatorForwardSink`, `PushDispatcher` (the push workers, live and direct: a wake-up flag and at most one operation per grant, no per-message state), `IDirectPushSender` / `DirectPushSender` (#110: the single-attempt HTTP push on the mediator's own transport instance) and `DirectPushRoute` (the directory and the lazily built sender a worker needs), `MediatorHostedService`, `RoutingDidValidator`, `MediatorMetrics` (with `PushOutcomes`), `MediatorMarker`, `MediatorInvitationHolder`, `NoRecipientRoutingKeys` (the mediator's default routing-key provider, a type of its own so start-up can tell it from a host's). Internal, namespace `DidComm.Mediator.Internal`: `MediatorPeer` (the authcrypt peer rule). The builders, parsers and wire records the roles speak, and the recipient-side client, come from `DidComm.Mediator.Client` (row above); the roles use its internals `MediatorLog`, `BareDid`, `PickupBodies.MaxIdLength` and the bounded parser overloads through `InternalsVisibleTo`. References `DidComm.Mediator.Client`, `DidComm.Core`, `DidComm.Extensions.DependencyInjection`, `DidComm.Transports.Http` (#110, public API only: a minimum-version dependency, which adds Polly 8.9.0 and Polly.Core 8.9.0 to a mediator host; `Microsoft.Extensions.Http` already came through `DidComm.Extensions.DependencyInjection`) and `Microsoft.Extensions.Hosting.Abstractions`; no ASP.NET Core. A mediator references this package and gets the client with it. |
+| `DidComm.Mediator` | The mediator service (Phase 7): two mediator roles and the pipeline that joins them. **Coordinate Mediation 3.0 and 2.0**, namespace `DidComm.Mediator.Coordination` — public: `IMediationStore` / `InMemoryMediationStore`, `RecipientChange`, `RecipientPage`, `RecipientStoreOutcome`, `RecipientDids`, `IMediationPolicy` / `DefaultMediationPolicy` / `MediationDecision`, `IMediatorIdentity` / `MediatorIdentity`, `CoordinateMediationOptions`, `CoordinateMediationHandler` (3.0), `CoordinateMediation20Handler` (2.0, #99), `AddCoordinateMediation()`; internal: `MediationCoordinator` (the role's logic without the wire format, one instance per handler), `MediationForwardRecipientRegistry`, `ConfiguredMediatorIdentity`. **Message Pickup 3.0**, namespace `DidComm.Mediator.Pickup` — public: `IMessageStore` / `InMemoryMessageStore` with `QueuedMessage`, `MessageLease`, `MessageLeaseRequest`, `QueueStatus`, `EnqueueOutcome`, `MessagePickupOptions`, `MessagePickupQueue` with `PickupDeliveryOptions` / `PickupDeliveryResult` / `PickupDeliveryOutcome` / `GrantRevocation`, `MessagePickupHandler`, `AddMessagePickup()`; internal: `PickupCoordinator` (the role's logic without the wire format), `PickupSessionTracker` (live mode with its arrival mark, and lease owner, per live session), `PickupSizing` (the delivery byte budget), `PickupIds` (random queue ids) and `PickupIdSource` (the test seam for them). **The mediator service**, namespace `DidComm.Mediator` — public: `AddMediator()` (`MediatorBuilderExtensions`), `MediatorOptions`, `IRecipientEndpointDirectory` (#110: the host's directory of recipient endpoints for the direct push); internal, namespace `DidComm.Mediator.Pipeline`: `MediatorForwardSink`, `PushDispatcher` (the push workers, live and direct: a wake-up flag and at most one operation per grant, no per-message state), `IDirectPushSender` / `DirectPushSender` (#110: the single-attempt HTTP push on the mediator's own transport instance) and `DirectPushRoute` (the directory and the lazily built sender a worker needs), `MediatorHostedService`, `RoutingDidValidator`, `MediatorMetrics` (with `PushOutcomes`), `MediatorMarker`, `MediatorInvitationHolder`, `NoRecipientRoutingKeys` (the mediator's default routing-key provider, a type of its own so start-up can tell it from a host's). Internal, namespace `DidComm.Mediator.Internal`: `MediatorPeer` (the authcrypt peer rule). The builders, parsers and wire records the roles speak, and the recipient-side client, come from `DidComm.Mediator.Client` (row above); the roles use its internals `MediatorLog`, `BareDid`, `PickupBodies.MaxIdLength` and the bounded parser overloads through `InternalsVisibleTo`. References `DidComm.Mediator.Client`, `DidComm.Core`, `DidComm.Extensions.DependencyInjection`, `DidComm.Transports.Http` (#110, public API only: a minimum-version dependency, which adds Polly 8.9.0 and Polly.Core 8.9.0 to a mediator host; `Microsoft.Extensions.Http` already came through `DidComm.Extensions.DependencyInjection`) and `Microsoft.Extensions.Hosting.Abstractions`; no ASP.NET Core. A mediator references this package and gets the client with it. |
 | `DidComm.Mediator.AspNetCore` | The mediator's endpoints: `MediatorEndpointRouteBuilderExtensions` (`MapDidCommMediator`, `InvitationOobId`); internal `CompositeEndpointConventionBuilder` and `MediatorInvitationStore`. References `DidComm.Mediator` and `DidComm.AspNetCore`, and calls internals of both, so they ship in lockstep. |
 
 **Lockstep is enforced at pack time (#97).** A package that calls another's internals depends on it
@@ -245,7 +245,8 @@ that every grantee references its granter directly (pack pins direct references 
   `MessagePickupHttpTests.cs` and `MessagePickupWebSocketTests.cs` (FR-PICK over HTTP and
   WebSocket), and `ReturnRouteSessionTests.BoundedSend.cs` (the size-bounded session send).
 - `tests/DidComm.TestSupport`: shared helpers (`InMemorySecretsResolver`, `MultiRecipientPacker`,
-  `EnvelopeReaderTestRunner`). Not shipped as a package.
+  `EnvelopeReaderTestRunner`, `TwoSpellings`: a minted did:peer DID in both spellings, #126). Not
+  shipped as a package.
 - `tools/FixtureGen`: generates didcomm-dotnet's own packed vectors into the interop fixtures
   tree.
 - `tools/InteropCli`: command-line peer used by the live interop runs. Its `mediator-pickup` verb
@@ -652,7 +653,9 @@ Inbound forward:
    attachments, or a `next` over the FR-API-09 cap); posture — `UnpackResult.Encrypted` and a
    non-empty `RecipientKid`; relay-time expiry of the forward's own `expires_time` on
    `DidCommOptions.Clock` with `ExpiresClockSkew`; `DidSubjectOf(next)` and
-   `IForwardRecipientRegistry.IsRegisteredAsync` — when that subject is the DID that decrypted the
+   `IForwardRecipientRegistry.IsRegisteredAsync`, which gets that subject as the sender spelled it
+   (the library's two registries convert it, "Recipient DIDs" below) — when it names the DID that
+   decrypted the
    forward (a forward addressed to the mediator itself, below), the layers are opened here first
    and the lookup is for the forward found inside. Before the lookup and before anything is
    reserved, the attachment of the forward to relay is decoded and checked with the processor's own
@@ -847,7 +850,8 @@ so the clamp comes before the only draw on every path. `AddMediator()` sets it f
 
 **Forwards addressed to the mediator itself (#95, FR-ROUTE-06 receiver side).** Rewrapping hands
 the next hop a fresh forward whose `next` is that hop. When the DID subject of `next` is the DID of
-the key that decrypted the forward (`UnpackResult.RecipientKid`), the handler does not look that
+the key that decrypted the forward (`UnpackResult.RecipientKid`), in either spelling of a did:peer
+DID (`ForwardHandler.IsSelfAddressed`, both sides through `CanonicalDid`), the handler does not look that
 DID up (the mediator's own DIDs are never registered and are public). Instead
 `ForwardHandler.OpenSelfAddressedAsync` opens the layers **inline, on the sender's request, before
 any reservation**: `ForwardProcessor.PeelAsync` takes the single attachment as it is and unpacks it
@@ -1651,7 +1655,8 @@ host registration made first wins:
 - `CoordinateMediationOptions` through the Options pattern (repeated calls compose; the delegate
   also runs once on a scratch instance so bad settings fail at registration);
 - `IForwardRecipientRegistry` → `MediationForwardRecipientRegistry`, an adapter that answers the
-  forward handler's "is `next` registered?" with one `IMediationStore.FindGrantByRecipientDidAsync`.
+  forward handler's "is `next` registered?" with one `IMediationStore.FindGrantByRecipientDidAsync`,
+  asked for the canonical form of `next` (a value without one is not registered, and no store is asked).
   It must be the directory the container hands out: call `AddCoordinateMediation()` before
   `AddRoutingMediator()`. A directory already registered throws at registration; one registered
   afterwards throws when the handler is first built. `UseAsForwardRecipientRegistry = false` opts
@@ -1680,10 +1685,14 @@ How a request is handled (`CoordinateMediationHandler.HandleAsync` → `Mediatio
      the same fault boundary the list of the mediator's own DIDs (the decrypting DID, the grant's
      routing DIDs, the currently configured ones, `OwnIdentifiers`). If either cannot be read,
      every entry is `server_error` and nothing is applied: the own-DID guard fails closed. Then per
-     entry: not a bare DID → `client_error` (a DID URL is never reduced to its DID); one of the
-     mediator's own DIDs → `client_error`; `IMediationPolicy.MayRegisterAsync` for an `add`. What
-     remains goes to `IMediationStore.UpdateRecipientsAsync` in one call, and the store's
-     `RecipientStoreOutcome` per entry is mapped to the wire `result`. Results are in input order.
+     entry: not a bare DID, or a did:peer:4 with a wrong hash → `client_error` (a DID URL is never
+     reduced to its DID); one of the
+     mediator's own DIDs, in either spelling → `client_error`; `IMediationPolicy.MayRegisterAsync`
+     for an `add`, with the DID as sent. What
+     remains goes to `IMediationStore.UpdateRecipientsAsync` in one call, each entry a
+     `RecipientChange`, and the store's
+     `RecipientStoreOutcome` per entry is mapped to the wire `result`. Results are in input order
+     and repeat the DID as sent.
    - `recipient-query`: `limit` clamped to `MaxPageSize`, one `ListRecipientsAsync`, and a
      `recipient` reply that always carries `pagination`.
 4. **Reply.** From the local DID to the peer, `thid` = the request's `thid`, else its `id`. The
@@ -1691,8 +1700,9 @@ How a request is handled (`CoordinateMediationHandler.HandleAsync` → `Mediatio
    it travels (200 body, WebSocket push, or nothing).
 
 The store (`InMemoryMediationStore`): one lock for every change, so "is this DID free?" and
-"register it" are one step; a concurrent index from recipient DID to its grant for the forward
-lookup, read without the lock; registration order kept per grant for stable paging; three bounds
+"register it" are one step; a concurrent index from the canonical recipient DID to its grant for the
+forward lookup, read without the lock; registration order kept per grant, as the DIDs were sent, for
+stable paging; three bounds
 (`MaxGrants` 1 000, `MaxRecipientsPerGrant` 256, `MaxRecipients` 10 000 by default — modest, because
 the in-memory store is for samples, tests and small hosts; about 45 MB of keys in the worst case).
 Ownership (one grant per recipient DID) is
@@ -1733,9 +1743,65 @@ Documented limits:
   The old DID keeps its grant, its registered DIDs and its queued messages until the host revokes
   it (`MessagePickupQueue.RevokeAndPurgeAsync`). While the old grant holds a DID, the new DID
   cannot register it.
+- **A peer's other spelling is another peer (#126).** Recipient DIDs are compared in canonical form,
+  the peer's own DID is not ("Recipient DIDs" below). A wallet that enrolled with the long spelling
+  of its did:peer DID and later authenticates with the short one sees an empty list and an empty
+  queue, cannot change the first grant's DIDs (`client_error`), and gets a second grant if it asks
+  for one; on a WebSocket the long spelling opened, no answer reaches it. Nothing is lost: its
+  messages wait for the spelling it enrolled with. With the default resolver it does not get that
+  far: a short spelling does not resolve, so the request is refused (HTTP 400) and nothing changes
+  (`RecipientSpellingsEndToEndTests`, both resolvers). A wallet keeps authenticating with the DID it
+  enrolled with.
 - **Elsewhere:** the 2.0 handler is the next section (#99). The recipient role is
   `MediationClient` (#96, "Recipient-side client" below), and the start-up check of routing DIDs
   against their DID documents (FR-MED-07) is `AddMediator()`'s (#95, below).
+
+### Recipient DIDs: one recipient, two spellings (#126)
+
+did:peer gives one party two spellings: a did:peer:2 and its did:peer:3, and the long and the short
+form of a did:peer:4. The short one is a hash of the long one, so whoever knows the long one can
+write the other. `CanonicalDid` (`DidComm.Core/Consistency`, internal; PRD §4.3) gives both the short
+one, any other DID itself, and a did:peer:4 whose hash is not that of its document nothing: `null`,
+refused wherever a value that is not a bare DID is refused. The length bound comes before the one
+hash it computes; it resolves nothing. The hash is `SHA256.HashData` in NetCid's base58btc multihash
+form.
+
+| Where | Compared in canonical form |
+| --- | --- |
+| `ForwardHandler.IsSelfAddressed`, `DidCommClient.IsRewrapLayerForThisAgent` | `next` with the DID of the key that opened the layer |
+| `InMemoryForwardRecipientRegistry`, `MediationForwardRecipientRegistry` | `next` with the registered DIDs |
+| `MediationCoordinator` | the DIDs a peer adds and removes, the mediator's own DIDs |
+| `PickupCoordinator` | a `recipient_did` filter (`PickupFilter`, which cannot hand a store a filter that names nobody as "no filter"), a delivered message's recipient |
+| `PickupClient.IsFor` | the filter with the DID of the key that opened the message |
+
+Compared as it is: the DID that authenticated a request, and everything keyed by it (grants,
+mailboxes, sessions, push, the endpoint directory). A key proves that DID, so nobody else can use its
+other spelling.
+
+What host code gets:
+
+| Interface | The recipient DID it gets |
+| --- | --- |
+| `IMediationStore`, `IMessageStore` | the canonical form; a registration (`RecipientChange`) also carries the DID as sent, for listing. A database holds the did:peer:3 of a did:peer:2 recipient, and the short form of a did:peer:4 |
+| `IMediationPolicy`, `IForwardRecipientRegistry`, `IRecipientRoutingKeyProvider`, `IForwardSink` | the DID as sent: a policy may resolve it, a host table may hold it. Host code that compares it converts both sides with `RecipientDids.Canonicalize` |
+
+The in-memory stores convert the recipient DIDs of a direct call themselves, before their lock, and
+throw `ArgumentException` for a wrong hash; a host store compares ordinally and parses nothing. On the
+wire nothing is converted: replies echo the request, and listings show the DID as it was registered.
+
+**Limit.** A mediator in `RewrapMode.ReanoncryptToNext` encrypts the fresh layer to the keys of `next`,
+so it resolves `next` as the sender spelled it. The default resolver can't resolve a short spelling:
+such a forward is `Dropped-Unknown`, although its recipient is registered. A host resolver that knows
+both spellings relays it
+(`RecipientSpellingsEndToEndTests.A_mediator_that_rewraps_relays_to_the_short_spelling_only_when_its_resolver_knows_it`).
+
+Tests: `CanonicalDidTests`, `InMemoryForwardRecipientRegistryTests` (Core); `RecipientSpellingsTests`,
+`RecipientSpellingsPickupTests`, `RecipientDidsTests` (Mediator); `RecipientSpellingsEndToEndTests`,
+`PickupClientRecipientSpellingsTests`, `RoutingMediatorDiTests` (Interop; the first over stores that
+compare ordinally, as a table does); the DIDs come from `TwoSpellings` (`DidComm.TestSupport`), which
+computes the short one on its own. Cookbook II is a policy with an allow-list and a deny-list and a
+store over a table with a unique column; sample 04's `InboxRelaySink` looks its inbox up by canonical
+form.
 
 ### Demonstrated by (#97)
 
@@ -1758,7 +1824,8 @@ The same role in the version the Identus and Blocktrust mediators and their wall
 3.0 handler's twin: the same pipeline (peer → parse → act → reply) over its own
 `MediationCoordinator` instance, built from the **same** `IMediationStore`, `IMediationPolicy` and
 `IMediatorIdentity` singletons. A peer is therefore one tenant in both versions: one grant, one set
-of registered DIDs, listed and removed through either version, and the store's ownership rule
+of registered DIDs, listed and removed through either version and in either spelling of a did:peer
+DID, and the store's ownership rule
 (D5) holds across them. Each handler has its own coordinator, so each logs under its own category
 and keeps its own rate-limited counters (at most twice the log lines, never shared state).
 
@@ -1886,8 +1953,9 @@ The pieces:
    FR-MSG-11; this is the check a direct caller of the dispatcher meets). Types the mediator does not
    act on are ignored.
 4. **Authorise.** No filter: the peer needs a grant (`GetGrantAsync`). With `recipient_did`: it must
-   be a bare DID and `FindGrantByRecipientDidAsync(did).PeerDid` must equal the peer. Anything else
-   is answered as an empty queue and the message store is not read.
+   be a bare DID with a canonical form ("Recipient DIDs" above), and
+   `FindGrantByRecipientDidAsync(canonical form).PeerDid` must equal the peer. Anything else
+   is answered as an empty queue and the message store is not read. Answers echo the value as sent.
 5. **Act**, then reply with `status` (returned as the handler's reply), or push a `delivery`
    through the session and return nothing, or return the live-mode problem report.
 
@@ -1934,7 +2002,8 @@ same records first. The doubling makes the periods outgrow any polling interval.
 
 A new message (`MessagePickupQueue.DeliverAsync`; the mediator's sink calls it with
 `AllowLive: false`, a host may call it with the default `true`): size bound first
-(`MaxAdmissiblePayloadBytes`, before any lookup) → expiry → `FindGrantByRecipientDidAsync` → the
+(`MaxAdmissiblePayloadBytes`, before any lookup) → expiry → `FindGrantByRecipientDidAsync` with the
+canonical form of the recipient DID, which the record then carries → the
 live target, if any (only with `AllowLive` and a message that is due) → `EnqueueAsync` (a random
 id; `ExpiresAt` = the earlier of the forward's expiry and now + `MaxMessageAge`), already leased to
 that session when there is one → the registration re-check → the push (a `delivery` with one
@@ -3613,8 +3682,8 @@ asked about (as a DID subject). One present without a filter is refused too, as 
    `TimeoutException` failure naming the request. A failed message this delivery did not count
    against is inconclusive (`PickupItem.Inconclusive`, below). The outcomes keep delivery order.
 6. **The filter** (D-20, owner decision 1-A on the L-063 stop). With `recipientDid`, a message is
-   that DID's only when its `RecipientKid`, the key that decrypted the innermost envelope, has the
-   filter DID's subject; the kid is held to the FR-API-09 bound before it is parsed, and it is one
+   that DID's only when its `RecipientKid`, the key that decrypted the innermost envelope, is a key of
+   the filter DID, in either spelling of a did:peer DID (`CanonicalDid`, #126); the kid is held to the FR-API-09 bound before it is parsed, and it is one
    comparison. The envelope's other recipient labels are never read: whoever encrypts a layer writes
    them (L-040). A message for another DID is a failure item (`MediationProtocolException`, "for
    another of your DIDs") and is not acknowledged. So a message encrypted to two of our DIDs, which
@@ -3987,7 +4056,8 @@ is a `forward` (`ForwardMessage.TryParse`; a structurally broken forward is malf
 must be one a re-wrapping mediator added for this agent (`IsRewrapLayerForThisAgent`, every condition
 evaluated): an envelope stack of exactly anoncrypt around plaintext; anonymous (no sender or signer
 key, neither authenticated nor non-repudiable); no `from_prior` (header or parsed); exactly one
-attachment; and a `next` whose DID subject is the subject of the key that decrypted the layer. That
+attachment; and a `next` that names the DID of the key that decrypted the layer, in either spelling of
+a did:peer DID (`CanonicalDid`, #126). That
 is what `RewrapMode.ReanoncryptToNext` produces and what the mediator itself opens (`ForwardHandler`).
 Otherwise the message fails with `ConsistencyException`. After 8 layers opened, one more
 self-addressed forward fails with `MalformedMessageException`, so at most nine unpacks per message.
