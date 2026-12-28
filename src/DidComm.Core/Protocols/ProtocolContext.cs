@@ -37,7 +37,8 @@ public sealed record ProtocolContext(
     /// the response missed the endpoint's deadline). The registry-aware HTTP endpoint completes a 202 of
     /// the <see cref="Routing.ForwardHandler"/> itself, acknowledges it once the server has taken it,
     /// and aborts the request when that takes longer than 10 seconds. It cancels only when that 202 can
-    /// no longer be sent; one that has started may be with its sender and counts as acknowledged. A
+    /// no longer be sent, or the sender was answered with an error in its place; one that has started may
+    /// be with its sender and counts as acknowledged. A
     /// handler that was waiting on it must drop the deferred work. Set by
     /// <see cref="ProtocolDispatcher.DispatchAsync(UnpackResult, DidCommClient?, DidCommOptions, Task, CancellationToken)"/>.
     /// </summary>

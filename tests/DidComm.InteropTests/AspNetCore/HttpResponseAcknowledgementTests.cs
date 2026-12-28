@@ -1,6 +1,7 @@
 using AwesomeAssertions;
 using DidComm.AspNetCore;
 using DidComm.InteropTests.Mediator;
+using DidComm.InteropTests.Transports;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.DependencyInjection;
@@ -9,7 +10,7 @@ using Xunit;
 namespace DidComm.InteropTests.AspNetCore;
 
 /// <summary>
-/// #98 FX-1 (PR #130 review P1, PR #151 review 1): the decisions of
+/// #98 FX-1 (PR #130 review P1, PR #151 reviews 1 and 2): the decisions of
 /// <see cref="HttpResponseAcknowledgement"/> under a deadline, on a <see cref="DefaultHttpContext"/>
 /// whose start and abort the test controls, with the deadline on a hand-moved clock. The endpoint-level
 /// behaviour is in <c>MediatorAcknowledgementDeadlineTests</c> (TestServer),
@@ -94,6 +95,45 @@ public sealed class HttpResponseAcknowledgementTests
         request.Aborts.Should().Be(1);
     }
 
+    /// <summary>On some servers the abort runs the host's <c>RequestAborted</c> callbacks, and one of them may not return.</summary>
+    [Fact]
+    public void A_202_that_had_started_is_acknowledged_without_waiting_for_the_deadlines_abort()
+    {
+        var (acknowledgement, request, time) = NewForward();
+        request.Start();
+        acknowledgement.Writing(new TaskCompletionSource().Task);
+        var duringTheAbort = TaskStatus.Created;
+        request.OnAbort = () => duringTheAbort = acknowledgement.Acknowledged.Status;
+
+        time.Advance(Deadline);
+
+        duringTheAbort.Should().Be(TaskStatus.RanToCompletion);
+        request.Aborts.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task An_abort_the_server_refused_is_not_logged_and_a_later_failure_is_still_the_hosts_to_see()
+    {
+        var (context, request) = NewContext();
+        var write = new TaskCompletionSource();
+        request.Completing = () => write.Task;
+        request.OnAbort = () => throw new InvalidOperationException("refused");
+        var time = new QaManualTimeProvider();
+        var logs = new CapturingLoggerProvider();
+        var acknowledgement = HttpResponseAcknowledgement.Start(context);
+        var result = acknowledgement.WithDeadline(Results.StatusCode(StatusCodes.Status202Accepted), time, Deadline,
+            new ResponseDeadlineLog(), logs.CreateLogger("deadline"), acceptsForward: true).ExecuteAsync(context);
+
+        time.Advance(Deadline);
+        write.SetException(new IOException("reset"));
+        var failure = await Record.ExceptionAsync(() => result);
+
+        request.Aborts.Should().Be(1);
+        failure.Should().BeOfType<IOException>("nothing aborted the request");
+        logs.Entries.Should().BeEmpty("the line says that the request was aborted");
+        acknowledgement.Acknowledged.Status.Should().Be(TaskStatus.RanToCompletion);
+    }
+
     [Fact]
     public void A_returned_200_still_pending_at_the_deadline_is_aborted_and_not_acknowledged()
     {
@@ -103,6 +143,31 @@ public sealed class HttpResponseAcknowledgementTests
 
         time.Advance(Deadline);
 
+        request.Aborts.Should().Be(1);
+        acknowledgement.Acknowledged.Status.Should().Be(TaskStatus.Canceled);
+        time.ScheduledTimers.Should().Be(0);
+    }
+
+    /// <summary>A cancelled request does not mean that the client is gone (a request timeout), so its 200 can still be stuck.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_returned_200_keeps_its_deadline_when_its_request_is_cancelled(bool whileTheHandlerRan)
+    {
+        var (context, request) = NewContext();
+        var time = new QaManualTimeProvider();
+        var acknowledgement = HttpResponseAcknowledgement.Start(context);
+        if (whileTheHandlerRan)
+            request.TimeOut();
+        Under(acknowledgement, time, acceptsForward: false);
+        if (!whileTheHandlerRan)
+            request.TimeOut();
+
+        time.Advance(Deadline - TimeSpan.FromTicks(1));
+        var abortsBefore = request.Aborts;
+        time.Advance(TimeSpan.FromTicks(1));
+
+        abortsBefore.Should().Be(0, "a returned 200 is not withdrawn");
         request.Aborts.Should().Be(1);
         acknowledgement.Acknowledged.Status.Should().Be(TaskStatus.Canceled);
         time.ScheduledTimers.Should().Be(0);
@@ -148,17 +213,14 @@ public sealed class HttpResponseAcknowledgementTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void A_202_that_the_abort_did_not_stop_is_left_to_the_write(bool serverRefuses)
+    public void A_202_that_the_abort_of_a_cancelled_request_did_not_stop_is_acknowledged(bool serverRefuses)
     {
         var (acknowledgement, request, time) = NewForward();
         // It starts during the abort, or the server refuses the abort: either way it can still go out.
         request.OnAbort = serverRefuses ? () => throw new InvalidOperationException("refused") : request.Start;
 
         request.TimeOut();
-        var decidedAtTheTimeout = acknowledgement.Acknowledged.IsCompleted;
-        acknowledgement.HandedOver();
 
-        decidedAtTheTimeout.Should().BeFalse();
         acknowledgement.Acknowledged.Status.Should().Be(TaskStatus.RanToCompletion);
         time.ScheduledTimers.Should().Be(0);
     }
@@ -184,6 +246,21 @@ public sealed class HttpResponseAcknowledgementTests
         context.Response.HasStarted.Should().BeFalse();
         if (serverRefuses)
             context.Response.StatusCode.Should().Be(StatusCodes.Status500InternalServerError, "the server still answers");
+        time.ScheduledTimers.Should().Be(0);
+    }
+
+    [Fact]
+    public void A_forward_dropped_while_the_handler_ran_has_its_request_aborted_even_if_the_endpoints_result_never_runs()
+    {
+        var (context, request) = NewContext();
+        var time = new QaManualTimeProvider();
+        var acknowledgement = HttpResponseAcknowledgement.Start(context);
+        request.TimeOut();
+
+        Under(acknowledgement, time, acceptsForward: true); // a host's endpoint filter answers with another result
+
+        request.Aborts.Should().Be(1, "whatever is answered instead must not tell the sender that its message was taken");
+        acknowledgement.Acknowledged.Status.Should().Be(TaskStatus.Canceled);
         time.ScheduledTimers.Should().Be(0);
     }
 
@@ -225,6 +302,242 @@ public sealed class HttpResponseAcknowledgementTests
         acknowledgement.Acknowledged.Status.Should().Be(TaskStatus.RanToCompletion, "a reservation is never held past the deadline");
         request.Aborts.Should().Be(1);
         time.ScheduledTimers.Should().Be(0);
+    }
+
+    // ---- a response that other middleware keeps back --------------------------------------------
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_response_completed_before_the_server_started_it_is_not_handed_over_and_keeps_its_deadline(bool acceptsForward)
+    {
+        var (acknowledgement, request, time) = NewUnderDeadline(acceptsForward);
+        acknowledgement.Writing(Task.CompletedTask); // a wrapper's own completion
+        acknowledgement.HandedOver();
+        var decidedAtTheHandOver = acknowledgement.Acknowledged.IsCompleted;
+        var timersAtTheHandOver = time.ScheduledTimers;
+
+        time.Advance(Deadline);
+
+        decidedAtTheHandOver.Should().BeFalse("the server has nothing of it yet");
+        timersAtTheHandOver.Should().Be(1);
+        request.Aborts.Should().Be(1);
+        acknowledgement.Acknowledged.Status.Should().Be(TaskStatus.Canceled);
+        time.ScheduledTimers.Should().Be(0);
+    }
+
+    [Fact]
+    public void The_deadline_does_not_leave_a_response_that_was_kept_back_to_a_result_that_will_not_decide()
+    {
+        var (acknowledgement, request, time) = NewForward();
+        acknowledgement.Writing(Task.CompletedTask); // a wrapper's own completion, before its continuation ran
+
+        time.Advance(Deadline);
+        acknowledgement.HandedOver();
+
+        request.Aborts.Should().Be(1);
+        acknowledgement.Acknowledged.Status.Should().Be(TaskStatus.Canceled);
+    }
+
+    [Theory]
+    [InlineData(StatusCodes.Status202Accepted, TaskStatus.RanToCompletion)]
+    [InlineData(StatusCodes.Status504GatewayTimeout, TaskStatus.Canceled)]
+    public void A_response_sent_on_later_that_is_stuck_at_the_deadline_is_aborted_and_acknowledged_only_if_it_is_a_2xx(int status, TaskStatus expected)
+    {
+        var (acknowledgement, request, time) = NewForward();
+        acknowledgement.Writing(Task.CompletedTask);
+        acknowledgement.HandedOver();
+        request.Response.StatusCode = status;
+        request.Start(); // the middleware answers, to a client that does not read
+
+        time.Advance(Deadline);
+
+        request.Aborts.Should().Be(1, "the wrapper's completion does not count as the server's");
+        acknowledgement.Acknowledged.Status.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData(StatusCodes.Status202Accepted, true, TaskStatus.RanToCompletion)]
+    [InlineData(StatusCodes.Status200OK, true, TaskStatus.RanToCompletion)]
+    [InlineData(StatusCodes.Status302Found, true, TaskStatus.Canceled)]
+    [InlineData(StatusCodes.Status504GatewayTimeout, true, TaskStatus.Canceled)]
+    [InlineData(StatusCodes.Status504GatewayTimeout, false, TaskStatus.RanToCompletion)] // nothing waits on a returned 200
+    public async Task What_the_sender_was_answered_in_the_end_decides_a_response_that_was_kept_back(int status, bool acceptsForward, TaskStatus expected)
+    {
+        var (acknowledgement, request, time) = NewUnderDeadline(acceptsForward);
+        acknowledgement.Writing(Task.CompletedTask);
+        acknowledgement.HandedOver();
+
+        request.Response.StatusCode = status;
+        request.Start();
+        await request.EndAsync();
+
+        acknowledgement.Acknowledged.Status.Should().Be(expected);
+        request.Aborts.Should().Be(0);
+        time.ScheduledTimers.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task A_202_that_a_callback_turned_into_an_error_as_it_started_is_not_acknowledged()
+    {
+        var (context, request) = NewContext();
+        request.Starting = () => context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+        var acknowledgement = HttpResponseAcknowledgement.Start(context);
+
+        await Under(acknowledgement, new QaManualTimeProvider(), acceptsForward: true).ExecuteAsync(context);
+
+        acknowledgement.Acknowledged.Status.Should().Be(TaskStatus.Canceled, "its sender was told to send again");
+        request.Aborts.Should().Be(0, "that answer may go out");
+    }
+
+    // ---- two threads ----------------------------------------------------------------------------
+
+    /// <summary>
+    /// The deadline and a cancelled request (a host's request timeout) come together, and the server runs
+    /// the rest of the request inside the abort. Whoever comes second must return while the first is still
+    /// aborting: a cancelled token's cleanup, which may be part of that rest, waits for its callbacks. On
+    /// threads of their own, so that a deadlock fails this test instead of hanging it.
+    /// </summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void A_deadline_and_a_cancellation_that_overlap_do_not_wait_for_each_other(bool deadlineFirst, bool writeFails)
+    {
+        var bound = TimeSpan.FromSeconds(5);
+        var (acknowledgement, request, time) = NewForward();
+        acknowledgement.Writing(new TaskCompletionSource().Task);
+        void PassTheDeadline() => time.Advance(Deadline);
+        var second = new Thread(deadlineFirst ? request.TimeOut : PassTheDeadline) { IsBackground = true };
+        var secondReturned = false;
+        request.CancelsOnAbort = false; // the second thread does that here
+        request.OnAbort = () =>
+        {
+            request.Start();
+            second.Start();
+            secondReturned = second.Join(bound);
+            if (writeFails)
+                acknowledgement.Failed();
+            else
+                acknowledgement.HandedOver();
+        };
+        var first = new Thread(deadlineFirst ? PassTheDeadline : request.TimeOut) { IsBackground = true };
+
+        first.Start();
+        var firstReturned = first.Join(bound * 2);
+
+        secondReturned.Should().BeTrue("it finds the decision taken");
+        firstReturned.Should().BeTrue();
+        acknowledgement.Acknowledged.Status.Should().Be(TaskStatus.RanToCompletion, "the 202 started");
+        request.Aborts.Should().Be(1);
+        time.ScheduledTimers.Should().Be(0);
+    }
+
+    /// <summary>
+    /// The write ends inside the abort of a cancelled request, whose callback is still running: ending the
+    /// request must not wait for that callback.
+    /// </summary>
+    [Fact]
+    public void A_request_that_ends_on_another_thread_during_its_abort_does_not_wait_for_the_cancellations_callback()
+    {
+        var bound = TimeSpan.FromSeconds(5);
+        var (acknowledgement, request, _) = NewForward();
+        var ended = false;
+        request.CancelsOnAbort = false;
+        request.OnAbort = () =>
+        {
+            request.Start();
+            var end = new Thread(acknowledgement.HandedOver) { IsBackground = true };
+            end.Start();
+            ended = end.Join(bound);
+        };
+        var cancellation = new Thread(request.TimeOut) { IsBackground = true };
+
+        cancellation.Start();
+        var returned = cancellation.Join(bound * 2);
+
+        ended.Should().BeTrue();
+        returned.Should().BeTrue();
+        acknowledgement.Acknowledged.Status.Should().Be(TaskStatus.RanToCompletion);
+    }
+
+    /// <summary>
+    /// A returned 200 whose dispatch used up its time is due at once, and a host's clock may run a timer
+    /// that is due inside <c>CreateTimer</c>: the abort is then made inside <c>WithDeadline</c>, and must not
+    /// hold a cancelled request there either.
+    /// </summary>
+    [Fact]
+    public void A_deadline_that_fires_while_it_is_being_set_does_not_hold_up_a_cancellation()
+    {
+        var bound = TimeSpan.FromSeconds(5);
+        var (context, request) = NewContext();
+        var acknowledgement = HttpResponseAcknowledgement.Start(context);
+        var cancellationReturned = false;
+        request.CancelsOnAbort = false;
+        request.OnAbort = () =>
+        {
+            var cancellation = new Thread(request.TimeOut) { IsBackground = true };
+            cancellation.Start();
+            cancellationReturned = cancellation.Join(bound);
+        };
+        var time = new DueInsideCreateTimer();
+
+        acknowledgement.WithDeadline(Results.Bytes("delivery"u8.ToArray()), time, TimeSpan.Zero, new ResponseDeadlineLog(), logger: null, acceptsForward: false);
+
+        cancellationReturned.Should().BeTrue();
+        request.Aborts.Should().Be(1);
+        acknowledgement.Acknowledged.Status.Should().Be(TaskStatus.Canceled);
+        time.Disposed.Should().BeTrue("a timer that fired before it was kept is not left behind");
+    }
+
+    private sealed class DueInsideCreateTimer : TimeProvider, ITimer
+    {
+        public bool Disposed { get; private set; }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            callback(state);
+            return this;
+        }
+
+        public bool Change(TimeSpan dueTime, TimeSpan period) => !Disposed;
+
+        public void Dispose() => Disposed = true;
+
+        public ValueTask DisposeAsync()
+        {
+            Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    /// <summary>
+    /// A server uses its request objects again once the completion callbacks have ended (Kestrel: for the
+    /// connection's next request). An abort that is still running must not reach that one.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_server_is_kept_from_using_the_request_again_until_its_abort_is_decided(bool deadline)
+    {
+        var (acknowledgement, request, time) = NewForward();
+        Task? end = null;
+        var endedDuringTheAbort = true;
+        request.OnAbort = () =>
+        {
+            end = request.EndAsync();
+            endedDuringTheAbort = end.IsCompleted;
+        };
+
+        if (deadline)
+            time.Advance(Deadline);
+        else
+            request.TimeOut();
+
+        endedDuringTheAbort.Should().BeFalse();
+        await end!.WaitAsync(TimeSpan.FromSeconds(5));
+        acknowledgement.Acknowledged.IsCompleted.Should().BeTrue();
     }
 
     // ---- the result -----------------------------------------------------------------------------
@@ -415,7 +728,7 @@ public sealed class HttpResponseAcknowledgementTests
         var request = new FakeRequest();
         var context = new DefaultHttpContext { RequestServices = Services };
         context.Features.Set<IHttpRequestLifetimeFeature>(request);
-        context.Features.Set<IHttpResponseFeature>(new FakeResponse(request));
+        context.Features.Set<IHttpResponseFeature>(request.Response);
         context.Features.Set<IHttpResponseBodyFeature>(new FakeBody(request));
         return (context, request);
     }
@@ -430,6 +743,10 @@ public sealed class HttpResponseAcknowledgementTests
         private readonly object _output = new();
         private volatile bool _started;
         private volatile int _aborts;
+
+        public FakeRequest() => Response = new FakeResponse(this);
+
+        public FakeResponse Response { get; }
 
         public CancellationToken RequestAborted
         {
@@ -465,6 +782,13 @@ public sealed class HttpResponseAcknowledgementTests
                 StartedWithoutAnAbort = _aborts == 0;
         }
 
+        /// <summary>The server ends the request: it runs the completion callbacks, last registered first, and waits for each.</summary>
+        public async Task EndAsync()
+        {
+            foreach (var (callback, state) in Enumerable.Reverse(Response.Completed))
+                await callback(state);
+        }
+
         /// <summary>The client closes its connection.</summary>
         public void HangUp() => _aborted.Cancel();
 
@@ -484,6 +808,10 @@ public sealed class HttpResponseAcknowledgementTests
     private sealed class FakeResponse(FakeRequest request) : HttpResponseFeature
     {
         public override bool HasStarted => request.Started;
+
+        public List<(Func<object, Task> Callback, object State)> Completed { get; } = new();
+
+        public override void OnCompleted(Func<object, Task> callback, object state) => Completed.Add((callback, state));
     }
 
     private sealed class FakeBody(FakeRequest request) : StreamResponseBodyFeature(new StartingStream(request))

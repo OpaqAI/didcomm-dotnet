@@ -6,6 +6,7 @@ using DidComm.Protocols.Routing;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.Http.Timeouts;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
 
@@ -425,6 +426,132 @@ public sealed class MediatorAcknowledgementDeadlineTests
             mediator.Store.MessageCount.Should().Be(1, "its sender holds a 2xx");
         mediator.Store.MessageCount.Should().Be(mediator.Outcomes.Single() == ForwardOutcomes.Queued ? 1 : 0);
         await MediatorTestServer.WaitUntilAsync(() => time.ScheduledTimers == 1, "only the purge loop's timer is left");
+    }
+
+    /// <summary>
+    /// The deadline overlaps the real request timeouts middleware, on a server that runs what waits for the
+    /// abort inside it. The timeout's callback is on its way while the deadline aborts, and the rest of the
+    /// request, run inside that abort, ends in the middleware's cleanup, which waits for that callback. If
+    /// the callback waited for the deadline in turn, neither would ever end (PR #151 review 2).
+    /// </summary>
+    [Fact]
+    public async Task A_deadline_that_overlaps_the_request_timeouts_middleware_does_not_deadlock()
+    {
+        var bound = TimeSpan.FromSeconds(15);
+        var overlap = new Overlap();
+        var time = new QaManualTimeProvider();
+        await using var mediator = await StartAsync(time, new DeadlineResponseTracker("POST"), o =>
+        {
+            var services = o.ConfigureServices;
+            o.ConfigureServices = collection =>
+            {
+                services?.Invoke(collection);
+                collection.AddRequestTimeouts(t => t.DefaultPolicy = new RequestTimeoutPolicy { Timeout = TimeSpan.FromSeconds(2) });
+            };
+            var watch = o.ConfigurePipeline;
+            o.ConfigurePipeline = app =>
+            {
+                watch?.Invoke(app);
+                app.Use(async (HttpContext context, RequestDelegate next) =>
+                {
+                    context.Items[typeof(Overlap)] = context.RequestAborted;
+                    await next(context);
+                    overlap.LeftOn = Environment.CurrentManagedThreadId;
+                });
+                app.UseRequestTimeouts();
+                app.Use((HttpContext context, RequestDelegate next) =>
+                {
+                    if (overlap.Holding is null) // Bob enrols first, however long that takes on a busy machine
+                    {
+                        context.Features.GetRequiredFeature<IHttpRequestTimeoutFeature>().DisableTimeout();
+                    }
+                    else
+                    {
+                        context.Features.Set<IHttpResponseBodyFeature>(
+                            new OverlappingBody(context.Features.GetRequiredFeature<IHttpResponseBodyFeature>(), context, overlap));
+                    }
+                    return next(context);
+                });
+            };
+        });
+        var bob = await mediator.NewPeerAsync();
+        await mediator.EnrolAsync(bob);
+        var alice = await mediator.NewSenderAsync();
+
+        var overlapped = false;
+        for (var attempt = 1; !overlapped && attempt <= 3; attempt++)
+        {
+            overlap.Reset();
+            var (forward, _) = await alice.ForwardAsync(mediator.Did, bob.Did, await alice.AuthcryptAsync(alice.Note(bob.Did), bob.Did));
+            var post = Task.Run(() => mediator.PostAsync(forward));
+            await overlap.Holding!.Task.WaitAsync(MediatorTestServer.Timeout);
+            await Task.Delay(50); // until the request waits for the write, so that it goes on inside the abort
+            // A thread of its own, so that a deadlock fails this test instead of hanging it.
+            var deadline = new Thread(() => time.Advance(Deadline)) { IsBackground = true };
+            deadline.Start();
+
+            (await Task.Run(() => deadline.Join(bound))).Should().BeTrue("the deadline's callback returns");
+            await Record.ExceptionAsync(() => post.WaitAsync(MediatorTestServer.Timeout)); // its 202, or cut off
+            await mediator.Handler.FlushAsync(MediatorTestServer.Timeout);
+            await MediatorTestServer.WaitUntilAsync(() => mediator.Outcomes.Count == attempt, "the forward has its outcome");
+            mediator.Outcomes[attempt - 1].Should().Be(ForwardOutcomes.Queued, "its 202 had started");
+            mediator.Handler.Outstanding.Should().Be(0);
+            overlapped = overlap.FiredDuringTheAbort && overlap.LeftOn == overlap.AbortedOn;
+        }
+        overlapped.Should().BeTrue("precondition: the timeout fired during the abort, and the request ended inside it");
+    }
+
+    private sealed class Overlap
+    {
+        /// <summary>Completed once the forward's response is held; <c>null</c> while none is to be.</summary>
+        public TaskCompletionSource? Holding { get; private set; }
+
+        public ManualResetEventSlim Fired { get; } = new();
+
+        public bool FiredDuringTheAbort { get; set; }
+
+        public int AbortedOn { get; set; }
+
+        public int LeftOn { get; set; }
+
+        public void Reset()
+        {
+            Holding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Fired.Reset();
+            (FiredDuringTheAbort, AbortedOn, LeftOn) = (false, 0, 0);
+        }
+    }
+
+    /// <summary>A response body whose write ends inside the request's abort, once the request timeout's callbacks are running.</summary>
+    private sealed class OverlappingBody(IHttpResponseBodyFeature inner, HttpContext context, Overlap overlap) : IHttpResponseBodyFeature
+    {
+        public Stream Stream => inner.Stream;
+
+        public System.IO.Pipelines.PipeWriter Writer => inner.Writer;
+
+        public void DisableBuffering() => inner.DisableBuffering();
+
+        public Task StartAsync(CancellationToken cancellationToken = default) => inner.StartAsync(cancellationToken);
+
+        public Task SendFileAsync(string path, long offset, long? count, CancellationToken cancellationToken = default)
+            => inner.SendFileAsync(path, offset, count, cancellationToken);
+
+        public async Task CompleteAsync()
+        {
+            // A plain source: what waits for it goes on where it is completed.
+            var written = new TaskCompletionSource();
+            // Registered after the endpoint's own callback, so it runs right before it.
+            using var fired = context.RequestAborted.Register(overlap.Fired.Set);
+            using var aborted = ((CancellationToken)context.Items[typeof(Overlap)]!).Register(() =>
+            {
+                overlap.AbortedOn = Environment.CurrentManagedThreadId;
+                overlap.FiredDuringTheAbort = !overlap.Fired.IsSet && overlap.Fired.Wait(TimeSpan.FromSeconds(10));
+                Thread.Sleep(100); // the endpoint's callback comes next on the timeout's thread
+                written.TrySetResult();
+            });
+            overlap.Holding!.TrySetResult();
+            await written.Task;
+        }
     }
 
     /// <summary>A response body whose start waits first.</summary>

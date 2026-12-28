@@ -25,42 +25,63 @@ namespace DidComm.AspNetCore;
 /// (<c>Response.CompleteAsync()</c>, inside its result), and the acknowledgement completes when that
 /// call has ended, not when completion callbacks run: Kestrel runs those only after the response was
 /// sent, one at a time and the last registered first, so <c>OnCompleted</c> says nothing about how long
-/// ago the response left. A response still being written at the deadline (one one-shot timer on the
-/// container's <see cref="TimeProvider"/>) belongs to a client that does not read: its request is
-/// aborted (<see cref="HttpContext.Abort"/>) and the acknowledgement is decided then and there, so a
-/// handler waiting on it holds what it reserved no longer than the deadline.
+/// ago the response left. The call counts only if the server has started the response by then. Other
+/// middleware can collect the whole response and send it later; until the server starts it, nothing was
+/// handed over, and the acknowledgement stays open. A response still open at the deadline (one one-shot
+/// timer on the container's <see cref="TimeProvider"/>) belongs to a client that does not read, or to
+/// middleware that does not send it: its request is aborted (<see cref="HttpContext.Abort"/>) and the
+/// acknowledgement decided then and there. (One case can take longer: a response that had not started,
+/// on a server that runs the <c>RequestAborted</c> callbacks inside the abort, while a callback of the
+/// host's does not return.)
 /// </para>
 /// <para>
-/// <strong>The forward's 202 never goes with a cancelled acknowledgement.</strong> A sender holding a 202
-/// does not send again, so the acknowledgement may be cancelled only when no 202 can reach the sender.
-/// One thing tells: whether the server had started the response (<c>Response.HasStarted</c>).
+/// <strong>A forward's 202 and its acknowledgement agree.</strong> A sender holding a 202 does not send
+/// again, so the acknowledgement may be cancelled only when no 202 can reach the sender. One that got no
+/// 202 does send again, so the inbound is not acknowledged before the server has started the 202. One
+/// thing tells: whether the server had started the response (<c>Response.HasStarted</c>).
 /// <list type="bullet">
 /// <item><description><em>It had not</em> when the request was cancelled or the deadline passed: the
 /// request is aborted, and <c>HasStarted</c> is read once more. A server marks a response as started
 /// before it writes it, and writes nothing after an abort (Kestrel writes the headers and closes the
 /// output under one lock), so a response that has not started after the abort never leaves: cancelled.
-/// The sender sees its connection
-/// closed and knows to send again. A 202 that failed to start is withdrawn in the same way, so other
-/// middleware that handles the failure cannot answer 2xx in its place.</description></item>
+/// The sender sees its connection closed (HTTP/2: its stream reset) and knows to send again. A 202
+/// that failed to start is withdrawn in the same way, so other middleware that handles the failure
+/// cannot answer 2xx in its place.</description></item>
 /// <item><description><em>It had</em>, or it did during the abort: the sender may hold the 202, or still
 /// get it, so the inbound is acknowledged, whether the write then finishes, fails, is cut off by the
 /// client hanging up, or is still stuck at the deadline. A sender that got no 202 after all and sends
-/// again is relayed twice; dropping would lose a message its sender believes was
-/// accepted.</description></item>
+/// again is relayed twice; dropping would lose a message its sender believes was accepted. That
+/// includes a 202 that failed to start on a server which reports it as started all the same (the test
+/// server and, by its source, HTTP.sys).</description></item>
+/// <item><description><em>It started with another status than 2xx</em>, because other middleware
+/// answered in the 202's place: the sender was told that its message was not taken, so the
+/// acknowledgement is cancelled.</description></item>
 /// </list>
+/// When the server ends the response, only its status is asked, because not every server reports a
+/// response as started that other middleware wrote (AWS Lambda's does not). The price is one more way to
+/// be relayed twice: HTTP.sys, by its source, runs the completion callbacks before it answers a failure,
+/// so a 202 that middleware kept back and then failed to send still looks like one there.
+/// </para>
+/// <para>
 /// Nothing else is asked, because nothing else can be trusted: other middleware can change the headers,
 /// wrap the response body, and fail or hold the completing call, before or after the 202 went out. And a
 /// cancelled <c>RequestAborted</c> does not mean that the client is gone: a host's request timeout
-/// (<c>UseRequestTimeouts</c>) cancels it on a live connection. Any wrapper of the response body is
-/// therefore supported. Middleware that puts its own <c>IHttpResponseFeature</c> or
-/// <c>IHttpRequestLifetimeFeature</c> in the server's place is not, unless their <c>HasStarted</c> and
-/// <c>Abort</c> stay the server's. Neither is middleware that starts the response before the endpoint
-/// runs: it answers the sender before anything was accepted.
+/// (<c>UseRequestTimeouts</c>) cancels it on a live connection. Middleware may wrap the response body in
+/// any way, but one that keeps the response back has the deadline to send it. Middleware that puts its
+/// own <c>IHttpResponseFeature</c> or <c>IHttpRequestLifetimeFeature</c> in the server's place is not
+/// supported, unless their <c>HasStarted</c>, <c>StatusCode</c> and <c>Abort</c> stay the server's.
+/// Neither is middleware that starts the response before the endpoint runs: it answers the sender before
+/// anything was accepted.
 /// </para>
 /// <para>
-/// The acknowledgement is decided once, under one lock, and an abort that decides it is made under that
-/// lock. The timer is disposed by whatever decides, so none outlives its request by more than its due
-/// time. The timer callback never throws: one that throws would end the process.
+/// <strong>Threads.</strong> The acknowledgement is decided once. Whoever decides it claims the decision
+/// under a lock, but aborts the request outside it: on some servers an abort runs other code, up to the
+/// rest of the request, before it returns, and that code can wait for a thread that wants the lock (a
+/// cancelled token's cleanup waits for the callbacks that are running). For the same reason nothing here
+/// waits for its own callback to end. The request does not end before its abort has returned and is
+/// decided (<see cref="OnResponseCompletedAsync"/>), because a server uses its request objects again. The
+/// timer is disposed by whatever decides, so none outlives its request by more than its due time. The
+/// timer callback never throws: one that throws would end the process.
 /// </para>
 /// </remarks>
 internal sealed class HttpResponseAcknowledgement
@@ -80,8 +101,10 @@ internal sealed class HttpResponseAcknowledgement
     private bool _acceptsForward;
     // The response's completion (Response.CompleteAsync), once that call has returned it.
     private Task? _writing;
-    // The acknowledgement has been completed or cancelled (or the deadline is about to, under the lock).
+    // The acknowledgement has been completed or cancelled, or whoever set this is about to.
     private bool _decided;
+    // Set by whoever decides by aborting the request; ends once the abort has returned and is decided.
+    private TaskCompletionSource? _aborting;
     // This class aborts, or has aborted, the request. RequestAborted follows, on some servers a moment later.
     private volatile bool _aborted;
 
@@ -108,11 +131,7 @@ internal sealed class HttpResponseAcknowledgement
             context.Features.GetRequiredFeature<IHttpRequestLifetimeFeature>());
         acknowledgement._abortRegistration = requestAborted.Register(
             static state => ((HttpResponseAcknowledgement)state!).GiveUp(), acknowledgement);
-        context.Response.OnCompleted(static state =>
-        {
-            ((HttpResponseAcknowledgement)state).OnResponseCompleted();
-            return Task.CompletedTask;
-        }, acknowledgement);
+        context.Response.OnCompleted(static state => ((HttpResponseAcknowledgement)state).OnResponseCompletedAsync(), acknowledgement);
         return acknowledgement;
     }
 
@@ -140,30 +159,46 @@ internal sealed class HttpResponseAcknowledgement
     /// </param>
     internal IResult WithDeadline(IResult response, TimeProvider time, TimeSpan dueTime, ResponseDeadlineLog log, ILogger? logger, bool acceptsForward)
     {
+        bool dropped;
         lock (_gate)
         {
             _acceptsForward = acceptsForward;
-            if (!_decided && _deadline is null)
+            _dueTime = dueTime;
+            _log = log;
+            _logger = logger;
+            // The request was cancelled while the handler ran, so its forward is dropped already.
+            dropped = acceptsForward && _acknowledged.Task.IsCanceled;
+        }
+        if (dropped)
+            TryAbort(); // here, not in the result: a host's endpoint filter can put another in its place
+        else
+            Arm(time, dueTime > TimeSpan.Zero ? dueTime : TimeSpan.Zero);
+        return new HandedOverResult(this, response);
+    }
+
+    // The timer is created outside the lock: a host's TimeProvider may run one that is due inside the call.
+    private void Arm(TimeProvider time, TimeSpan dueTime)
+    {
+        ITimer? deadline;
+        try
+        {
+            deadline = time.CreateTimer(static state => ((HttpResponseAcknowledgement)state!).OnDeadline(), this, dueTime, Timeout.InfiniteTimeSpan);
+        }
+        catch (Exception)
+        {
+            // A host TimeProvider that cannot create the timer: the response goes out without a
+            // deadline, as it would without this endpoint's bound.
+            return;
+        }
+        lock (_gate)
+        {
+            if (!_decided)
             {
-                _dueTime = dueTime;
-                _log = log;
-                _logger = logger;
-                try
-                {
-                    _deadline = time.CreateTimer(
-                        static state => ((HttpResponseAcknowledgement)state!).OnDeadline(),
-                        this,
-                        dueTime > TimeSpan.Zero ? dueTime : TimeSpan.Zero,
-                        Timeout.InfiniteTimeSpan);
-                }
-                catch (Exception)
-                {
-                    // A host TimeProvider that cannot create the timer: the response goes out without a
-                    // deadline, as it would without this endpoint's bound.
-                }
+                _deadline = deadline;
+                return;
             }
         }
-        return new HandedOverResult(this, response);
+        deadline.Dispose(); // it fired, or the request was cancelled, meanwhile
     }
 
     /// <summary>
@@ -176,22 +211,47 @@ internal sealed class HttpResponseAcknowledgement
             _writing = completion;
     }
 
-    /// <summary>The response has been handed to the transport: the deadline is over and the inbound is acknowledged.</summary>
-    internal void HandedOver() => Acknowledge();
+    /// <summary>
+    /// The response has been completed. If the server has started it, it is handed to the transport: the
+    /// deadline is over and the inbound is acknowledged. If not, other middleware kept it: the deadline, a
+    /// cancelled request or the end of the response decides, whichever comes first.
+    /// </summary>
+    internal void HandedOver()
+    {
+        lock (_gate)
+        {
+            if (!_response.HasStarted)
+            {
+                _writing = null; // what ended was not the server's write
+                return;
+            }
+        }
+        Acknowledge();
+    }
 
     /// <summary>
-    /// Writing the response failed. A forward's 202 that can no longer be withdrawn may have been sent, and
-    /// the server finishes it if it was not, so its inbound is acknowledged all the same.
+    /// Writing the response failed. A forward's 202 that can no longer be withdrawn may have been sent, or
+    /// may still be, so its inbound is acknowledged all the same.
     /// </summary>
     internal void Failed()
     {
         GiveUp();
-        Acknowledge(); // unless that cancelled it
+        Acknowledge(); // unless that decided it
     }
 
-    // The server has ended the response. With a deadline this was decided before.
-    private void OnResponseCompleted() => Acknowledge();
+    /// <summary>
+    /// The server has ended the response, whoever wrote it. The server waits for the returned task before
+    /// it uses the request's objects for another request, so an abort still running on another thread
+    /// cannot hit that one, nor take its state for this one's.
+    /// </summary>
+    private Task OnResponseCompletedAsync()
+    {
+        Acknowledge();
+        lock (_gate)
+            return _aborting?.Task ?? Task.CompletedTask;
+    }
 
+    /// <summary>The response is with the server: acknowledge the inbound, unless this is a forward whose sender was answered with an error.</summary>
     private void Acknowledge()
     {
         ITimer? deadline;
@@ -200,66 +260,93 @@ internal sealed class HttpResponseAcknowledgement
             if (!_decided)
             {
                 _decided = true;
-                _acknowledged.TrySetResult();
+                if (_acceptsForward && !AnswersSuccess)
+                    _acknowledged.TrySetCanceled();
+                else
+                    _acknowledged.TrySetResult();
             }
             deadline = _deadline;
             _deadline = null;
         }
         deadline?.Dispose();
-        _abortRegistration.Dispose();
+        _abortRegistration.Unregister(); // Dispose would wait for a callback running on another thread
     }
 
     /// <summary>
     /// The request was cancelled (the client closed its connection, or the host gave up on the request), or
-    /// writing its response failed: cancel the acknowledgement, unless this is a forward's 202 that can no
-    /// longer be withdrawn. Then how the write ends, or the deadline, decides.
+    /// writing its response failed: cancel the acknowledgement, and withdraw a forward's 202. If that can no
+    /// longer be withdrawn, how the write ends, or the deadline, decides.
     /// </summary>
     private void GiveUp()
     {
         ITimer? deadline;
+        TaskCompletionSource aborting;
         lock (_gate)
         {
-            if (_decided || (_acceptsForward && !WithdrawUnlessStarted()))
+            if (!_acceptsForward)
+            {
+                // A returned 200 may still go out, and keeps its deadline. A forward's 202 may yet come:
+                // WithDeadline looks at this under the lock.
+                _acknowledged.TrySetCanceled();
+                return;
+            }
+            if (_decided || _response.HasStarted)
                 return;
             _decided = true;
-            // Under the lock: the result looks at it to learn whether it may still send the 202.
-            _acknowledged.TrySetCanceled();
+            aborting = _aborting = NewAborting();
             deadline = _deadline;
             _deadline = null;
         }
         deadline?.Dispose();
+        AbortAndDecide(aborting);
     }
 
     private void OnDeadline()
     {
         ITimer? deadline;
-        var aborted = false;
+        TaskCompletionSource? aborting = null;
         lock (_gate)
         {
             deadline = _deadline;
             _deadline = null;
             // A write that has ended is left to the result, even when its continuation has not run yet.
-            if (!_decided && _writing is not { IsCompleted: true })
+            var ended = _writing is { IsCompleted: true } && _response.HasStarted;
+            if (!_decided && !ended)
             {
-                _decided = true; // first: the abort can run the request to its end before it returns
-                aborted = TryAbort();
-                if (_acceptsForward && (!aborted || _response.HasStarted))
-                    _acknowledged.TrySetResult();
-                else
-                    _acknowledged.TrySetCanceled();
+                _decided = true;
+                aborting = _aborting = NewAborting();
             }
         }
         deadline?.Dispose();
-        if (aborted)
+        if (aborting is not null && AbortAndDecide(aborting))
             _log?.Aborted(_logger, _dueTime);
     }
 
+    // The server goes on elsewhere, not inside the deadline's callback or a cancelled token's.
+    private static TaskCompletionSource NewAborting() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     /// <summary>
-    /// Keep a response that has not started from ever being sent, by aborting its request.
-    /// <c>HasStarted</c> is read again after the abort, because the response can start during it.
+    /// Abort the request, and acknowledge a forward only if its 202 may reach the sender: it had started, or
+    /// did during the abort, or the server refused the abort. Call without the lock, after claiming the
+    /// decision under it.
     /// </summary>
-    /// <returns><c>true</c> when nothing of the response was or will be sent.</returns>
-    private bool WithdrawUnlessStarted() => !_response.HasStarted && TryAbort() && !_response.HasStarted;
+    /// <returns><c>true</c> when the request was aborted.</returns>
+    private bool AbortAndDecide(TaskCompletionSource aborting)
+    {
+        // The sender may hold it already, so this does not wait for the abort, which other code can hold up.
+        if (_acceptsForward && AnswersSuccess && _response.HasStarted)
+            _acknowledged.TrySetResult();
+        var aborted = TryAbort();
+        if (_acceptsForward && AnswersSuccess && (!aborted || _response.HasStarted))
+            _acknowledged.TrySetResult();
+        else
+            _acknowledged.TrySetCanceled();
+        aborting.SetResult();
+        return aborted;
+    }
+
+    // The status of the response, or, before it started, the one it would start with.
+    private bool AnswersSuccess => _response.StatusCode is >= 200 and < 300;
 
     /// <summary>
     /// Abort the request. Some servers (the test server, HTTP.sys) cancel <c>RequestAborted</c> inside the
@@ -286,18 +373,20 @@ internal sealed class HttpResponseAcknowledgement
     /// response without a body is sent with <c>Content-Length: 0</c>, as the server would have sent
     /// it. Starting it runs the <c>OnStarting</c> callbacks (on a server whose <c>CompleteAsync</c>
     /// does not, such as the test server, too); completing it waits until the server has taken the
-    /// whole response. When the request was aborted (by the deadline, the client or the host), a
-    /// failure while writing is the end of that request, not an error, and is not rethrown.
+    /// whole response, if only into its own buffers (Kestrel's HTTP/2 takes a body of less than 4 KB
+    /// at once, whether or not the client reads). When the request was aborted (by the deadline, the
+    /// client or the host), a failure while writing is the end of that request, not an error, and is not
+    /// rethrown.
     /// </summary>
     private sealed class HandedOverResult(HttpResponseAcknowledgement owner, IResult response) : IResult
     {
         public async Task ExecuteAsync(HttpContext httpContext)
         {
-            // The request was cancelled while the handler ran, so its forward is dropped already.
+            // The forward is dropped already, and its request aborted.
             if (owner._acceptsForward && owner.Acknowledged.IsCanceled)
             {
-                // Should the server refuse the abort, it answers with this instead of an empty 200.
-                if (!owner.TryAbort())
+                // Should the server have refused the abort, it answers with this instead of an empty 200.
+                if (!owner._aborted)
                     httpContext.Response.StatusCode = StatusCodes.Status500InternalServerError;
                 return;
             }

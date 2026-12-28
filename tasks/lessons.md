@@ -1675,3 +1675,27 @@ Format per entry:
   try the cheapest (one request, one wrapper) before calling it a limit. Decide from the fact the
   contract is about, read from whoever owns it (here the server's `HasStarted`), not from signals others
   can change. When a rule needs one exception after another, look for the question that needs none.
+
+## L-096 — Moving work out of a lock gives up what the lock was protecting: list that first.
+
+- **Lesson:** the second review of PR #151 found a deadlock: the acknowledgement aborted the request while
+  it held its lock, and some servers run other code inside `Abort()`. The suggested fix (`Unregister` in
+  place of `Dispose`) passed the reported case but still deadlocked with the real `UseRequestTimeouts`.
+  Moving the abort out of the lock fixed both, and opened a new loss: Kestrel could end the request and
+  use its objects for the next one while the abort was still running, so `HasStarted` was read from the
+  wrong request (27 of 3,637 senders held a 202 for a dropped forward).
+- **Why:** the lock had a second job nobody had written down: it kept the request from ending during the
+  abort. The first version of the race test compared totals, so it could not see the loss either.
+- **How to apply:** never call code you don't own (an abort, a callback, a `Dispose` that waits) while
+  holding a lock. Before moving it out, write down what each waiter was being kept from, and give every one
+  of those its own guard. Try a suggested fix against the real component, not only the reported case. Check
+  a race test round by round, and let it run some thousand rounds once. See [[L-095]].
+
+## L-097 — "Done" must come from the last one in the chain.
+
+- **Lesson:** the endpoint took "`CompleteAsync` returned" for "the server has the 202". With middleware
+  that collects the response, only the wrapper had it: the forward was relayed, the sender got a 504 and
+  would send again. My own test covered that middleware, but looked at the result only at the end.
+- **How to apply:** when a step is "finished", ask who said so and whether something can stand between that
+  one and the goal. In a test about order, check the state in between, not only the final one. See
+  [[L-095]].

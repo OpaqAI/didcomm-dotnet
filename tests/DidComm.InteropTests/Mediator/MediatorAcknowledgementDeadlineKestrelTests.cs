@@ -279,7 +279,9 @@ internal sealed class DeadlineKestrelMediator : IAsyncDisposable
 
     /// <param name="time">The clock of the host's container.</param>
     /// <param name="http2">Serve and call HTTP/2 only (without TLS), instead of HTTP/1.1.</param>
-    public static async Task<DeadlineKestrelMediator> StartAsync(QaManualTimeProvider time, bool http2 = false)
+    /// <param name="filter">An endpoint filter the host puts on the mediator's endpoints.</param>
+    public static async Task<DeadlineKestrelMediator> StartAsync(
+        QaManualTimeProvider time, bool http2 = false, Func<EndpointFilterInvocationContext, EndpointFilterDelegate, ValueTask<object?>>? filter = null)
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -356,7 +358,9 @@ internal sealed class DeadlineKestrelMediator : IAsyncDisposable
             }
         });
         app.UseWebSockets();
-        app.MapDidCommMediator("/didcomm");
+        var endpoints = app.MapDidCommMediator("/didcomm");
+        if (filter is not null)
+            endpoints.AddEndpointFilter(filter);
         self = new DeadlineKestrelMediator(app, port, identity.Did, logs, meters, measurements);
         if (http2)
         {

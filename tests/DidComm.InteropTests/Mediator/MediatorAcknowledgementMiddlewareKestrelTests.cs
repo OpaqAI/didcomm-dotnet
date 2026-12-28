@@ -12,12 +12,13 @@ using Xunit;
 namespace DidComm.InteropTests.Mediator;
 
 /// <summary>
-/// PR #151 review 1 (P1), on real Kestrel: a forward dropped as <c>Dropped-Unacknowledged</c> is never
-/// paired with a 202 its sender can read, whatever middleware does to the response in between. Other middleware can change the
-/// response's headers, replace its body, and finish, fail or hold the call that completes it, so none
-/// of those says whether the 202 went out. The endpoint asks the server instead: a response that had not
-/// started when its request was cancelled is aborted and its forward dropped; one that had started may
-/// be with the sender, so its forward is relayed.
+/// PR #151 reviews 1 and 2 (P1), on real Kestrel: a forward dropped as <c>Dropped-Unacknowledged</c> is
+/// never paired with a 202 its sender can read, and none is relayed before the server has started its 202,
+/// whatever middleware does to the response in between. Other middleware can change the
+/// response's headers, replace its body, keep it back, and finish, fail or hold the call that completes it,
+/// so none of those says whether the 202 went out. The endpoint asks the server instead: a response that
+/// had not started when its request was cancelled is aborted and its forward dropped; one that had started
+/// may be with the sender, so its forward is relayed.
 /// </summary>
 /// <remarks>
 /// A "timeout" here is what <c>UseRequestTimeouts</c> does: a token of its own takes the place of
@@ -116,6 +117,69 @@ public sealed class MediatorAcknowledgementMiddlewareKestrelTests : IDisposable
         stored.Should().Be(0);
     }
 
+    /// <summary>What a host's endpoint filter does with the result of a forward that was dropped while its handler ran.</summary>
+    public enum Filter
+    {
+        AnswersWithItsOwnResult,
+        ThrowsAndMiddlewareAnswers200,
+        SendsTheResponseItself,
+    }
+
+    public static TheoryData<Filter, bool> Filters()
+    {
+        var data = new TheoryData<Filter, bool>();
+        foreach (var filter in Enum.GetValues<Filter>())
+        {
+            data.Add(filter, false);
+            data.Add(filter, true);
+        }
+        return data;
+    }
+
+    /// <summary>As above, and the endpoint's own result does not get to withdraw the 202: a filter comes first.</summary>
+    [Theory]
+    [MemberData(nameof(Filters))]
+    public async Task A_filter_cannot_answer_2xx_for_a_forward_that_was_dropped_while_its_handler_ran(Filter filter, bool http2)
+    {
+        var filtered = 0;
+        await using var host = await DeadlineKestrelMediator.StartAsync(new QaManualTimeProvider(), http2, async (invocation, next) =>
+        {
+            var result = await next(invocation);
+            filtered++;
+            switch (filter)
+            {
+                case Filter.AnswersWithItsOwnResult:
+                    return Results.Ok();
+                case Filter.ThrowsAndMiddlewareAnswers200:
+                    throw new InvalidOperationException("a host's filter");
+                default:
+                    invocation.HttpContext.Response.StatusCode = StatusCodes.Status202Accepted;
+                    await invocation.HttpContext.Response.CompleteAsync();
+                    return result;
+            }
+        });
+        host.RunNextPostThrough(async (context, next) =>
+        {
+            var timeout = ReplaceRequestAborted(context);
+            context.RequestServices = new ServicesWithALogHook(context.RequestServices, timeout.Cancel);
+            try
+            {
+                await next(context);
+            }
+            catch (InvalidOperationException)
+            {
+                context.Response.StatusCode = StatusCodes.Status200OK;
+            }
+        });
+
+        var (status, outcomes, stored) = await PostForwardAsync(host);
+
+        filtered.Should().Be(1, "precondition: the filter ran");
+        status.Should().BeNull("a sender takes any 2xx for an accepted message");
+        outcomes.Should().Equal(ForwardOutcomes.DroppedUnacknowledged);
+        stored.Should().Be(0);
+    }
+
     /// <summary>The timeout and the start of the response race here: either may win, but the two sides must agree.</summary>
     [Theory]
     [InlineData(false)]
@@ -124,7 +188,6 @@ public sealed class MediatorAcknowledgementMiddlewareKestrelTests : IDisposable
     {
         await using var host = await DeadlineKestrelMediator.StartAsync(new QaManualTimeProvider(), http2);
         var bob = await host.EnrolAsync();
-        var accepted = 0;
         for (var i = 0; i < 20; i++)
         {
             var spin = i * 20;
@@ -141,14 +204,19 @@ public sealed class MediatorAcknowledgementMiddlewareKestrelTests : IDisposable
                 return next(context);
             });
             var (forward, _) = await host.ForwardFromAliceAsync(bob);
-            if (await StatusOrNullAsync(host, forward) is HttpStatusCode.Accepted)
-                accepted++;
-        }
-        await host.Handler.FlushAsync(MediatorTestServer.Timeout);
-        await MediatorTestServer.WaitUntilAsync(() => host.Outcomes.Count == 20, "each forward has one outcome");
+            var storedBefore = host.Store.MessageCount;
 
-        host.Store.MessageCount.Should().BeGreaterThanOrEqualTo(accepted, "every sender that got a 202 has its forward relayed");
-        host.Store.MessageCount.Should().Be(host.Outcomes.Count(o => o == ForwardOutcomes.Queued));
+            // On a connection of its own: the last round's abort may close its connection only now.
+            var status = await StatusOrNullAsync(host, forward, ownConnection: true);
+            await host.Handler.FlushAsync(MediatorTestServer.Timeout);
+            await MediatorTestServer.WaitUntilAsync(() => host.Outcomes.Count == i + 1, "the forward has its outcome");
+
+            // Round by round: in a total, a relayed forward without a 202 would hide a dropped one with a 202.
+            var stored = host.Store.MessageCount - storedBefore;
+            if (status is HttpStatusCode.Accepted)
+                stored.Should().Be(1, $"the sender of round {i} holds a 202");
+            host.Outcomes[i].Should().Be(stored == 1 ? ForwardOutcomes.Queued : ForwardOutcomes.DroppedUnacknowledged, $"round {i}");
+        }
     }
 
     // ---- the response failed before it started: no 202, no relay --------------------------------
@@ -358,31 +426,91 @@ public sealed class MediatorAcknowledgementMiddlewareKestrelTests : IDisposable
         host.Logs.Entries.Should().ContainSingle(e => e.Contains("was not committed within its deadline", StringComparison.Ordinal));
     }
 
-    /// <summary>Middleware that collects the whole response and sends it once the endpoint has returned.</summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task A_202_that_middleware_collects_and_sends_after_a_timeout_is_still_followed_by_the_relay(bool http2)
+    // ---- middleware keeps the whole response back: relayed once the server starts the 202 --------
+
+    /// <summary>What middleware does with the response it collected, after the endpoint returned.</summary>
+    public enum Then
     {
-        await using var host = await DeadlineKestrelMediator.StartAsync(new QaManualTimeProvider(), http2);
+        SendsIt,
+        SendsItAfterATimeout,
+        SendsItAfterTheDeadline,
+        AnswersAnError,
+        Throws,
+    }
+
+    public static TheoryData<Then, bool> Thens()
+    {
+        var data = new TheoryData<Then, bool>();
+        foreach (var then in Enum.GetValues<Then>())
+        {
+            data.Add(then, false);
+            data.Add(then, true);
+        }
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(Thens))]
+    public async Task A_forward_whose_202_middleware_collected_is_relayed_only_if_the_server_starts_that_202(Then then, bool http2)
+    {
+        var time = new QaManualTimeProvider();
+        await using var host = await DeadlineKestrelMediator.StartAsync(time, http2);
+        var whileKept = (Started: true, Relayed: true, Held: -1, Stored: -1, Timers: -1);
+        var abortedEarly = true;
         host.RunNextPostThrough(async (context, next) =>
         {
+            var aborted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            context.RequestAborted.Register(() => aborted.TrySetResult());
             var timeout = ReplaceRequestAborted(context);
             var body = context.Response.Body;
             var collected = new MemoryStream();
             context.Response.Body = collected;
             await next(context);
-            await timeout.CancelAsync();
+
+            // The flush waits for a forward that waits for its acknowledgement, and ends soon after one that does not.
+            var flush = host.Handler.FlushAsync(MediatorTestServer.Timeout);
+            var relayed = await Task.WhenAny(flush, Task.Delay(300)) == flush;
+            whileKept = (context.Response.HasStarted, relayed, host.Handler.Outstanding, host.Store.MessageCount, time.ScheduledTimers);
+
             context.Response.Body = body;
+            switch (then)
+            {
+                case Then.SendsItAfterATimeout:
+                    await timeout.CancelAsync();
+                    break;
+                case Then.SendsItAfterTheDeadline:
+                    time.Advance(DidCommEndpointRouteBuilderExtensions.ForwardResponseDeadline - TimeSpan.FromTicks(1));
+                    abortedEarly = host.Handler.Outstanding != 1;
+                    time.Advance(TimeSpan.FromTicks(1));
+                    await aborted.Task.WaitAsync(MediatorTestServer.Timeout);
+                    break;
+                case Then.AnswersAnError:
+                    context.Response.Clear();
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    return;
+                case Then.Throws:
+                    throw new IOException("a failure of other middleware");
+            }
             collected.Position = 0;
             await collected.CopyToAsync(body);
         });
 
         var (status, outcomes, stored) = await PostForwardAsync(host);
 
-        status.Should().Be(HttpStatusCode.Accepted);
-        outcomes.Should().Equal(ForwardOutcomes.Queued);
-        stored.Should().Be(1);
+        whileKept.Should().Be((false, false, 1, 0, host.IdleTimers + 1), "nothing was sent yet: the forward waits, under its deadline");
+        status.Should().Be(then switch
+        {
+            Then.SendsIt => HttpStatusCode.Accepted,
+            Then.AnswersAnError => HttpStatusCode.ServiceUnavailable,
+            Then.Throws => HttpStatusCode.InternalServerError,
+            _ => null, // the connection is closed
+        });
+        var accepted = then is Then.SendsIt;
+        outcomes.Should().Equal(accepted ? ForwardOutcomes.Queued : ForwardOutcomes.DroppedUnacknowledged);
+        stored.Should().Be(accepted ? 1 : 0, "a sender that got no 202 sends again");
+        if (then is Then.SendsItAfterTheDeadline)
+            abortedEarly.Should().BeFalse("it has the whole 10 s");
+        await MediatorTestServer.WaitUntilAsync(() => time.ScheduledTimers == host.IdleTimers, "the 202's deadline is gone");
     }
 
     // ---- helpers --------------------------------------------------------------------------------
@@ -398,11 +526,11 @@ public sealed class MediatorAcknowledgementMiddlewareKestrelTests : IDisposable
         return (status, host.Outcomes, host.Store.MessageCount);
     }
 
-    private static async Task<HttpStatusCode?> StatusOrNullAsync(DeadlineKestrelMediator host, string forward)
+    private static async Task<HttpStatusCode?> StatusOrNullAsync(DeadlineKestrelMediator host, string forward, bool ownConnection = false)
     {
         try
         {
-            return (await host.PostAsync(forward)).Status;
+            return (await host.PostAsync(forward, closeAfterReading: ownConnection)).Status;
         }
         catch (HttpRequestException)
         {

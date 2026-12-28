@@ -36,9 +36,9 @@ namespace DidComm.Protocols.Routing;
 /// queue inline (so saturation is decided on the request, like every other drop), but it is
 /// published to the pump only once <see cref="ProtocolContext.Acknowledged"/> has completed — the
 /// transport's signal that the inbound was acknowledged on the wire. The registry-aware HTTP
-/// endpoint completes it from <c>Response.OnCompleted</c>, i.e. when the 202 has been committed,
-/// so neither the forward's processing (<see cref="ForwardProcessor"/>'s pass-through, extra wraps
-/// or rewrap) nor the <see cref="IForwardSink"/> runs before the sender holds the 202 (only the
+/// endpoint completes it once the server has started the 202 and taken the whole of it (or can no
+/// longer withdraw it), so neither the forward's processing (<see cref="ForwardProcessor"/>'s
+/// pass-through, extra wraps or rewrap) nor the <see cref="IForwardSink"/> runs before (only the
 /// opening of a forward addressed to this mediator itself happens before, on the request; see
 /// below): response timing cannot depend on whether <c>next</c> is registered,
 /// and a sink that pushes to a live session, queues, or re-encrypts (rewrap mode) never holds a
@@ -91,10 +91,12 @@ namespace DidComm.Protocols.Routing;
 /// handler itself and acknowledges it as soon as the server has taken it, and gives it 10 seconds:
 /// when the server has not taken it by then (a client that does not read its responses), the endpoint
 /// aborts the request and decides, for a registered and an unknown <c>next</c> alike. A 202 that had
-/// not started can no longer be sent: the forward is dropped as <c>Dropped-Unacknowledged</c>. One that
-/// had started may be with its sender: the forward is relayed. Either way its reservation ends. One sender therefore cannot keep the shared bounds
-/// longer than that; within those 10 seconds it can still fill them, which is why the mediator's
-/// endpoints want rate limiting in front. A host that dispatches with an acknowledgement of its own
+/// not started can no longer be sent: the forward is dropped as <c>Dropped-Unacknowledged</c>, and its
+/// reservation ends. One that had started may be with its sender: the forward is relayed, and keeps its
+/// reservation, like every relayed forward, until the sink has finished with it. The 10 seconds bound
+/// the wait for the 202, not the time a sink takes. By not reading its responses, one sender therefore
+/// cannot hold the shared bounds longer than that; within those 10 seconds it can still fill them, which
+/// is why the mediator's endpoints want rate limiting in front. A host that dispatches with an acknowledgement of its own
 /// owns that bound.
 /// </para>
 /// <para>

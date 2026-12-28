@@ -304,17 +304,33 @@ looked up again.
   `202` and the forward is dropped, so the sender knows to send again. If it had, the sender may have
   its `202`, so the forward is relayed. A sender that did not get its `202` after all and sends again
   is relayed twice.
+- **Not relayed too early, either.** Middleware can collect the whole response and send it later. The
+  forward used to be relayed as soon as such middleware had the `202`. If the sender then got an error
+  instead, from a request timeout for example, and sent again, its message was relayed twice. Now the
+  forward waits until the server starts the `202`, and is dropped if the sender is answered with an error.
 - **Request timeouts, too.** With a host request timeout (`UseRequestTimeouts`) that fired just before
   the `202` was sent, the forward was dropped and the `202` still went out. The same rule covers this,
   whatever other middleware does to the response body or its headers. Middleware that replaces the
-  server's own `IHttpResponseFeature` or `IHttpRequestLifetimeFeature` must keep its `HasStarted` and
-  `Abort`, and none may start the response before the endpoint runs.
+  server's own `IHttpResponseFeature` or `IHttpRequestLifetimeFeature` must keep its `HasStarted`,
+  `StatusCode` and `Abort`, and none may start the response before the endpoint runs.
 - **A `202` that cannot start.** If other middleware makes the start of a forward's `202` fail, the
   connection is closed. Before, the sender got a `500`, or whatever an exception handler answered, even
   a `200`, for a forward that was dropped.
-- **At the 10-second deadline** the connection is still closed and the forward still leaves the queue.
-  New: if its `202` had started (typically a client that does not read its responses), the forward is
-  now relayed instead of dropped. FR-ROUTE-11 in the PRD says so.
+- **Endpoint filters.** If the request was cancelled while the forward was still being checked, the forward
+  is dropped. A filter that a host adds to the mediator's endpoint could then still answer the sender with
+  a `200` or `202` of its own. The connection is now closed before any filter gets the endpoint's result.
+- **At the 10-second deadline** the connection is still closed and the forward waits no longer for its
+  `202`. New: if the `202` had started (typically a client that does not read its responses), the forward
+  is now relayed instead of dropped. A relayed forward keeps its place in the queue's bounds until the
+  sink has finished with it, as every forward does. FR-ROUTE-11 in the PRD says so.
+- **What a host can notice.** Middleware that keeps a mediator response back has the same time to send
+  it: 10 seconds for a forward's `202`, the pickup lease for a returned `200`. After that the request is
+  aborted.
+- **A returned `200` keeps its deadline when its request is cancelled.** A host's request timeout used to
+  end the deadline early, so a pickup response that was still stuck could stay so past its lease.
+- **No deadlock when two timeouts meet.** On a server that runs the rest of a request inside its abort
+  (ASP.NET Core's test server does), a request timeout that fired while the 10-second deadline was
+  aborting the same request could block both threads for good.
 
 ### Changed — the repository moved to OpaqAI
 
