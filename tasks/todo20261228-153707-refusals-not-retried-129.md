@@ -186,6 +186,8 @@ the caller's choice, as for any `4xx` today.
 - [x] Local gate on `5fa02b8`: Release build with warnings as errors; full test suite, no failures (Core 3210
       passed, Mediator 6753, Interop 3254; 17 skipped, none by this change); pack with package validation
       against 1.5.1.
+- [x] The same gate again on `b4dfd07`, after the review's fixes: no failures (Core 3211 passed, Mediator 6753,
+      Interop 3261; 17 skipped).
 - [ ] CI green on the pull request's head (recorded on the pull request).
 
 ## QA pass
