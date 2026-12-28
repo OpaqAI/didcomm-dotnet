@@ -616,12 +616,14 @@ directly, and a proxy carries their connections only when the host names one.
   The transport's XML docs say so; the mediator's direct push checks the client's primary handler
   at start-up for this reason ("The sender" under `PushDispatcher`).
 - **A refusal is tried once (#129).** Two refusals happen while a connection opens, so they reach the
-  resilience code as .NET's own failure types. Both are recognised by type and status, never by message
-  text, and another attempt is not made:
+  resilience code inside .NET's own failure types. Neither is recognised by message text, and another
+  attempt is not made:
   - *The connect-time check's.* `OutboundEndpointGuard.ConnectAsync` throws a `TransportException` (no
-    allowed address, or a name the lookup cannot take), and the handler wraps it in an
-    `HttpRequestException`. A name that does not resolve and a failed connection are a
-    `SocketException` and stay transient.
+    allowed address, or a name the lookup cannot take) with the internal mark `RefusedAtConnect`, and the
+    handler wraps it in an `HttpRequestException`. The HTTP transport looks for the mark, not the type: a
+    host's own connect callback that uses the public guard gets the same rule, and one that throws a
+    `TransportException` for a failure that passes is still retried. A name that does not resolve and a
+    failed connection are a `SocketException` and stay transient.
   - *The proxy's.* The handler throws an `HttpRequestException` with
     `HttpRequestError.ProxyTunnelError` and the status the proxy gave its `CONNECT`.
     `TrustedProxyRoute.IsRefusal` judges that status as the HTTP transport judges a destination's: a `5xx` or a `408` is
@@ -632,7 +634,9 @@ directly, and a proxy carries their connections only when the host names one.
     `TaskCanceledException`.) Polly has no neutral outcome: what the breaker does not count as a
     failure is a good answer to it, as a destination's `403` is.
   - *WebSocket.* `ConnectPinnedAsync` turns both into a `FatalSendException`, which the reconnect
-    pipeline does not handle; the caller gets a `TransportException`.
+    pipeline does not handle; the caller gets a `TransportException`. Only the transport's own connect
+    callback gets there. A host's `Connect` is judged by the reconnect pipeline alone, as before, and a
+    `TransportException` from it is retried.
 - **Known limits.** One named proxy per transport: no PAC/WPAD, no proxy per destination, no
   failover (a `BypassList` can send some destinations direct, guarded). A SOCKS proxy's refusal is
   retried, and over HTTP counted by the circuit breaker: .NET reports every SOCKS failure alike, with

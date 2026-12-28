@@ -1719,3 +1719,17 @@ Format per entry:
   ended. I had run it on Lambda's buffered mode only. An independent review ran the streaming mode, where the
   status can change after the 202 was sent, and found five more lost messages. A server has modes: run each,
   or name the one that was run.
+
+## L-100 — A type that others can throw is not a mark: whoever makes the refusal says so on it.
+
+- **Lesson:** the first review of PR #152 found that a host's own connect callback lost its retries. The
+  new rule read every `TransportException` inside .NET's wrapper as a refusal by our outbound check. That
+  type is public, and a host throws it for a fault that passes ("Relay unavailable", 503).
+- **Why:** the plan said "nothing else in the connect path throws that type". That was true of our callback,
+  and a host can replace it. QA had found the case, and I kept it because a host that uses the public guard
+  there gets the right answer. That showed the rule was right for one kind of host. It did not show that it
+  was right for the other, who had retries before the change and lost them.
+- **How to apply:** when a rule treats a failure as final, let the place that decides it put a mark on it,
+  and check the mark. For each extension point on the path (callback, handler, delegate), ask what a host
+  can throw there. When a finding says "this now also catches X", compare X with the base first: if X worked
+  before, it is a regression, whatever else the rule gets right. See [[L-051]], [[L-077]].

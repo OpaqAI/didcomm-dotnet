@@ -2,7 +2,7 @@
 
 Branch: `fix/proxy-refusal-not-retried-129`, from `main` at `f2cb596`. Part of #88. Severity Low.
 Status: **plan approved by the owner on 2026-12-28** ("plan for #129 approved"). Built;
-in review.
+in review (first review answered, see "Review of the pull request").
 
 ## Cause
 
@@ -62,8 +62,11 @@ Two sends to the refused destination were made before the "later send".
      it can't reach it (`pkg/smokescreen/smokescreen.go`, `rejectResponse`).
 2. **Where it lives.** `TrustedProxyRoute.IsRefusal(HttpRequestException)`, in both copies of that class
    (HTTP and WebSocket), kept equal by `TrustedProxyRouteDriftTests`.
-3. **Our own check's refusal is recognised by type.** An `HttpRequestException` whose `InnerException` is a
-   `TransportException`: nothing else in the connect path throws that type. No message text is read.
+3. **Our own check's refusal is recognised by a mark.** `OutboundEndpointGuard.ConnectAsync` sets the
+   internal `TransportException.RefusedAtConnect` on its two refusals, and the predicate looks for it on the
+   `InnerException` of the `HttpRequestException`. No message text is read. (The approved plan went by the
+   type alone, because "nothing else in the connect path throws that type". That is wrong: a host's own
+   connect callback can. Changed in review.)
 4. **HTTP: one predicate for both strategies.** `HttpResiliencePipelineFactory.IsTransient(Outcome<…>)`
    says what is transient. The breaker uses it as it is. Retry adds `TaskCanceledException`, which it
    handles today and the breaker does not (unchanged).
@@ -197,7 +200,7 @@ each one a refusal or a host name the lookup won't take.
 | The `TrustedProxy` CHANGELOG entry still said a connect-time refusal is retried and counted | **Fixed**: paragraph removed |
 | FR-TRN-13 said a proxy's refusal is never retried, which a SOCKS proxy's is | **Fixed** |
 | "Not counted" reads as "no effect"; to Polly it is a good answer | **Wording**: "not counted as a failure, as with a `4xx` from the destination". The detail is in the architecture doc |
-| A host that throws our `TransportException` from its own connect callback now has it read as a refusal | **Kept.** A host that uses the public `OutboundEndpointGuard` there gets the right answer this way |
+| A host that throws our `TransportException` from its own connect callback now has it read as a refusal | First **kept**, because a host that uses the public `OutboundEndpointGuard` there gets the right answer this way. That was wrong, and the review showed it: **fixed** with the mark, which serves both hosts |
 | .NET also refuses a name of exactly 255 characters | **Kept**: "longer than 255 characters is refused" is true, and matches the existing wording |
 
 Not covered: a mixed public and private answer inside `ConnectAsync` has no committed test, because that
@@ -221,6 +224,26 @@ breaker closed.
 
 Not covered by either pass: real DNS, Linux and Windows (CI runs the tests on both), NTLM and Negotiate
 proxy authentication.
+
+## Review of the pull request
+
+Review 6537157452 on `057cf85`. Both findings were reproduced there first.
+
+| Finding | What became of it |
+|---|---|
+| Medium: any `TransportException` from a host's own connect callback was read as a refusal and no longer retried. On `f2cb596` it was | **Fixed** with the mark (design point 3). `A_transport_failure_of_the_hosts_own_callback_is_retried` and `A_lasting_transport_failure_of_the_hosts_own_callback_is_retried_and_counted` fail on `057cf85`. `A_refusal_by_the_public_guard_in_the_hosts_own_callback_is_tried_once_and_not_counted` keeps the other side |
+| Test gap: the SOCKS test passes when the stand-in only hangs up | **Fixed.** `StandInProxy.WaitForAnswersAsync` completes when the responder has written its answers and throws what a responder threw. The same gap was in the `408`/`502`/`503`/`504` test and in the retried rows of the 14 statuses; they wait for the answers now too |
+| `407` was covered as a bare status only | **Covered** for both transports: credentials, a Basic challenge, a second `407`. Two `CONNECT`s, one attempt |
+
+- **The WebSocket transport has no such over-match.** It marks the refusal in its own connect callback,
+  around the guard's call alone. A host's `Connect`, or the callback of a handler that `Connect` brings, never
+  gets there: `A_transport_failure_of_the_hosts_own_Connect_uses_the_reconnect_budget` passed before the
+  fix too. For the same reason a host's `Connect` that calls the public guard itself still spends the
+  budget on its refusal (measured: 4 attempts with 3 reconnects), as on `f2cb596`. Not changed here.
+- **Mutations run**, each red in the tests meant for it: the type instead of the mark; no check of the
+  mark; either refusal unmarked; `Validate` marked too; the SOCKS responder unset, or failing before its
+  reply; a stand-in that hangs up on `CONNECT`; `407` as transient on either transport; a
+  `TransportException` not retried over WebSocket.
 
 ## Who decided what
 
