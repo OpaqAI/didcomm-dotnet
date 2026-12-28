@@ -1,0 +1,217 @@
+# #132: a failed HTTP send reaches callers as TransportException
+
+Status: **approved, building.** Owner decision on 2026-12-28, quoted literally: "plan for #132 approved, cover
+every failed HTTP send". The scope is the owner's decision (option 1 at the end of this file). Everything
+else here is ours, approved by the owner with the plan.
+Branch `fix/open-breaker-transport-exception-132`, from `main` at `f2cb596`. Part of #88 (2.0.0).
+
+## What is wrong
+
+`IDidCommTransport.SendAsync` documents one exception for a send that fails: `TransportException`.
+`DidCommClient`, `MediationClient` and `PickupClient` document the same. `HttpDidCommTransport.SendAsync`
+(L159-165) awaits its Polly pipeline with nothing around it, so only a failure that comes with an HTTP
+answer (a 503, a refused redirect) is a `TransportException`. Everything that fails without an answer
+leaves as whatever Polly, `HttpClient` or a host's own handler threw.
+
+A host whose polling loop catches `TransportException` therefore stops at the first open breaker.
+
+## Reproduced on `f2cb596` (scratch programs, not committed)
+
+A loop around `PickupClient.FetchAsync` that catches only `TransportException`, a mediator that answers
+503, breaker threshold 2:
+
+```
+round 1: caught TransportException status=503
+round 2: caught TransportException status=503
+round 3: LOOP DIED with Polly.CircuitBreaker.BrokenCircuitException: The circuit is now open and is not allowing calls.
+```
+
+`GetStatusAsync`, `AckAsync`, `RequestMediationAsync`, `QueryRecipientsAsync`, `DidCommClient.SendAsync`
+and `SendPackedAsync` throw the same type while the breaker is open. The same happens for a send whose own
+retries open the breaker: it made two POSTs and still ended in `BrokenCircuitException`.
+
+## What leaves the pipeline call, and what the caller will get
+
+| What happened | Today | After |
+|---|---|---|
+| Breaker open (`BrokenCircuitException`; `IsolatedCircuitException` derives from it and can only come from a host's own breaker) | raw | `TransportException`, original inside |
+| No answer within `RequestTimeout` (`TimeoutRejectedException`) | raw | `TransportException`, original inside |
+| `HttpClient.Timeout` (`TaskCanceledException`), caller's token live | raw | `TransportException`, original inside |
+| Refused, unresolved or dropped connection, TLS, proxy tunnel (`HttpRequestException`) | raw | `TransportException`, original inside |
+| Outbound guard's refusal at connect (`TransportException` inside `HttpRequestException`) | `HttpRequestException` | **the guard's own `TransportException`**, same type and message, as through a `TrustedProxy` |
+| A host's own handler throws anything else | raw | `TransportException`, original inside |
+| Anything already a `TransportException` | as is | as is |
+| `ObjectDisposedException` (the container is gone) | raw | raw, as the WebSocket transport does |
+| The caller's token is cancelled | `OperationCanceledException`, except when a host handler reports it as another type | always `OperationCanceledException`; another type becomes its inner exception |
+| Media type that does not parse (the caller's own argument) | `FormatException` | `FormatException`, checked before the send |
+| 307 whose relative `Location` is not a usable URI (`//[bad`, `//host:99999/`) | `UriFormatException`, thrown after the pipeline | `TransportException` with status 307, as for an unusable absolute `Location` today |
+
+The last row is a second gap in the same contract, found while reproducing. No open issue covers it.
+
+## Design
+
+1. In `HttpDidCommTransport.SendAsync`, a `try`/`catch` around the pipeline call only, with one private
+   static method that maps the exception to what the caller gets, or `null` to let it through untouched.
+   It sits outside the pipeline, so what is retried and counted (#129) and which breaker is used (#131)
+   see the same exceptions as before.
+2. Order of the rules: the caller's token first, by its state and not by the exception's type (L-077);
+   then `TransportException` and `ObjectDisposedException` as they are; then the guard's refusal; then the
+   wrap.
+3. The guard's refusal is looked for **only inside an `HttpRequestException`**, and only one with no HTTP
+   status. Polly puts the last failure inside `BrokenCircuitException`, and today that can be another
+   destination's: searching there would hand a caller the refusal of a host it never sent to.
+4. `HttpStatusCode` is always `null` on a wrapped failure, also when the inner `HttpRequestException` has a
+   status: a host's authentication handler can put its own token server's 401 there, and direct push would
+   read that as the recipient refusing the message. `Scheme` is that of the hop that failed. The guard's
+   connect-time refusal keeps `Scheme` `null`, as it has today.
+5. Messages are fixed text plus, for `HttpRequestException`, the name of its `HttpRequestError` value. No
+   URI, host name, peer text or inner message (#133 covers the messages that exist). The open-breaker
+   text does not say "not sent": the send may have made attempts before its breaker opened.
+   - "The HTTP send failed: the circuit breaker is open after repeated failures. Try again later."
+   - "The HTTP send failed: no answer arrived in time."
+   - "The HTTP send failed (ConnectionError). The inner exception says why."
+   - "The HTTP send failed. The inner exception says why."
+6. One Debug line in the transport, "HttpDidCommTransport POST over {Scheme} failed: {ExceptionType}", with
+   the original's type name, guarded like the accepted line. Without it the change would make every
+   "Send failed with {ErrorType}" line and direct push's line say `TransportException`, and the logs would
+   no longer tell an open breaker from a refused connection.
+7. `Uri.TryCreate(currentUri, location, …)` for the 307 `Location`; a failure falls through to the existing
+   non-2xx refusal.
+
+No architect agent was used: the choices are the five above, and each was run in a throwaway copy.
+
+### Tried in a throwaway copy (rules 1-5 and 7; the Debug line and the WebSocket change were not)
+
+The loop above survived five rounds, and every row of the table gave the "After" column. The full suite
+(Release) on that copy: Core 3208 passed, Mediator 6753 passed, Interop 3173 passed and 20 failed. All 20
+are test rows that pin a raw exception type (11 test methods, listed under Tests). The two skipped contract
+rows passed.
+
+## The consumers
+
+- **Direct push** (`DirectPushSender`, L330): `catch (TransportException) when HttpStatusCode is int` still
+  means "the endpoint answered". A wrapped failure has no status, passes that filter by and ends as
+  "not delivered", as the raw exception did. L310 is around the guard check before the send: unaffected.
+  `PushDispatcher` decides by its deadline token: unaffected. No code change.
+- **`MediatorClientChannel`** passes a send's failure on as it is and decides its own deadline by token
+  state: unaffected.
+- **`LiveDeliveryStream`** retries `TransportException` and ends on an unknown type. It requires a WebSocket
+  route, so HTTP failures do not reach it.
+- **Sample 04**: `InboxRelaySink` records `TransportException` in place of `HttpRequestException`; no code
+  change. `Program.cs` L337 catches both shapes of the guard's refusal and becomes
+  `catch (TransportException ex)`.
+- **Cookbook P** catches a refusal from the guard itself: unaffected.
+- **Facade logs and traces**: "Send failed with ..." and the span's error type become `TransportException`
+  for these failures, as they are for WebSocket sends. An `HttpClient.Timeout` was not logged as a failed
+  send at all (it looked like a cancellation) and now is.
+
+## The WebSocket transport
+
+Checked with the same matrix: a refused connection, an unresolved name, both guard refusals and faults of a
+host's `Connect` delegate all arrive as `TransportException`. It has no breaker. **It does not have this
+defect.**
+
+One related case: when the caller cancels and the connect step reports that as a `WebSocketException`, the
+last attempt ends in "failed after exhausting the reconnect budget" instead of a cancellation (FR-API-07:
+cancellation is decided by the caller's token). Reproduced with a host `Connect` delegate; not seen with a
+real `ClientWebSocket`, which was not tried. Planned here as one `catch` clause and one test, because a
+found defect without an issue is fixed in the PR. It stands alone and can be struck.
+
+## Files
+
+- [ ] `src/DidComm.Transports.Http/HttpDidCommTransport.cs`: the design above; `<exception>` docs on
+      `SendAsync`; one sentence in the class remarks.
+- [ ] `src/DidComm.Transports.WebSocket/WebSocketDidCommTransport.cs`: the cancellation clause.
+- [ ] `src/DidComm.Core`, XML docs only: `IDidCommTransport.SendAsync` and `ITransportRouter.SendAsync` name
+      connection failures, timeouts and an open breaker, and say cancellation is the caller's;
+      `TransportException`'s list of failure paths.
+- [ ] `src/DidComm.Mediator/Pipeline/IDirectPushSender.cs`: the exception doc (a transport failure without a
+      status).
+- [ ] `samples/04-MediatorAgent/Program.cs`: the simpler catch and its comment.
+- [ ] Not `HttpResiliencePipelineFactory.cs`, and not the breaker options' docs (#129, #131).
+
+## Tests
+
+New, in `tests/DidComm.InteropTests/Transports/HttpTransportSendFailureTests.cs` unless named. Each is run
+against the mutation beside it, and the code is rebuilt after the mutation is reverted (L-071).
+
+| Test | Proves | Turns red when |
+|---|---|---|
+| Open breaker, from an earlier send and from the send's own retries | `TransportException`, inner `BrokenCircuitException`, status null, scheme set | the wrap is removed |
+| `RequestTimeout`; `HttpClient.Timeout` | the same for both timeouts | `OperationCanceledException` is let through by type |
+| Host handler faults: `IOException`, `InvalidOperationException`, cancellation with the caller's token live, `IsolatedCircuitException` | nothing raw escapes | the wrap is narrowed to Polly and HTTP types |
+| Host handler's `TransportException`, `ObjectDisposedException` | pass as the same object | either is wrapped |
+| Inner `HttpRequestException` carrying a 401 | `HttpStatusCode` stays null | the status is copied |
+| Broken circuit whose last failure was another host's guard refusal | the caller gets the breaker's text, not that refusal | the refusal is looked for in any chain |
+| Guard refusal at connect | the guard's own exception, message intact, once in the chain | it is wrapped |
+| Caller cancels: clean, and with the handler reporting `IOException`, `BrokenCircuitException`, `TransportException` | `OperationCanceledException` every time | the decision goes by type |
+| Messages of every wrapped kind | contain no host, path or inner text | an inner message or the URI is added |
+| Media type that does not parse | `FormatException`, no request made | the early check is removed |
+| 307 with each unusable `Location` | `TransportException`, status 307, one POST | `new Uri(base, location)` comes back |
+| The Debug line | scheme and original type only; a throwing logger changes nothing | the line logs the outer type, or loses its guard |
+| `Mediator/Client/PickupClientOpenBreakerTests.cs`: a loop that catches only `TransportException`, against the test mediator | the loop sees the open breaker, the mediator recovers, the loop fetches the waiting message | the wrap is removed |
+| WebSocket: the caller cancels and `Connect` reports a `WebSocketException` | `OperationCanceledException` | the clause is removed |
+
+The end-to-end test uses one destination and 503 answers, so it holds whichever of #129 and #131 lands
+first. It waits for the event it asserts: the mediator recovers only after the loop has seen the breaker
+open. The breaker's shortest open time is 500 ms of real time (Polly's floor).
+
+Changed, because they pin the raw type:
+
+- [ ] `HttpTransportConnectFailureContractTests`: both rows un-skipped, the "known gap" text removed.
+- [ ] `HttpTransportPolicyInheritanceTests` (3 methods), `HttpTransportTrustedProxyTests` (2),
+      `HttpTransportDirectHintTests` (2), `ProxiedLiteralProbes` (1), `DirectPushEgressTests.cs` (2),
+      `DirectPushEndpointsQaTests` (1): expect `TransportException` and check the raw type, its
+      `HttpRequestError` and the proxy hint on the inner exception, so no assertion is lost.
+- [ ] `InboxRelaySinkTests`: the refused connection is pinned as `TransportException`; its "today" comment goes.
+- [ ] `ClassificationAndLeakProbes`' skipped test stays skipped: it is about retries (#129).
+
+## Docs
+
+- [ ] PRD FR-TRN-08: a send that fails without an HTTP answer is a `TransportException` with no status and
+      the original inside; the tests that show it.
+- [ ] `docs/codebase-architecture.md`: step 7 of the send flow; the direct-push sentence at L2748. The
+      "Known limits" bullet at L616 is about retries and counting and stays with #129.
+- [ ] CHANGELOG, first under `[Unreleased]`:
+
+  > ### Changed: a failed HTTP send is always a `TransportException` (#132)
+  >
+  > **Check your `catch` clauses.** A send over HTTP that failed without an answer used to throw whatever was
+  > underneath: Polly's `BrokenCircuitException` or `TimeoutRejectedException`, `HttpRequestException`, or
+  > `TaskCanceledException` for `HttpClient.Timeout`. It now throws the documented `TransportException`, with
+  > that exception as `InnerException` and no `HttpStatusCode`. Code that catches one of those types around a
+  > send still compiles but no longer matches: catch `TransportException` and look at `InnerException`. Your
+  > own cancellation is still an `OperationCanceledException`.
+
+  followed by one line each for the guard's refusal, the 307 `Location`, the log and trace type and the
+  WebSocket cancellation. The older unreleased entry that records this gap as "not changed" (#97) gets a
+  pointer to this one.
+- [ ] No lesson unless a review finds something.
+
+## Public API
+
+No member is added, removed or changed; package validation against 1.5.1 has to stay green. The exception
+type is a visible behaviour change for users of the published `DidComm.Transports.Http`.
+
+## Not in this PR
+
+- Which failures are retried or counted (#129), and how the breaker is keyed (#131).
+- The endpoint URI and reason phrase in the existing messages (#133).
+
+## Steps after approval
+
+- [ ] Red first: the new tests fail on the branch base.
+- [ ] Implement, then the mutation runs in the table.
+- [ ] One QA pass, one adversarial pass, fixes.
+- [ ] Local gate under the machine lock (build, test, pack), push, PR, CI.
+
+## The scope: decided by the owner
+
+How much this PR covers was put to the owner as two options: every HTTP send that fails without an answer
+(recommended), or the open breaker only. **Owner decision: the first** ("cover every failed HTTP send").
+
+## The coordinator's calls (the owner saw them before approving)
+
+- The unusable 307 `Location` is fixed here, in public.
+- The WebSocket cancellation clause is built, after trying it with a real `ClientWebSocket` as well as with
+  a host's `Connect` delegate. The docs and the CHANGELOG say only what was reproduced.
