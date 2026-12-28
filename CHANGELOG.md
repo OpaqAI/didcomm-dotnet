@@ -34,6 +34,23 @@ NetDid.Core, as a direct dependency.
 - **If you write a wallet:** keep signing in with the DID you enrolled with. The mediator compares
   that one exactly, so its other spelling is another wallet with an empty mailbox.
 
+### Fixed — Transports: a refused destination is tried once and does not trip the circuit breaker (#129)
+
+- **Before**, the HTTP transport treated a refused destination like a network failure. It retried it and
+  counted each attempt, so a few sends to it could open the circuit breaker.
+- **Now** the send fails on the first attempt and is not counted as a failure, when the outbound endpoint
+  check refuses the address as the connection opens, or when your proxy answers the `CONNECT` with a
+  status such as `403` or `407`. The WebSocket transport no longer spends its reconnect attempts on such
+  an answer from the proxy either.
+- **Still retried and counted:** a `5xx` or a `408` from the proxy, a proxy that can't be reached, a
+  refused connection, a name that does not resolve when the connection opens. (The check before a send
+  still refuses such a name at once.) A SOCKS proxy's refusal is retried and counted too, because .NET
+  does not tell it apart from the proxy's other failures.
+- **`OutboundEndpointGuard.ConnectAsync`** refuses a host name longer than 255 characters with a
+  `TransportException`, as `Validate` does. It threw an `ArgumentOutOfRangeException`.
+
+You don't need to change anything, unless you call `ConnectAsync` yourself and catch that exception.
+
 ### Security — restore works again: NetCrypto 2.0.0 clears GHSA-jhxf-6qff-p2jg (#146)
 
 - **`Microsoft.Bcl.Cryptography` now resolves to 10.0.16, not 10.0.2.** Through NetCrypto 1.7.1 the
@@ -2112,11 +2129,6 @@ session sockets, and the adversarial pass's probes (look-alike literals, handler
 **Docs.** PRD FR-TRN-13 (new), §14.2 task GG, §14.3 and §14.4; `docs/codebase-architecture.md`
 ("Outbound connections and the trusted proxy"); the transport rows of the README. Cookbook section
 **GG** sends through a stand-in egress proxy and shows each outcome.
-
-**Recorded, not changed:** on a direct connection (including a destination a proxy's `BypassList`
-sends direct), the HTTP transport's connect-time refusal still reaches the resilience pipeline as
-`HttpRequestException`, so it is retried and counted by the shared circuit breaker, as before (the
-#88 follow-up candidates on the exception type and the shared breaker).
 
 ### Added — Samples: sample 11 `MediatedAgent`, sample 04 as a routing relay, cookbook CC–FF; exact versions between internals-coupled packages (#97, epic #88)
 

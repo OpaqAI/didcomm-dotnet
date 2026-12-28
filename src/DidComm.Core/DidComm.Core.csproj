@@ -53,7 +53,8 @@
     <!-- IInboundReceivingTransport (#96): the mediator client asks the transport whether pushes reach the inbound
          consumer. OutboundEndpointGuard.ValidateAsync (#110): the pre-send check with the send's cancellation token. -->
     <InternalsVisibleTo Include="DidComm.Transports.WebSocket" />
-    <!-- OutboundEndpointGuard.ValidateAsync (#110): the per-hop destination check through a TrustedProxy. -->
+    <!-- OutboundEndpointGuard.ValidateAsync (#110): the per-hop destination check through a TrustedProxy.
+         TransportException.RefusedAtConnect (#129): a refusal is not retried. -->
     <InternalsVisibleTo Include="DidComm.Transports.Http" />
   </ItemGroup>
 

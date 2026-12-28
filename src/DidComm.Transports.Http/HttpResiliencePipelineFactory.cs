@@ -1,4 +1,5 @@
 using System.Net;
+using DidComm.Exceptions;
 using Polly;
 using Polly.CircuitBreaker;
 using Polly.Retry;
@@ -10,10 +11,12 @@ namespace DidComm.Transports.Http;
 /// Builds the Polly resilience pipeline applied to every outbound HTTP request from
 /// <see cref="HttpDidCommTransport"/> (FR-TRN-08). Order of strategies (outer-to-inner):
 /// <list type="number">
-///   <item>Retry — exponential backoff with jitter on 5xx + timeout (handles transient failures).</item>
+///   <item>Retry — exponential backoff with jitter on a transient failure: a failed connection, a timeout, a 5xx or a 408.</item>
 ///   <item>Circuit breaker — opens after N consecutive failures, half-open after the cooldown.</item>
 ///   <item>Timeout — caps each individual attempt at <see cref="HttpTransportOptions.RequestTimeout"/>.</item>
 /// </list>
+/// A refusal is not a transient failure (#129): it is tried once and the breaker does not count it. See
+/// <see cref="IsRefusal"/>.
 /// </summary>
 internal static class HttpResiliencePipelineFactory
 {
@@ -23,10 +26,7 @@ internal static class HttpResiliencePipelineFactory
 
         var circuit = new CircuitBreakerStrategyOptions<HttpResponseMessage>
         {
-            ShouldHandle = new PredicateBuilder<HttpResponseMessage>()
-                .Handle<HttpRequestException>()
-                .Handle<TimeoutRejectedException>()
-                .HandleResult(static r => IsTransient(r)),
+            ShouldHandle = static args => new ValueTask<bool>(IsTransient(args.Outcome)),
             FailureRatio = 1.0,
             // Polly requires MinimumThroughput >= 2; clamp so a small configured threshold can't
             // throw a ValidationException at pipeline construction.
@@ -50,11 +50,8 @@ internal static class HttpResiliencePipelineFactory
         {
             builder.AddRetry(new RetryStrategyOptions<HttpResponseMessage>
             {
-                ShouldHandle = new PredicateBuilder<HttpResponseMessage>()
-                    .Handle<HttpRequestException>()
-                    .Handle<TimeoutRejectedException>()
-                    .Handle<TaskCanceledException>()
-                    .HandleResult(static r => IsTransient(r)),
+                ShouldHandle = static args => new ValueTask<bool>(
+                    args.Outcome.Exception is TaskCanceledException || IsTransient(args.Outcome)),
                 MaxRetryAttempts = options.MaxRetryAttempts,
                 BackoffType = DelayBackoffType.Exponential,
                 Delay = options.RetryBaseDelay,
@@ -65,6 +62,31 @@ internal static class HttpResiliencePipelineFactory
         builder.AddTimeout(timeout);
         return builder.Build();
     }
+
+    /// <summary>
+    /// Whether an attempt failed in a way another attempt can cure. The retry and the circuit breaker
+    /// both ask this, so they can't disagree about a refusal; the retry also repeats an attempt that
+    /// ended in a <see cref="TaskCanceledException"/> (for example the client's own timeout).
+    /// </summary>
+    /// <param name="outcome">What the attempt ended with.</param>
+    private static bool IsTransient(Outcome<HttpResponseMessage> outcome) => outcome switch
+    {
+        { Exception: HttpRequestException error } => !IsRefusal(error),
+        { Exception: TimeoutRejectedException } => true,
+        { Result: { } response } => IsTransient(response),
+        _ => false,
+    };
+
+    /// <summary>
+    /// Whether the destination was refused, so that another attempt gets the same answer: by the
+    /// outbound endpoint check when the connection opened (FR-TRN-13), or by the host's proxy. The
+    /// check runs in the handler's connect callback, the library's or a host's own, and the handler
+    /// wraps what the callback throws. The check marks its refusal, because the type is not enough: a
+    /// host's callback may throw a <see cref="TransportException"/> for a failure that passes.
+    /// </summary>
+    /// <param name="error">What the handler threw.</param>
+    private static bool IsRefusal(HttpRequestException error) =>
+        error.InnerException is TransportException { RefusedAtConnect: true } || TrustedProxyRoute.IsRefusal(error);
 
     private static bool IsTransient(HttpResponseMessage response)
     {

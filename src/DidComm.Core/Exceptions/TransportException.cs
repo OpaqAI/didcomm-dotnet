@@ -16,6 +16,14 @@ public sealed class TransportException : DidCommException
     /// <summary>The transport-scheme that handled (or failed to find) the request, when known.</summary>
     public string? Scheme { get; }
 
+    /// <summary>
+    /// The mark of <see cref="Transports.OutboundEndpointGuard.ConnectAsync"/>: it refused the
+    /// destination, so another attempt gets the same answer (#129). Only that method sets it. The type
+    /// alone does not say so: a host's own connect callback may throw a <see cref="TransportException"/>
+    /// for a failure that passes.
+    /// </summary>
+    internal bool RefusedAtConnect { get; init; }
+
     /// <summary>Initialize with a message.</summary>
     /// <param name="message">Human-readable failure reason.</param>
     public TransportException(string message) : base(message) { }
