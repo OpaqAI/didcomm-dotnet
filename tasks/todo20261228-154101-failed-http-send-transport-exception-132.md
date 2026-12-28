@@ -343,3 +343,15 @@ dotnet/runtime#121653). A peer can write that text in a DID document, a message 
 - **Left as it is:** when a host logs the `"didcomm"` HTTP client at Trace level, .NET's own logging handler
   reads every response header, so there the throw comes from inside the pipeline, whatever the status, and
   the send is a `TransportException` without a status. .NET 11 does not do that.
+
+## Results after the first review
+
+Local gate on `a1cbf69`, Release: build with warnings as errors, 0 warnings; Core 3238 passed and 5 skipped,
+Mediator 6755 and 9, Interop 3278 and 3, none failed; pack with package validation against 1.5.1 passed.
+
+- Each rule of the mapping was broken once on its own (the container always or never seen as disposed, the
+  mark not recognised, no token check at each exit of the body read or for the unpack), and each made at least one
+  test fail.
+- Trial merge with PR #152 at `97ccab9`: `src` and `tests` merge without a conflict and build without
+  warnings, and the transport, direct-push and return-route client tests of both pass. Conflicts only in
+  `CHANGELOG.md`, the PRD and `tasks/lessons.md`.
