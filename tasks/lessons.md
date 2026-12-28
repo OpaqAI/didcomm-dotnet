@@ -1699,3 +1699,23 @@ Format per entry:
 - **How to apply:** when a step is "finished", ask who said so and whether something can stand between that
   one and the goal. In a test about order, check the state in between, not only the final one. See
   [[L-095]].
+
+## L-098 — A call that returns has not proved that it did anything.
+
+- **Lesson:** the third review of PR #151 found a server on which `Abort()` is an empty method: ASP.NET Core
+  supplies it when a server brings none, as AWS Lambda's does. The endpoint counted the call as an abort
+  that worked, dropped the forward and let the 202 go out. I had read Lambda's source and used it as a
+  reason in the design, and told the reviewer "always a duplicate, never a loss", but had not run it. Run,
+  it lost the message in 13 of 21 cases.
+- **Why:** the source was read for one question (what does `HasStarted` say?), and the answer was then used
+  for a wider claim. The suggested three-line fix had the same shape: it treated the empty call as a
+  refusal, but the forward had already been dropped while the handler ran, so a host's filter could still
+  answer 2xx.
+- **How to apply:** when a rule rests on an action (abort, close, cancel), ask what happens where that action
+  does nothing, and check which default stands in when nobody implements it. Run a server that is used as a
+  reason in the design. Say "never" only for what was run, and name what was not. Where the action is missing,
+  look for the rule that does not need it (here: what the sender is answered). See [[L-095]], [[L-096]].
+- **And once more, in the same round:** my first version of that rule read the status when the response had
+  ended. I had run it on Lambda's buffered mode only. An independent review ran the streaming mode, where the
+  status can change after the 202 was sent, and found five more lost messages. A server has modes: run each,
+  or name the one that was run.

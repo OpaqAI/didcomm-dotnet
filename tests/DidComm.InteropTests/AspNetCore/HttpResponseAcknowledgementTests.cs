@@ -173,6 +173,24 @@ public sealed class HttpResponseAcknowledgementTests
         time.ScheduledTimers.Should().Be(0);
     }
 
+    /// <summary>What the host answers in its place is the host's own response, which the lease does not bound.</summary>
+    [Fact]
+    public async Task The_deadline_of_a_returned_200_ends_when_its_start_fails()
+    {
+        var (context, request) = NewContext();
+        request.Starting = () => throw new IOException("a callback of other middleware");
+        var time = new QaManualTimeProvider();
+        var acknowledgement = HttpResponseAcknowledgement.Start(context);
+
+        var failure = await Record.ExceptionAsync(() => Under(acknowledgement, time, acceptsForward: false).ExecuteAsync(context));
+        time.Advance(Deadline);
+
+        failure.Should().BeOfType<IOException>();
+        time.ScheduledTimers.Should().Be(0);
+        request.Aborts.Should().Be(0);
+        acknowledgement.Acknowledged.Status.Should().Be(TaskStatus.Canceled);
+    }
+
     [Fact]
     public void Once_handed_over_neither_the_deadline_nor_a_later_abort_takes_the_acknowledgement_back()
     {
@@ -698,6 +716,178 @@ public sealed class HttpResponseAcknowledgementTests
         time.ScheduledTimers.Should().Be(0);
     }
 
+    // ---- a server that cannot abort a request -----------------------------------------------------
+    //
+    // PR #151 review 3. The server has no lifetime feature, so HttpContext supplies ASP.NET Core's default
+    // one, whose Abort() does nothing: the sender is answered whatever was cancelled.
+
+    /// <summary>When the request is cancelled.</summary>
+    public enum Cancelled
+    {
+        Never,
+        WhileTheHandlerRan,
+        AfterTheResultWasMade,
+    }
+
+    public static TheoryData<Cancelled, int, TaskStatus> AnswersWithoutAnAbort()
+    {
+        var data = new TheoryData<Cancelled, int, TaskStatus>();
+        foreach (var cancelled in Enum.GetValues<Cancelled>())
+        {
+            data.Add(cancelled, StatusCodes.Status202Accepted, TaskStatus.RanToCompletion);
+            data.Add(cancelled, StatusCodes.Status200OK, TaskStatus.RanToCompletion);
+            data.Add(cancelled, StatusCodes.Status504GatewayTimeout, TaskStatus.Canceled);
+        }
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(AnswersWithoutAnAbort))]
+    public async Task Without_an_abort_only_what_the_sender_was_answered_decides(Cancelled cancelled, int status, TaskStatus expected)
+    {
+        var (context, server, timeout) = NewContextWithoutAnAbort();
+        var time = new QaManualTimeProvider();
+        var acknowledgement = HttpResponseAcknowledgement.Start(context);
+        if (cancelled is Cancelled.WhileTheHandlerRan)
+            timeout.Cancel();
+        var result = Under(acknowledgement, time, acceptsForward: true);
+        if (cancelled is Cancelled.AfterTheResultWasMade)
+            timeout.Cancel();
+        await result.ExecuteAsync(context);
+        var statusOfTheResult = context.Response.StatusCode;
+        var startedByTheResult = context.Response.HasStarted;
+        var decidedByTheResult = acknowledgement.Acknowledged.IsCompleted;
+        var timers = time.ScheduledTimers;
+
+        context.Response.StatusCode = status; // other middleware, or a host's endpoint filter
+        server.Start();
+        await server.EndAsync();
+
+        statusOfTheResult.Should().Be(StatusCodes.Status202Accepted);
+        startedByTheResult.Should().BeFalse("the server starts it, once nothing can fail any more");
+        decidedByTheResult.Should().BeFalse("nothing was withdrawn, and nothing was sent");
+        timers.Should().Be(1, "the forward does not wait past the deadline");
+        acknowledgement.Acknowledged.Status.Should().Be(expected);
+        time.ScheduledTimers.Should().Be(0);
+    }
+
+    /// <summary>
+    /// AWS Lambda's server does not report a streamed response as started. An exception handler or a request
+    /// timeout then sets an error although the 202 is with the sender.
+    /// </summary>
+    [Theory]
+    [InlineData(StatusCodes.Status202Accepted, StatusCodes.Status500InternalServerError, TaskStatus.RanToCompletion)]
+    [InlineData(StatusCodes.Status504GatewayTimeout, StatusCodes.Status202Accepted, TaskStatus.Canceled)]
+    public async Task Without_an_abort_a_status_set_after_the_response_was_sent_does_not_count(int sent, int setLater, TaskStatus expected)
+    {
+        var (context, server, _) = NewContextWithoutAnAbort();
+        server.ReportsAStart = false;
+        var time = new QaManualTimeProvider();
+        var acknowledgement = HttpResponseAcknowledgement.Start(context);
+        Under(acknowledgement, time, acceptsForward: true);
+        context.Response.StatusCode = sent;
+        server.Start();
+
+        context.Response.StatusCode = setLater;
+        await server.EndAsync();
+
+        context.Response.HasStarted.Should().BeFalse("precondition");
+        acknowledgement.Acknowledged.Status.Should().Be(expected);
+        time.ScheduledTimers.Should().Be(0);
+    }
+
+    /// <summary>
+    /// The pipeline threw before the response started: AWS Lambda's server then sends an error of its own for a
+    /// streamed response, and leaves the status as it was.
+    /// </summary>
+    [Fact]
+    public async Task Without_an_abort_a_202_that_never_started_is_not_acknowledged()
+    {
+        var (context, server, _) = NewContextWithoutAnAbort();
+        var time = new QaManualTimeProvider();
+        var acknowledgement = HttpResponseAcknowledgement.Start(context);
+        await Under(acknowledgement, time, acceptsForward: true).ExecuteAsync(context);
+
+        await server.EndAsync();
+
+        context.Response.StatusCode.Should().Be(StatusCodes.Status202Accepted, "precondition");
+        acknowledgement.Acknowledged.Status.Should().Be(TaskStatus.Canceled);
+        time.ScheduledTimers.Should().Be(0);
+    }
+
+    /// <summary>What was sent, if anything, when the deadline passes. Until something is, a 202 can still go out.</summary>
+    [Theory]
+    [InlineData(StatusCodes.Status202Accepted, false, TaskStatus.RanToCompletion)]
+    [InlineData(StatusCodes.Status504GatewayTimeout, false, TaskStatus.RanToCompletion)]
+    [InlineData(StatusCodes.Status202Accepted, true, TaskStatus.RanToCompletion)]
+    [InlineData(StatusCodes.Status504GatewayTimeout, true, TaskStatus.Canceled)]
+    public void Without_an_abort_a_forward_still_waiting_at_the_deadline_is_acknowledged_unless_an_error_was_sent(int status, bool sent, TaskStatus expected)
+    {
+        var (context, server, _) = NewContextWithoutAnAbort();
+        var time = new QaManualTimeProvider();
+        var logs = new CapturingLoggerProvider();
+        var acknowledgement = HttpResponseAcknowledgement.Start(context);
+        acknowledgement.WithDeadline(Results.StatusCode(StatusCodes.Status202Accepted), time, Deadline,
+            new ResponseDeadlineLog(), logs.CreateLogger("deadline"), acceptsForward: true);
+        context.Response.StatusCode = status;
+        if (sent)
+            server.Start();
+
+        time.Advance(Deadline - TimeSpan.FromTicks(1));
+        var decidedBefore = acknowledgement.Acknowledged.IsCompleted;
+        time.Advance(TimeSpan.FromTicks(1));
+
+        decidedBefore.Should().BeFalse();
+        acknowledgement.Acknowledged.Status.Should().Be(expected);
+        logs.Entries.Should().BeEmpty("the line says that the request was aborted");
+        time.ScheduledTimers.Should().Be(0);
+    }
+
+    /// <summary>The acknowledgement of any other handler: its response has no deadline.</summary>
+    [Theory]
+    [InlineData(StatusCodes.Status202Accepted, false, TaskStatus.RanToCompletion)]
+    [InlineData(StatusCodes.Status504GatewayTimeout, false, TaskStatus.Canceled)]
+    [InlineData(StatusCodes.Status202Accepted, true, TaskStatus.Canceled)]
+    public async Task Without_an_abort_any_handler_is_told_what_the_sender_was_answered(int status, bool rejected, TaskStatus expected)
+    {
+        var (context, server, timeout) = NewContextWithoutAnAbort();
+        var acknowledgement = HttpResponseAcknowledgement.Start(context);
+
+        timeout.Cancel();
+        var decidedAtTheTimeout = acknowledgement.Acknowledged.IsCompleted;
+        if (rejected)
+            acknowledgement.Cancel();
+        context.Response.StatusCode = status;
+        server.Start();
+        await server.EndAsync();
+
+        decidedAtTheTimeout.Should().BeFalse("the response still goes out");
+        acknowledgement.Acknowledged.Status.Should().Be(expected);
+    }
+
+    [Fact]
+    public void A_lifetime_feature_derived_from_the_default_one_is_asked_to_abort()
+    {
+        var (context, _) = NewContext();
+        using var timeout = new CancellationTokenSource();
+        var request = new DerivedLifetimeFeature { RequestAborted = timeout.Token };
+        context.Features.Set<IHttpRequestLifetimeFeature>(request);
+        var acknowledgement = HttpResponseAcknowledgement.Start(context);
+        Under(acknowledgement, new QaManualTimeProvider(), acceptsForward: true);
+
+        timeout.Cancel();
+
+        request.Aborts.Should().Be(1);
+        acknowledgement.Acknowledged.Status.Should().Be(TaskStatus.Canceled);
+    }
+
+    private sealed class DerivedLifetimeFeature : HttpRequestLifetimeFeature, IHttpRequestLifetimeFeature
+    {
+        public int Aborts { get; private set; }
+
+        void IHttpRequestLifetimeFeature.Abort() => Aborts++;
+    }
+
     // ---- helpers --------------------------------------------------------------------------------
 
     private static Task EndOf(End end) => end switch
@@ -731,6 +921,17 @@ public sealed class HttpResponseAcknowledgementTests
         context.Features.Set<IHttpResponseFeature>(request.Response);
         context.Features.Set<IHttpResponseBodyFeature>(new FakeBody(request));
         return (context, request);
+    }
+
+    /// <summary>A request on a server without a lifetime feature, and what cancels it: a token in the place of <c>RequestAborted</c>, as a request timeout puts there.</summary>
+    private static (DefaultHttpContext Context, FakeRequest Server, CancellationTokenSource Timeout) NewContextWithoutAnAbort()
+    {
+        var (context, server) = NewContext();
+        context.Features.Set<IHttpRequestLifetimeFeature>(null);
+        var timeout = new CancellationTokenSource();
+        context.RequestAborted = timeout.Token;
+        context.Features.Get<IHttpRequestLifetimeFeature>().Should().BeOfType<HttpRequestLifetimeFeature>("precondition: ASP.NET Core supplied its default");
+        return (context, server, timeout);
     }
 
     /// <summary>
@@ -767,6 +968,9 @@ public sealed class HttpResponseAcknowledgementTests
         /// <summary>Runs as the response starts, before it is marked as started (<c>OnStarting</c>).</summary>
         public Action Starting { get; set; } = static () => { };
 
+        /// <summary>False: as AWS Lambda's server for a streamed response, <c>HasStarted</c> stays false once it was sent.</summary>
+        public bool ReportsAStart { get; set; } = true;
+
         public Func<Task> Completing { get; set; } = static () => Task.CompletedTask;
 
         /// <summary>Runs inside an abort.</summary>
@@ -777,7 +981,9 @@ public sealed class HttpResponseAcknowledgementTests
         /// <summary>As Kestrel: marked as started first, then written, unless the request was aborted.</summary>
         public void Start()
         {
-            _started = true;
+            foreach (var (callback, state) in Response.StartingCallbacks)
+                callback(state).IsCompletedSuccessfully.Should().BeTrue();
+            _started = ReportsAStart;
             lock (_output)
                 StartedWithoutAnAbort = _aborts == 0;
         }
@@ -812,6 +1018,10 @@ public sealed class HttpResponseAcknowledgementTests
         public List<(Func<object, Task> Callback, object State)> Completed { get; } = new();
 
         public override void OnCompleted(Func<object, Task> callback, object state) => Completed.Add((callback, state));
+
+        public List<(Func<object, Task> Callback, object State)> StartingCallbacks { get; } = new();
+
+        public override void OnStarting(Func<object, Task> callback, object state) => StartingCallbacks.Add((callback, state));
     }
 
     private sealed class FakeBody(FakeRequest request) : StreamResponseBodyFeature(new StartingStream(request))

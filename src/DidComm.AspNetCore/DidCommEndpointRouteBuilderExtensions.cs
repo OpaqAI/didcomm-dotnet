@@ -221,8 +221,9 @@ public static class DidCommEndpointRouteBuilderExtensions
     /// The dispatch carries a transport acknowledgement (<see cref="ProtocolContext.Acknowledged"/>):
     /// it completes once the response (the <c>202</c>, or the <c>200</c> carrying the returned message)
     /// has been committed (from <c>Response.OnCompleted</c>, or earlier for a forward's 202, below), and
-    /// is cancelled when the request is aborted first or when the response turns into the uniform 400
-    /// after the handler ran. A handler that must not act before the sender holds the response — the
+    /// is cancelled when the request is aborted first (not on a server that cannot abort one, below) or when
+    /// the response turns into the uniform 400 after the handler ran. A handler that must not act before
+    /// the sender holds the response — the
     /// mediator's <c>ForwardHandler</c>, whose processor and sink never run before the response is
     /// on the wire (FR-ROUTE-11) — waits on it; other handlers ignore it.
     /// </para>
@@ -240,7 +241,8 @@ public static class DidCommEndpointRouteBuilderExtensions
     /// place until the sink has finished with it, however long that takes.
     /// </para>
     /// <para>
-    /// <b>A forward dropped as <c>Dropped-Unacknowledged</c> never has a 202.</b> When the request is
+    /// <b>A forward dropped as <c>Dropped-Unacknowledged</c> never has a 202</b>, on a server that can abort
+    /// a request (for one that cannot, see below). When the request is
     /// cancelled (the client closes its connection, or a host's request timeout gives up on it) or the 10
     /// seconds run out, what counts is whether the server had started the response
     /// (<c>Response.HasStarted</c>). If it had not, the request is aborted instead of answered and the
@@ -249,6 +251,17 @@ public static class DidCommEndpointRouteBuilderExtensions
     /// the 202 after all and sends again is relayed twice. A 202 that fails to start (a callback or a wrapper of
     /// other middleware throws) is withdrawn in the same way, and the failure rethrown; on a server that
     /// reports it as started all the same (HTTP.sys, by its source), the forward is relayed.
+    /// </para>
+    /// <para>
+    /// <b>A server that cannot abort a request.</b> A server without an
+    /// <c>IHttpRequestLifetimeFeature</c> of its own (AWS Lambda's) gets ASP.NET Core's default one, whose
+    /// <c>Abort()</c> does nothing: the sender is answered whatever happened to its request. There a
+    /// cancelled request decides nothing, and the endpoint leaves the response to the server: when it has
+    /// ended, the forward is relayed if the response started as a 2xx, and dropped if not. A forward still
+    /// waiting at the 10 seconds is relayed then, unless an error was sent. If its sender gets an error after
+    /// that, or because a callback throws as the response starts, and sends again, it is relayed twice. A
+    /// lifetime feature of the server's own whose <c>Abort()</c> does nothing, or a wrapper around the default
+    /// one, is not recognised, and not supported.
     /// </para>
     /// <para>
     /// <b>A forward is not relayed before the server has started its 202.</b> Middleware may wrap the
@@ -341,7 +354,8 @@ public static class DidCommEndpointRouteBuilderExtensions
             // completes once the response has been committed to the connection — every path below
             // that reaches the handler returns 202, or the 200 carrying the returned message.
             // Cancelled when the request aborts before that, so a forward whose sender never received
-            // its 202 is not relayed. A response returned under a deadline (below) is completed by its
+            // its 202 is not relayed (a server that cannot abort still answers: there the answer decides).
+            // A response returned under a deadline (below) is completed by its
             // result, and the acknowledgement is decided when it has been handed to the transport;
             // if the deadline passes first (a client that does not read), the request is aborted and it
             // is decided then, so the response cannot keep what the handler reserved for it. Any

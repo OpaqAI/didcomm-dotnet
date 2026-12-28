@@ -15,9 +15,8 @@ namespace DidComm.AspNetCore;
 /// <para>
 /// <strong>Without a deadline</strong> (every response but the two below) <see cref="Acknowledged"/>
 /// completes from <c>Response.OnCompleted</c> and is cancelled when the request aborts first
-/// (<c>RequestAborted</c>) or when the endpoint turns the response into its uniform 400
-/// (<see cref="Cancel"/>): the behaviour of every registry-aware endpoint since the acknowledgement
-/// exists.
+/// (<c>RequestAborted</c>; not on a server that cannot abort, see below) or when the endpoint turns the
+/// response into its uniform 400 (<see cref="Cancel"/>).
 /// </para>
 /// <para>
 /// <strong>With a deadline</strong> (<see cref="WithDeadline"/>: the forward handler's 202, and the
@@ -57,10 +56,30 @@ namespace DidComm.AspNetCore;
 /// answered in the 202's place: the sender was told that its message was not taken, so the
 /// acknowledgement is cancelled.</description></item>
 /// </list>
-/// When the server ends the response, only its status is asked, because not every server reports a
-/// response as started that other middleware wrote (AWS Lambda's does not). The price is one more way to
-/// be relayed twice: HTTP.sys, by its source, runs the completion callbacks before it answers a failure,
+/// When the server ends the response, only its status is asked: on a server that did not report a response
+/// other middleware wrote as started, asking for that too would lose the forward. The price is one more way
+/// to be relayed twice: HTTP.sys, by its source, runs the completion callbacks before it answers a failure,
 /// so a 202 that middleware kept back and then failed to send still looks like one there.
+/// </para>
+/// <para>
+/// <strong>A server that cannot abort a request.</strong> All of this needs an <c>Abort()</c> that works.
+/// A server without an <c>IHttpRequestLifetimeFeature</c> of its own (AWS Lambda's) gets ASP.NET Core's
+/// default one, whose <c>Abort()</c> does nothing. Nothing can be withdrawn there: the sender is answered
+/// whatever was cancelled. So neither a cancelled request nor a failed write decides anything, the endpoint
+/// leaves the response to the server, and the acknowledgement is decided when the server has ended it, by the
+/// status it started with (<see cref="OnResponseStarting"/>): a 2xx acknowledges the inbound; anything else,
+/// or a response that never started, cancels it. A forward still waiting at the deadline is acknowledged,
+/// unless an error has started: its 202 can go out later, and dropping it could lose it. Its sender can
+/// still be answered with an error after that and send again, or because a callback throws after the status
+/// was read here as the response starts: then it is relayed twice. (When such a callback throws, Lambda's
+/// server never runs the completion callbacks of a response it does not stream, so the deadline decides, and
+/// an acknowledgement without a deadline stays open.)
+/// </para>
+/// <para>
+/// A server whose own <c>Abort()</c> does nothing is not recognised, nor is a wrapper around the default
+/// feature, and neither is supported. An <c>Abort()</c> that throws is noticed only then: if the forward was
+/// dropped while its handler ran, the result answers 500, but a host's endpoint filter could still answer
+/// 2xx in its place.
 /// </para>
 /// <para>
 /// Nothing else is asked, because nothing else can be trusted: other middleware can change the headers,
@@ -90,6 +109,11 @@ internal sealed class HttpResponseAcknowledgement
     // another thread, and it can be disposed while the server is still inside Abort (see TryAbort).
     private readonly IHttpResponseFeature _response;
     private readonly IHttpRequestLifetimeFeature _request;
+    // False on a server that brings no lifetime feature: HttpContext supplies ASP.NET Core's default one
+    // then, whose Abort() does nothing. The exact type, because a subclass can have an Abort() that works.
+    private readonly bool _canAbort;
+    // On a server that cannot abort: the status the response started with, and 0 before it starts.
+    private volatile int _startedWith;
     private readonly TaskCompletionSource _acknowledged = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly object _gate = new();
     private CancellationTokenRegistration _abortRegistration;
@@ -112,6 +136,7 @@ internal sealed class HttpResponseAcknowledgement
     {
         _response = response;
         _request = request;
+        _canAbort = request.GetType() != typeof(HttpRequestLifetimeFeature);
     }
 
     /// <summary>Completes once the response has been handed to the transport; cancelled when it never will be.</summary>
@@ -132,7 +157,21 @@ internal sealed class HttpResponseAcknowledgement
         acknowledgement._abortRegistration = requestAborted.Register(
             static state => ((HttpResponseAcknowledgement)state!).GiveUp(), acknowledgement);
         context.Response.OnCompleted(static state => ((HttpResponseAcknowledgement)state).OnResponseCompletedAsync(), acknowledgement);
+        if (!acknowledgement._canAbort)
+            context.Response.OnStarting(static state => ((HttpResponseAcknowledgement)state).OnResponseStarting(), acknowledgement);
         return acknowledgement;
+    }
+
+    /// <summary>
+    /// A server that cannot abort starts the response. Its status is read here because only here it is what
+    /// the sender gets. For a streamed response, AWS Lambda's server does not report the start, so the status can
+    /// still be changed after it was sent; and when the pipeline throws first, it sends an error of its own
+    /// and leaves the status as it was.
+    /// </summary>
+    private Task OnResponseStarting()
+    {
+        _startedWith = _response.StatusCode;
+        return Task.CompletedTask;
     }
 
     /// <summary>The response will not acknowledge the inbound (a client abort, or the uniform 400 after the handler ran).</summary>
@@ -173,7 +212,9 @@ internal sealed class HttpResponseAcknowledgement
             TryAbort(); // here, not in the result: a host's endpoint filter can put another in its place
         else
             Arm(time, dueTime > TimeSpan.Zero ? dueTime : TimeSpan.Zero);
-        return new HandedOverResult(this, response);
+        // A server that cannot abort sends the response itself, when everything after the endpoint has run:
+        // starting it here would only add ways to fail after the forward was acknowledged.
+        return _canAbort ? new HandedOverResult(this, response) : response;
     }
 
     // The timer is created outside the lock: a host's TimeProvider may run one that is due inside the call.
@@ -251,7 +292,11 @@ internal sealed class HttpResponseAcknowledgement
             return _aborting?.Task ?? Task.CompletedTask;
     }
 
-    /// <summary>The response is with the server: acknowledge the inbound, unless this is a forward whose sender was answered with an error.</summary>
+    /// <summary>
+    /// The response is with the server: acknowledge the inbound, unless this is a forward whose sender was
+    /// answered with an error. On a server that cannot abort, that holds for every handler, because no
+    /// cancelled request has cancelled the acknowledgement there.
+    /// </summary>
     private void Acknowledge()
     {
         ITimer? deadline;
@@ -260,7 +305,7 @@ internal sealed class HttpResponseAcknowledgement
             if (!_decided)
             {
                 _decided = true;
-                if (_acceptsForward && !AnswersSuccess)
+                if ((_acceptsForward || !_canAbort) && !AnswersSuccess)
                     _acknowledged.TrySetCanceled();
                 else
                     _acknowledged.TrySetResult();
@@ -275,10 +320,13 @@ internal sealed class HttpResponseAcknowledgement
     /// <summary>
     /// The request was cancelled (the client closed its connection, or the host gave up on the request), or
     /// writing its response failed: cancel the acknowledgement, and withdraw a forward's 202. If that can no
-    /// longer be withdrawn, how the write ends, or the deadline, decides.
+    /// longer be withdrawn, how the write ends, or the deadline, decides. On a server that cannot abort,
+    /// nothing can be withdrawn and the sender is still answered, so this decides nothing there.
     /// </summary>
     private void GiveUp()
     {
+        if (!_canAbort)
+            return;
         ITimer? deadline;
         TaskCompletionSource aborting;
         lock (_gate)
@@ -327,7 +375,8 @@ internal sealed class HttpResponseAcknowledgement
 
     /// <summary>
     /// Abort the request, and acknowledge a forward only if its 202 may reach the sender: it had started, or
-    /// did during the abort, or the server refused the abort. Call without the lock, after claiming the
+    /// did during the abort, or the server refused the abort, or it cannot abort and has not started the
+    /// response, whose status can still change. Call without the lock, after claiming the
     /// decision under it.
     /// </summary>
     /// <returns><c>true</c> when the request was aborted.</returns>
@@ -337,7 +386,8 @@ internal sealed class HttpResponseAcknowledgement
         if (_acceptsForward && AnswersSuccess && _response.HasStarted)
             _acknowledged.TrySetResult();
         var aborted = TryAbort();
-        if (_acceptsForward && AnswersSuccess && (!aborted || _response.HasStarted))
+        var stillOpen = !_canAbort && _startedWith == 0;
+        if (_acceptsForward && (stillOpen || (AnswersSuccess && (!aborted || _response.HasStarted))))
             _acknowledged.TrySetResult();
         else
             _acknowledged.TrySetCanceled();
@@ -345,16 +395,20 @@ internal sealed class HttpResponseAcknowledgement
         return aborted;
     }
 
-    // The status of the response, or, before it started, the one it would start with.
-    private bool AnswersSuccess => _response.StatusCode is >= 200 and < 300;
+    // The status of the response, or, before it started, the one it would start with. On a server that cannot
+    // abort, only the one it started with.
+    private bool AnswersSuccess => (_canAbort ? _response.StatusCode : _startedWith) is >= 200 and < 300;
 
     /// <summary>
     /// Abort the request. Some servers (the test server, HTTP.sys) cancel <c>RequestAborted</c> inside the
     /// call. Whatever waits on it then goes on inside the call, too: the request can be over, and its
     /// <c>HttpContext</c> disposed, when this returns.
     /// </summary>
+    /// <returns><c>false</c> when the server cannot abort or refused to: the response can still go out.</returns>
     private bool TryAbort()
     {
+        if (!_canAbort)
+            return false;
         _aborted = true; // first: a write that the abort ends must not be taken for a failure of its own
         try
         {
@@ -364,7 +418,7 @@ internal sealed class HttpResponseAcknowledgement
         catch (Exception)
         {
             _aborted = false;
-            return false; // the server refused: the response can still go out
+            return false;
         }
     }
 

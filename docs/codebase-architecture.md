@@ -703,7 +703,8 @@ Inbound forward:
    its connection while such callbacks ran cancelled it too, through `RequestAborted`. Neither can
    happen now: after the hand-over the abort registration is gone.
    **A `Dropped-Unacknowledged` forward never has a 202 (#151).** (The other drops do, by design: an
-   unknown `next`, for example.) A sender holding a 202 does not send again, so the
+   unknown `next`, for example.) This paragraph is about a server that can abort a request; the next is
+   about one that cannot. A sender holding a 202 does not send again, so the
    acknowledgement of a forward may be cancelled only when no 202 can reach its sender. When
    `RequestAborted` is cancelled (the client hung up, or a host's `UseRequestTimeouts` gave up on the
    request, which leaves the connection open) or the deadline passes, one question decides: had the
@@ -728,14 +729,32 @@ Inbound forward:
    It keeps its deadline then. When the request was cancelled before the handler returned, the endpoint
    aborts it as it makes its result, not when the result runs: a host's endpoint filter can answer with
    another one.
-   **Tolerated: relayed twice, never lost.** Where a server does not tell enough, the forward is relayed.
+   **A server that cannot abort a request (#151, review 3).** A server without an
+   `IHttpRequestLifetimeFeature` of its own gets ASP.NET Core's default one from `HttpContext`, whose
+   `Abort()` does nothing. AWS Lambda's is one (run on `Amazon.Lambda.AspNetCoreServer` 10.3.2, buffered
+   and streamed responses, not on a deployed function). `HttpResponseAcknowledgement` recognises it by the
+   exact type of the default feature. Nothing can be withdrawn there: the sender is answered whatever was
+   cancelled. So a cancelled request decides nothing, the endpoint leaves the response to the server
+   instead of completing it, and the acknowledgement is decided when the server has ended the response, by
+   the status it started with: a 2xx relays the forward, anything else drops it. That status is read in an
+   `OnStarting` callback, because Lambda's server never reports a streamed response as started (an exception
+   handler can still change its status after it was sent), and answers a pipeline that throws with an error
+   of its own, without setting the status. A forward still waiting at the deadline is relayed unless an
+   error has started, because its 202 can go out later. The acknowledgement of any other handler follows
+   the same status there. A server with a feature of its own whose `Abort()` does nothing, or a wrapper
+   around the default one, is not recognised, and not supported. An `Abort()` that throws is taken for a
+   refusal: the forward is relayed if its response is a 2xx, except one dropped while its handler ran. That
+   one's result answers 500, but a host's endpoint filter could still answer 2xx in its place.
+   **Tolerated: relayed twice, not lost.** Where a server does not tell enough, the forward is relayed.
    HTTP.sys (by its source; not run) and the test server report a response as started although an
    `OnStarting` callback threw, and HTTP.sys runs `OnCompleted` before it answers a failure, so a 202 that
    middleware kept back and failed to send still looks like one. Requiring `HasStarted` there would lose
-   forwards on servers that never report a response other middleware wrote as started (AWS Lambda's).
+   the forward on a server that does not report a response other middleware wrote as started.
    A 202 that middleware kept back and then sent on is acknowledged when the server ends the response; if
    a slow `OnCompleted` callback of other middleware holds that past the deadline, its connection is
-   aborted without need, and the forward still relayed.
+   aborted without need, and the forward still relayed. On a server that cannot abort, a forward is relayed
+   although its sender gets an error if that error comes after the deadline, or if another component's
+   `OnStarting` callback throws after the status was read. Not run: HTTP.sys, IIS in-process and HTTP/3.
    The deadline is
    `ForwardResponseDeadline`, 10 s from the handler's return, on the container's `TimeProvider`
    (`TimeProvider.System` when none is registered). An honest client takes the empty 202 at once,

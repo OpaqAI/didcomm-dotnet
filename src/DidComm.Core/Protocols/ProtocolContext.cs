@@ -38,7 +38,9 @@ public sealed record ProtocolContext(
     /// the <see cref="Routing.ForwardHandler"/> itself, acknowledges it once the server has taken it,
     /// and aborts the request when that takes longer than 10 seconds. It cancels only when that 202 can
     /// no longer be sent, or the sender was answered with an error in its place; one that has started may
-    /// be with its sender and counts as acknowledged. A
+    /// be with its sender and counts as acknowledged. On a server that cannot abort a request (AWS
+    /// Lambda's), the sender is answered even if its request was cancelled: there the status its response
+    /// started with decides, not the cancellation, for every handler. A
     /// handler that was waiting on it must drop the deferred work. Set by
     /// <see cref="ProtocolDispatcher.DispatchAsync(UnpackResult, DidCommClient?, DidCommOptions, Task, CancellationToken)"/>.
     /// </summary>

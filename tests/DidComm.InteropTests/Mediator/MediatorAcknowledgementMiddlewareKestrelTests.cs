@@ -12,7 +12,7 @@ using Xunit;
 namespace DidComm.InteropTests.Mediator;
 
 /// <summary>
-/// PR #151 reviews 1 and 2 (P1), on real Kestrel: a forward dropped as <c>Dropped-Unacknowledged</c> is
+/// PR #151 reviews 1 to 3 (P1), on real Kestrel: a forward dropped as <c>Dropped-Unacknowledged</c> is
 /// never paired with a 202 its sender can read, and none is relayed before the server has started its 202,
 /// whatever middleware does to the response in between. Other middleware can change the
 /// response's headers, replace its body, keep it back, and finish, fail or hold the call that completes it,
@@ -510,6 +510,120 @@ public sealed class MediatorAcknowledgementMiddlewareKestrelTests : IDisposable
         stored.Should().Be(accepted ? 1 : 0, "a sender that got no 202 sends again");
         if (then is Then.SendsItAfterTheDeadline)
             abortedEarly.Should().BeFalse("it has the whole 10 s");
+        await MediatorTestServer.WaitUntilAsync(() => time.ScheduledTimers == host.IdleTimers, "the 202's deadline is gone");
+    }
+
+    // ---- a server that cannot abort a request: the answer decides ---------------------------------
+
+    /// <summary>When the request is cancelled.</summary>
+    public enum Cancelled
+    {
+        Never,
+        AsTheHandlerReturned,
+        AfterTheEndpointMadeItsResult,
+    }
+
+    /// <summary>What the host's own code does with the response.</summary>
+    public enum HostCode
+    {
+        LeavesIt,
+        FilterAnswers202Itself,
+        FilterThrowsAndMiddlewareAnswers200,
+        CollectsItAndSendsIt,
+        CollectsItAndSendsItAfterTheDeadline,
+        CollectsItAndAnswers504,
+        ThrowsAfterTheEndpoint,
+        Answers503IfItHasNotStarted,
+    }
+
+    public static TheoryData<Cancelled, HostCode, bool> WithoutAnAbort()
+    {
+        var data = new TheoryData<Cancelled, HostCode, bool>();
+        foreach (var cancelled in Enum.GetValues<Cancelled>())
+        {
+            foreach (var code in Enum.GetValues<HostCode>())
+            {
+                data.Add(cancelled, code, false);
+                data.Add(cancelled, code, true);
+            }
+        }
+        return data;
+    }
+
+    /// <summary>
+    /// A server without a lifetime feature of its own (AWS Lambda's) gets ASP.NET Core's default one, whose
+    /// <c>Abort()</c> does nothing, so no response can be withdrawn. Here that feature takes the place of
+    /// Kestrel's.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(WithoutAnAbort))]
+    public async Task On_a_server_that_cannot_abort_a_forward_is_relayed_if_and_only_if_its_sender_is_answered_2xx(Cancelled cancelled, HostCode code, bool http2)
+    {
+        var time = new QaManualTimeProvider();
+        using var timeout = new CancellationTokenSource();
+        await using var host = await DeadlineKestrelMediator.StartAsync(time, http2, async (invocation, next) =>
+        {
+            var result = await next(invocation);
+            if (cancelled is Cancelled.AfterTheEndpointMadeItsResult)
+                timeout.Cancel();
+            return code switch
+            {
+                HostCode.FilterAnswers202Itself => Results.StatusCode(StatusCodes.Status202Accepted),
+                HostCode.FilterThrowsAndMiddlewareAnswers200 => throw new InvalidOperationException("a host's filter"),
+                _ => result,
+            };
+        });
+        host.RunNextPostThrough(async (context, next) =>
+        {
+            context.Features.Set<IHttpRequestLifetimeFeature>(new HttpRequestLifetimeFeature { RequestAborted = timeout.Token });
+            if (cancelled is Cancelled.AsTheHandlerReturned)
+                context.RequestServices = new ServicesWithALogHook(context.RequestServices, timeout.Cancel);
+            var body = context.Response.Body;
+            var collected = new MemoryStream();
+            var collects = code is HostCode.CollectsItAndSendsIt or HostCode.CollectsItAndSendsItAfterTheDeadline or HostCode.CollectsItAndAnswers504;
+            if (collects)
+                context.Response.Body = collected;
+            try
+            {
+                await next(context);
+            }
+            catch (InvalidOperationException) when (code is HostCode.FilterThrowsAndMiddlewareAnswers200)
+            {
+                context.Response.StatusCode = StatusCodes.Status200OK;
+            }
+            if (code is HostCode.ThrowsAfterTheEndpoint)
+                throw new IOException("other middleware");
+            if (code is HostCode.Answers503IfItHasNotStarted && !context.Response.HasStarted)
+                context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            if (!collects)
+                return;
+            context.Response.Body = body;
+            if (code is HostCode.CollectsItAndAnswers504)
+            {
+                context.Response.Clear();
+                context.Response.StatusCode = StatusCodes.Status504GatewayTimeout;
+                return;
+            }
+            if (code is HostCode.CollectsItAndSendsItAfterTheDeadline)
+                time.Advance(DidCommEndpointRouteBuilderExtensions.ForwardResponseDeadline);
+            collected.Position = 0;
+            await collected.CopyToAsync(body);
+        });
+
+        var (status, outcomes, stored) = await PostForwardAsync(host);
+
+        timeout.IsCancellationRequested.Should().Be(cancelled is not Cancelled.Never, "precondition: the request was cancelled when the case says so");
+        status.Should().Be(code switch
+        {
+            HostCode.FilterThrowsAndMiddlewareAnswers200 => HttpStatusCode.OK,
+            HostCode.CollectsItAndAnswers504 => HttpStatusCode.GatewayTimeout,
+            HostCode.ThrowsAfterTheEndpoint => HttpStatusCode.InternalServerError,
+            HostCode.Answers503IfItHasNotStarted => HttpStatusCode.ServiceUnavailable,
+            _ => HttpStatusCode.Accepted,
+        });
+        var accepted = status is HttpStatusCode.OK or HttpStatusCode.Accepted;
+        outcomes.Should().Equal(accepted ? ForwardOutcomes.Queued : ForwardOutcomes.DroppedUnacknowledged);
+        stored.Should().Be(accepted ? 1 : 0, "a sender sends again unless it was answered 2xx");
         await MediatorTestServer.WaitUntilAsync(() => time.ScheduledTimers == host.IdleTimers, "the 202's deadline is gone");
     }
 

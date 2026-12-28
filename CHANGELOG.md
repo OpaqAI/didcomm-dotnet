@@ -303,7 +303,18 @@ looked up again.
   thing: whether the server had started the response. If it had not, the connection is closed without a
   `202` and the forward is dropped, so the sender knows to send again. If it had, the sender may have
   its `202`, so the forward is relayed. A sender that did not get its `202` after all and sends again
-  is relayed twice.
+  is relayed twice. This needs a server that can close a connection (abort a request); the next point
+  is about those that cannot.
+- **Servers that cannot abort a request.** AWS Lambda's ASP.NET Core server cannot: the call does nothing
+  there, so the sender is answered whatever happened to its request. A forward whose request was
+  cancelled used to be dropped although its sender got the `202`. On such a server a cancelled request now
+  decides nothing: the server sends the response, and the forward is relayed if it started as a `2xx`, and
+  dropped if not. A forward that is still waiting after 10 seconds is relayed then. If its sender gets an
+  error after that, or because a callback throws as the response starts, and sends again, it is relayed
+  twice. The acknowledgement other handlers can wait on (`ProtocolContext.Acknowledged`) follows the same
+  status there. The endpoint recognises such a server by ASP.NET Core's default
+  `IHttpRequestLifetimeFeature`. A feature of its own whose `Abort()` does nothing, or a wrapper around the
+  default one, is not recognised, and not supported.
 - **Not relayed too early, either.** Middleware can collect the whole response and send it later. The
   forward used to be relayed as soon as such middleware had the `202`. If the sender then got an error
   instead, from a request timeout for example, and sent again, its message was relayed twice. Now the
