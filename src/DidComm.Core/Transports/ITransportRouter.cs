@@ -17,5 +17,11 @@ public interface ITransportRouter
     /// </summary>
     /// <param name="request">The packed envelope + destination URI + media type.</param>
     /// <param name="ct">Cancellation token.</param>
+    /// <exception cref="Exceptions.TransportException">
+    /// No registered transport accepts the endpoint's scheme, or the transport's send failed (a failed
+    /// connection, no answer in time and an open circuit breaker included; see
+    /// <see cref="IDidCommTransport.SendAsync"/>).
+    /// </exception>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled.</exception>
     Task<TransportResult> SendAsync(TransportRequest request, CancellationToken ct);
 }

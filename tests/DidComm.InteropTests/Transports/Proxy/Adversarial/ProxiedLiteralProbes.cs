@@ -138,7 +138,8 @@ public sealed class ProxiedLiteralProbes(ITestOutputHelper output)
         var tunnel = await Http.SendExpectingFailureAsync(transport, $"https://{Http.PublicHost}/inbox");
 
         forwarded.Accepted.Should().BeTrue();
-        tunnel.Should().BeOfType<HttpRequestException>(Http.Describe(tunnel))
+        tunnel.Should().BeOfType<TransportException>(Http.Describe(tunnel))
+            .Which.InnerException.Should().BeOfType<HttpRequestException>(Http.Describe(tunnel))
             .Which.HttpRequestError.Should().Be(HttpRequestError.ProxyTunnelError, "the proxy itself refused the tunnel");
         proxy.Requests.Should().Equal($"POST http://{Http.PublicHost}/inbox HTTP/1.1", $"CONNECT {Http.PublicHost}:443 HTTP/1.1");
     }

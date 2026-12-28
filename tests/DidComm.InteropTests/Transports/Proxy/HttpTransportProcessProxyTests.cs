@@ -63,8 +63,9 @@ public sealed class HttpTransportProcessProxyTests
 /// <summary>
 /// FR-TRN-13: a direct connection that fails (refused, or a name that does not resolve) says that
 /// the transport connects directly and names <c>HttpTransportOptions.TrustedProxy</c>, without
-/// changing how the failure is classified: the inner <see cref="SocketException"/> keeps its error
-/// code and <see cref="HttpRequestException.HttpRequestError"/> is what it was before the change.
+/// changing how the failure is classified: the send fails with a <see cref="TransportException"/>, the
+/// <see cref="HttpRequestException"/> inside it keeps its <see cref="HttpRequestException.HttpRequestError"/>
+/// and the inner <see cref="SocketException"/> its error code.
 /// </summary>
 /// <remarks>
 /// The hint assertions come last: on the code before the change these tests fail only there,
@@ -84,7 +85,7 @@ public sealed class HttpTransportDirectHintTests
 
         var thrown = await HttpTransportHarness.SendExpectingFailureAsync(transport, $"http://127.0.0.1:{port}/inbox");
 
-        var http = thrown.Should().BeOfType<HttpRequestException>().Which;
+        var http = thrown.Should().BeOfType<TransportException>().Which.InnerException.Should().BeOfType<HttpRequestException>().Which;
         http.HttpRequestError.Should().Be(HttpRequestError.ConnectionError);
         var socket = HttpTransportHarness.Chain(thrown).OfType<SocketException>().Should().ContainSingle().Which;
         socket.SocketErrorCode.Should().Be(SocketError.ConnectionRefused);
@@ -103,7 +104,7 @@ public sealed class HttpTransportDirectHintTests
 
         var thrown = await HttpTransportHarness.SendExpectingFailureAsync(transport, "http://didcomm-qa-no-such-host.invalid/inbox");
 
-        var http = thrown.Should().BeOfType<HttpRequestException>().Which;
+        var http = thrown.Should().BeOfType<TransportException>().Which.InnerException.Should().BeOfType<HttpRequestException>().Which;
         http.HttpRequestError.Should().Be(HttpRequestError.NameResolutionError);
         var socket = HttpTransportHarness.Chain(thrown).OfType<SocketException>().Should().ContainSingle().Which;
         socket.SocketErrorCode.Should().Be(SocketError.HostNotFound);

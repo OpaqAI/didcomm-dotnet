@@ -334,15 +334,13 @@ public static class Program
                             CancellationToken.None);
                         narrator.Note("UNEXPECTED: the transport connected to a loopback address under the default policy.");
                     }
-                    catch (Exception ex) when (ex is TransportException || ex.InnerException is TransportException)
+                    catch (TransportException ex)
                     {
-                        // The HTTP client reports a refused connection as HttpRequestException,
-                        // with the guard's TransportException inside.
-                        var refusal = ex as TransportException ?? (TransportException)ex.InnerException!;
+                        // The same type as above: a send that fails is always a TransportException.
                         narrator.Step("The transport's own connection check refused it too:");
                         // As above: the message names the host and port, so a production log
                         // records the exception type only.
-                        narrator.Note(refusal.Message);
+                        narrator.Note(ex.Message);
                     }
                 }
 

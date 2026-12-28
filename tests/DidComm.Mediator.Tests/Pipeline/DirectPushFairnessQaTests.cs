@@ -23,8 +23,10 @@ public sealed class DirectPushFairnessQaTests
     // ---- QA-110-1 (QA2-1 in the plan): a stall the transport gives up on before the deadline -------
 
     // The host's HTTP transport times a request out after HttpTransportOptions.RequestTimeout (Polly's
-    // timeout strategy, TimeoutRejectedException), and the named client after its own
-    // HttpClient.Timeout. Before the fix a stall such a timeout ended counted as "not delivered", the
+    // timeout strategy), and the named client after its own HttpClient.Timeout. Either reaches the
+    // sender as a TransportException with no status and the timeout's own exception inside; the fake
+    // here throws that inner exception itself, and what ends the push does not depend on its type.
+    // Before the fix a stall such a timeout ended counted as "not delivered", the
     // operation went on to the grant's next message, and no pause ever started, so each queued
     // message got a stalled POST of its own. Now any direct push that does not deliver ends the run
     // and pauses that recipient's direct pushes, whatever ended it: a timeout shorter than the push

@@ -1,10 +1,13 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Runtime.ExceptionServices;
 using DidComm.Exceptions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Polly;
+using Polly.CircuitBreaker;
+using Polly.Timeout;
 
 namespace DidComm.Transports.Http;
 
@@ -38,12 +41,19 @@ namespace DidComm.Transports.Http;
 /// response body is never read.
 /// </para>
 /// <para>
-/// Its own log lines carry the scheme and the status, never the endpoint URI: an endpoint can be a
-/// secret (a capability URL) or identify a recipient. The <see cref="IHttpClientFactory"/> request
+/// A send that fails without an HTTP answer (the circuit breaker is open, no answer came in time, the
+/// connection failed, the host's own handler threw) is a <see cref="TransportException"/> too, with no
+/// <see cref="TransportException.HttpStatusCode"/> and the original exception as its
+/// <see cref="Exception.InnerException"/>.
+/// </para>
+/// <para>
+/// Its own log lines carry the scheme and the status, or the type of the exception that ended the send,
+/// never the endpoint URI: an endpoint can be a secret (a capability URL) or identify a recipient.
+/// The <see cref="IHttpClientFactory"/> request
 /// logging of the framework (categories <c>System.Net.Http.HttpClient.*</c>) writes the full URI at
 /// Information; filter those categories where endpoints must not reach the logs. A
-/// <see cref="TransportException"/>'s message names the endpoint, so log such an exception by its
-/// type.
+/// <see cref="TransportException"/>'s message, or that of the exception inside it, can name the
+/// endpoint, so log such an exception by its type.
 /// </para>
 /// </remarks>
 /// <example>
@@ -129,6 +139,17 @@ public sealed class HttpDidCommTransport : IDidCommTransport
     }
 
     /// <inheritdoc />
+    /// <exception cref="TransportException">
+    /// The send failed. With an <see cref="TransportException.HttpStatusCode"/>: the endpoint answered,
+    /// and not with a 2xx (a redirect that is not followed included). Without one: the endpoint's scheme
+    /// is not allowed; the outbound guard refused the destination (the guard's own exception); or the
+    /// request got no answer, because the circuit breaker is open, no answer came in time, the
+    /// connection failed or a handler of the host threw. In that last case the original exception is the
+    /// <see cref="Exception.InnerException"/>.
+    /// </exception>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled. Whatever else the send failed with at that point is the <see cref="Exception.InnerException"/>.</exception>
+    /// <exception cref="FormatException"><see cref="TransportRequest.MediaType"/> is not a media type; nothing was sent.</exception>
+    /// <exception cref="ObjectDisposedException">The container the transport's HTTP client comes from is disposed.</exception>
     public async Task<TransportResult> SendAsync(TransportRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -141,6 +162,10 @@ public sealed class HttpDidCommTransport : IDidCommTransport
                 httpStatusCode: null,
                 scheme: request.Endpoint.Scheme);
         }
+
+        // The media type is the caller's own argument: one that does not parse is a FormatException
+        // here, not a failed send.
+        _ = MediaTypeHeaderValue.Parse(request.MediaType);
 
         var httpClient = _httpClientFactory.CreateClient(HttpClientName);
         var currentUri = request.Endpoint;
@@ -156,13 +181,25 @@ public sealed class HttpDidCommTransport : IDidCommTransport
             // refuses to re-send the same instance, so the retry loop would otherwise fail
             // on the second attempt with "request has already been sent".
             var uriForCallback = currentUri;
-            var response = await _pipeline
-                .ExecuteAsync(async token =>
-                {
-                    var httpRequest = BuildRequest(uriForCallback, request);
-                    return await httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
-                }, ct)
-                .ConfigureAwait(false);
+            HttpResponseMessage response;
+            try
+            {
+                response = await _pipeline
+                    .ExecuteAsync(async token =>
+                    {
+                        var httpRequest = BuildRequest(uriForCallback, request);
+                        return await httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+                    }, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (FailureForCaller(ex, currentUri.Scheme, ct) is { } failure)
+            {
+                LogFailed(currentUri.Scheme, ex, failure);
+                // Not "throw failure": the guard's refusal keeps the trace of where it was made. The
+                // "throw" after it is never reached; the compiler asks for it.
+                ExceptionDispatchInfo.Throw(failure);
+                throw;
+            }
 
             try
             {
@@ -173,11 +210,12 @@ public sealed class HttpDidCommTransport : IDidCommTransport
                 // FR-TRN-06: only the 307 (Temporary Redirect) is followed. 308 Permanent Redirect
                 // and 301 Moved Permanently are explicitly refused — endpoint discovery happens at
                 // the DID-resolution layer, not at HTTP redirect time.
-                if (response.StatusCode == HttpStatusCode.TemporaryRedirect && response.Headers.Location is not null)
+                // The peer writes the Location: one that gives no usable URI is refused below.
+                if (response.StatusCode == HttpStatusCode.TemporaryRedirect
+                    && response.Headers.Location is { } location
+                    && Uri.TryCreate(currentUri, location, out var next))
                 {
-                    currentUri = response.Headers.Location.IsAbsoluteUri
-                        ? response.Headers.Location
-                        : new Uri(currentUri, response.Headers.Location);
+                    currentUri = next;
                     if (!CanHandle(currentUri))
                     {
                         throw new TransportException(
@@ -206,6 +244,74 @@ public sealed class HttpDidCommTransport : IDidCommTransport
             $"HTTP send exceeded {_options.MaxRedirectHops} redirect hops starting from '{request.Endpoint}'.",
             httpStatusCode: 307,
             scheme: request.Endpoint.Scheme);
+    }
+
+    /// <summary>
+    /// What the caller of a send gets for an exception that left the resilience pipeline, or
+    /// <c>null</c> when it gets that exception as it is. The messages are fixed text: they name no
+    /// endpoint and repeat nothing of <paramref name="ex"/>.
+    /// </summary>
+    /// <param name="ex">The exception that left the pipeline.</param>
+    /// <param name="scheme">The scheme of the hop that failed.</param>
+    /// <param name="ct">The caller's cancellation token.</param>
+    private static Exception? FailureForCaller(Exception ex, string scheme, CancellationToken ct)
+    {
+        // First, and by the token: a handler may report the caller's cancellation as a failure of its own.
+        if (ct.IsCancellationRequested)
+            return ex is OperationCanceledException ? null : new OperationCanceledException("The HTTP send was cancelled.", ex, ct);
+
+        // An ObjectDisposedException says the container is gone, not that this send failed.
+        if (ex is TransportException or ObjectDisposedException)
+            return null;
+
+        // The guard's refusal at connect time arrives inside an HttpRequestException. It is looked for
+        // nowhere else: an open breaker carries its last failure, which can be about another host. One
+        // with a status is not the guard's.
+        if (ex is HttpRequestException)
+        {
+            for (var inner = ex.InnerException; inner is not null; inner = inner.InnerException)
+            {
+                if (inner is TransportException { HttpStatusCode: null } refusal)
+                    return refusal;
+            }
+        }
+
+        var message = ex switch
+        {
+            // Not "nothing was sent": this send's own attempts may have opened the breaker.
+            BrokenCircuitException => "The HTTP send failed: the circuit breaker is open after repeated failures. Try again later.",
+            TimeoutRejectedException or OperationCanceledException => "The HTTP send failed: no answer arrived in time.",
+            HttpRequestException http => $"The HTTP send failed ({http.HttpRequestError}). The inner exception says why.",
+            _ => "The HTTP send failed. The inner exception says why.",
+        };
+        // Never a status, even when an HttpRequestException has one: HttpStatusCode is what the
+        // endpoint answered, and a host's handler may report another server's answer that way.
+        return new TransportException(message, ex, httpStatusCode: null, scheme: scheme);
+    }
+
+    /// <summary>
+    /// One Debug line for a send that failed without an HTTP answer: the scheme and an exception type,
+    /// never the endpoint or a message. Nothing for a cancelled send. A throwing logging provider
+    /// changes nothing.
+    /// </summary>
+    /// <param name="scheme">The scheme of the hop that failed.</param>
+    /// <param name="original">The exception that left the pipeline.</param>
+    /// <param name="failure">What the caller gets for it.</param>
+    private void LogFailed(string scheme, Exception original, Exception failure)
+    {
+        if (failure is OperationCanceledException)
+            return;
+        // The original's type, since every wrapped failure has the same one. The guard's refusal is not
+        // wrapped, and says more than the HttpRequestException it came in.
+        var logged = ReferenceEquals(failure.InnerException, original) ? original : failure;
+        try
+        {
+            _logger.LogDebug("HttpDidCommTransport POST over {Scheme} failed: {ExceptionType}", scheme, logged.GetType().Name);
+        }
+        catch
+        {
+            // Logging providers are host code; they must not change the send's outcome.
+        }
     }
 
     /// <summary>

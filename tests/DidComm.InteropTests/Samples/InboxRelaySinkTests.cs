@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using AwesomeAssertions;
 using DidComm.AspNetCore;
+using DidComm.Exceptions;
 using DidComm.Extensions.DependencyInjection;
 using DidComm.Facade;
 using DidComm.Jose;
@@ -67,7 +68,7 @@ public sealed class InboxRelaySinkTests
     }
 
     [Fact]
-    public async Task A_refused_connection_is_recorded_Failed_and_rethrown_whatever_its_exception_type()
+    public async Task A_refused_connection_is_recorded_Failed_and_rethrown_as_a_TransportException()
     {
         await using var relay = BuildRelay();
         var sink = new InboxRelaySink(relay.Client);
@@ -75,13 +76,10 @@ public sealed class InboxRelaySinkTests
 
         var act = () => sink.AcceptAsync(Forward(), relay.Context(), CancellationToken.None).WaitAsync(HangGuard);
 
-        // Today the HTTP transport reports a refused connection as HttpRequestException, not
-        // TransportException (HttpTransportConnectFailureContractTests): the sink records it anyway.
-        var thrown = (await act.Should().ThrowAsync<Exception>()).Which;
-        thrown.Should().NotBeOfType<TimeoutException>();
+        await act.Should().ThrowExactlyAsync<TransportException>();
         sink.Records.TryRead(out var record).Should().BeTrue();
         record!.Outcome.Should().Be(RelayOutcome.Failed);
-        record.Error.Should().Be(thrown.GetType().Name);
+        record.Error.Should().Be(nameof(TransportException));
     }
 
     [Fact]

@@ -28,7 +28,8 @@ internal interface IDirectPushSender
     /// <param name="ct">The push's deadline.</param>
     /// <returns>What the endpoint answered at the end of the chain; see <see cref="DirectSendResult"/>.</returns>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled.</exception>
-    /// <exception cref="Exception">Any other fault (no answer, a timeout, a refused connection): the attempt is spent and the message stays for pickup.</exception>
+    /// <exception cref="DidComm.Exceptions.TransportException">No answer came (a timeout, a refused or dropped connection, a refusal of the outbound guard), so it has no HTTP status: the attempt is spent and the message stays for pickup.</exception>
+    /// <exception cref="Exception">Any other fault: the same.</exception>
     Task<DirectSendResult> SendAsync(Uri endpoint, ReadOnlyMemory<byte> payload, CancellationToken ct);
 }
 

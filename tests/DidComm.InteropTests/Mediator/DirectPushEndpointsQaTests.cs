@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using AwesomeAssertions;
+using DidComm.Exceptions;
 using DidComm.Extensions.DependencyInjection;
 using DidComm.Facade;
 using DidComm.InteropTests.Transports.Proxy;
@@ -158,7 +159,8 @@ public sealed class DirectPushEndpointsQaTests
         var blocked = await Record.ExceptionAsync(() => HostEgress.SendAsync(world.Mediator, landing.At("/own")));
 
         own.Should().NotBeNull();
-        blocked.Should().BeOfType<BrokenCircuitException>("the host's own breaker opens on the host's own failures");
+        blocked.Should().BeOfType<TransportException>()
+            .Which.InnerException.Should().BeOfType<BrokenCircuitException>("the host's own breaker opens on the host's own failures");
         landing.Posts.Should().Be(0);
     }
 

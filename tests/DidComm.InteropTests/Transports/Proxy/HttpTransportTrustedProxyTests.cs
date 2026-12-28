@@ -70,7 +70,8 @@ public sealed class HttpTransportTrustedProxyTests
         await standIn.WaitForRequestsAsync(1, HangGuard);
 
         standIn.Requests.Should().Equal($"CONNECT {PublicHost}:443 HTTP/1.1");
-        thrown.Should().BeOfType<HttpRequestException>(Describe(thrown))
+        thrown.Should().BeOfType<TransportException>(Describe(thrown))
+            .Which.InnerException.Should().BeOfType<HttpRequestException>(Describe(thrown))
             .Which.HttpRequestError.Should().Be(HttpRequestError.ProxyTunnelError);
     }
 
@@ -486,7 +487,8 @@ public sealed class HttpTransportTrustedProxyTests
 
         var thrown = await SendExpectingFailureAsync(transport, $"http://{PublicHost}/inbox");
 
-        thrown.Should().BeOfType<HttpRequestException>(Describe(thrown));
+        thrown.Should().BeOfType<TransportException>(Describe(thrown))
+            .Which.InnerException.Should().BeOfType<HttpRequestException>(Describe(thrown));
         Chain(thrown).OfType<SocketException>().Should().ContainSingle(Describe(thrown))
             .Which.SocketErrorCode.Should().Be(SocketError.ConnectionRefused, "the proxy was dialled, and refused");
         Describe(thrown).Should().NotContain("TrustedProxy").And.NotContain("connects directly");

@@ -83,10 +83,13 @@ public sealed class DirectPushEgressTests
 
         var caught = await Record.ExceptionAsync(() => host.PushAsync(endpoint));
 
+        // No status: nothing the sender could read as an answer of the recipient's endpoint.
+        var failure = caught.Should().BeOfType<TransportException>().Which;
+        failure.HttpStatusCode.Should().BeNull();
         if (fault == "connection")
-            caught.Should().BeOfType<HttpRequestException>();
+            failure.InnerException.Should().BeOfType<HttpRequestException>();
         else
-            caught.Should().BeOfType<TimeoutRejectedException>();
+            failure.InnerException.Should().BeOfType<TimeoutRejectedException>();
         endpoints.Posts.Should().ContainSingle("one attempt, never retried");
         host.AssertNoWireValuesLogged([endpoint, Failing, .. DirectPushHost.Messages(caught!)]);
     }
@@ -551,7 +554,8 @@ public sealed class DirectPushHandlerLifetimeTests
 
         var caught = await Record.ExceptionAsync(() => host.PushAsync("https://203.0.113.11/inbox"));
 
-        caught.Should().BeAssignableTo<OperationCanceledException>("the client's 200 ms timeout ended the stall")
+        caught.Should().BeOfType<TransportException>()
+            .Which.InnerException.Should().BeAssignableTo<OperationCanceledException>("the client's 200 ms timeout ended the stall")
             .Which.InnerException.Should().BeOfType<TimeoutException>();
         stalled.Posts.Should().ContainSingle();
     }

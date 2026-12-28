@@ -1,4 +1,5 @@
 using System.Net.Http;
+using DidComm.Exceptions;
 using DidComm.Extensions.DependencyInjection;
 using DidComm.Facade;
 using DidComm.TestSupport;
@@ -51,11 +52,13 @@ public sealed class HttpTransportPolicyInheritanceTests
         var request = new TransportRequest(
             new Uri("http://localhost:9/"), new byte[] { 1 }, "application/didcomm-encrypted+json");
 
-        // The HTTP transport propagates connect-time failures as HttpRequestException (it does not rewrap
-        // them; the SSRF guard's TransportException, when it fires, is the inner exception). Here the guard
-        // does NOT fire — the connect proceeds and is refused — so the chain must not mention SSRF.
+        // The HTTP transport reports a connection failure as a TransportException with the
+        // HttpRequestException inside (the SSRF guard's refusal, when it fires, is the guard's own
+        // TransportException instead). Here the guard does NOT fire — the connect proceeds and is
+        // refused — so the chain must not mention SSRF.
         var ex = (await ((Func<Task>)(() => transport.SendAsync(request, default)))
-            .Should().ThrowAsync<HttpRequestException>()).Which;
+            .Should().ThrowAsync<TransportException>()).Which;
+        ex.InnerException.Should().BeOfType<HttpRequestException>();
         FlattenMessages(ex).Should().NotContain("private or reserved",
             "the permissive core policy was inherited, so localhost is not SSRF-blocked at connect time");
     }
@@ -87,7 +90,7 @@ public sealed class HttpTransportPolicyInheritanceTests
             new Uri("http://localhost:9/"), new byte[] { 1 }, "application/didcomm-encrypted+json");
 
         var ex = (await ((Func<Task>)(() => transport.SendAsync(request, default)))
-            .Should().ThrowAsync<HttpRequestException>()).Which;
+            .Should().ThrowAsync<TransportException>()).Which;
         FlattenMessages(ex).Should().Contain("private or reserved",
             "no policy was configured anywhere, so the default blocking policy refuses loopback");
     }
@@ -129,7 +132,7 @@ public sealed class HttpTransportPolicyInheritanceTests
                 new Uri($"http://{host}:{port}/inbox"), new byte[] { 1 }, "application/didcomm-encrypted+json");
 
             var ex = (await ((Func<Task>)(() => transport.SendAsync(request, default)))
-                .Should().ThrowAsync<HttpRequestException>()).Which;
+                .Should().ThrowAsync<TransportException>()).Which;
 
             FlattenMessages(ex).Should().Contain("private or reserved", host);
             listener.Pending().Should().BeFalse("no connection reached the loopback listener ({0})", host);
@@ -140,9 +143,9 @@ public sealed class HttpTransportPolicyInheritanceTests
         }
     }
 
-    // Walk the InnerException chain into one string: when the SSRF guard fires, its TransportException is
-    // wrapped by HttpRequestException (and a SocketException sits below a plain connect-refused), so assert
-    // against the whole chain rather than any single layer's message.
+    // Walk the InnerException chain into one string: a refused connection is a TransportException over an
+    // HttpRequestException over a SocketException, so assert against the whole chain rather than any
+    // single layer's message.
     private static string FlattenMessages(Exception ex)
     {
         var sb = new System.Text.StringBuilder();

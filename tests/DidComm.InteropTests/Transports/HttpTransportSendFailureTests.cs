@@ -1,0 +1,418 @@
+using System.Net;
+using System.Net.Http;
+using AwesomeAssertions;
+using DidComm.Exceptions;
+using DidComm.Facade;
+using DidComm.Messages;
+using DidComm.Transports;
+using DidComm.Transports.Http;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Polly.CircuitBreaker;
+using Polly.Timeout;
+using Xunit;
+using static DidComm.InteropTests.Transports.Proxy.HttpTransportHarness;
+
+namespace DidComm.InteropTests.Transports;
+
+/// <summary>
+/// What a caller of <see cref="HttpDidCommTransport"/> gets when a send fails without an HTTP answer
+/// (#132, FR-TRN-08): one documented type, <see cref="TransportException"/>, with no
+/// <see cref="TransportException.HttpStatusCode"/> and the original exception inside, whether the
+/// circuit breaker is open, no answer came in time, the connection failed or the host's own handler
+/// threw. The outbound guard's refusal is the guard's own exception, and the caller's cancellation is
+/// always an <see cref="OperationCanceledException"/>.
+/// </summary>
+/// <remarks>
+/// The transport is built the way a host builds it (<c>UseHttpTransport</c>). Most cases replace the
+/// named client's primary handler with <see cref="Peer"/>, so there is no network; the guard's refusal
+/// runs on the real handler.
+/// </remarks>
+public sealed class HttpTransportSendFailureTests
+{
+    // The path stands for a capability URL: neither it nor the host may reach a message or a log line.
+    private const string Endpoint = "https://agents.example/inbox/capability-7f3a9c";
+    private const string OriginalText = "original text about " + Endpoint;
+
+    // ----- every failure without an answer is a TransportException -------------------------------
+
+    [Theory]
+    [InlineData(false)] // two earlier sends failed and opened it
+    [InlineData(true)]  // the send's own retries open it
+    public async Task An_open_circuit_breaker_is_a_TransportException(bool openedByThisSend)
+    {
+        var peer = new Peer((_, _) => Answer(HttpStatusCode.ServiceUnavailable));
+        await using var sp = BuildWith(peer, o =>
+        {
+            o.CircuitBreakerFailureThreshold = 2;
+            o.MaxRetryAttempts = openedByThisSend ? 3 : 0;
+        });
+        for (var i = 0; !openedByThisSend && i < 2; i++)
+            (await FailureAsync(sp)).Should().BeOfType<TransportException>().Which.HttpStatusCode.Should().Be(503);
+
+        var thrown = await FailureAsync(sp);
+
+        ShouldWrap(thrown).Should().BeOfType<BrokenCircuitException>();
+        peer.Posts.Should().Be(2, "the breaker opens at the second failure and lets no further request out");
+    }
+
+    [Theory]
+    [InlineData(nameof(HttpTransportOptions.RequestTimeout))]
+    [InlineData(nameof(HttpClient.Timeout))]
+    public async Task No_answer_in_time_is_a_TransportException(string limit)
+    {
+        var peer = new Peer(async (_, ct) =>
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return new HttpResponseMessage(HttpStatusCode.Accepted);
+        });
+        var shortLimit = TimeSpan.FromMilliseconds(100);
+        await using var sp = BuildWith(
+            peer,
+            o => o.RequestTimeout = limit == nameof(HttpTransportOptions.RequestTimeout) ? shortLimit : HangGuard,
+            s => s.AddHttpClient(HttpDidCommTransport.HttpClientName)
+                .ConfigureHttpClient(c => c.Timeout = limit == nameof(HttpClient.Timeout) ? shortLimit : HangGuard));
+
+        var thrown = await FailureAsync(sp);
+
+        var original = ShouldWrap(thrown);
+        if (limit == nameof(HttpTransportOptions.RequestTimeout))
+            original.Should().BeOfType<TimeoutRejectedException>();
+        else
+            original.Should().BeOfType<TaskCanceledException>().Which.InnerException.Should().BeOfType<TimeoutException>();
+    }
+
+    [Theory]
+    [InlineData(nameof(IOException))]
+    [InlineData(nameof(InvalidOperationException))]
+    [InlineData(nameof(OperationCanceledException))] // of the handler's own making: the caller cancelled nothing
+    [InlineData(nameof(IsolatedCircuitException))]   // from a breaker of the host's own
+    [InlineData(nameof(HttpRequestException))]
+    public async Task Whatever_a_hosts_own_handler_throws_is_a_TransportException(string kind)
+    {
+        var fault = Fault(kind);
+        await using var sp = BuildWith(new Peer((_, _) => throw fault));
+
+        var thrown = await FailureAsync(sp);
+
+        ShouldWrap(thrown).Should().BeSameAs(fault);
+    }
+
+    [Theory]
+    [InlineData(nameof(TransportException))]
+    [InlineData(nameof(ObjectDisposedException))] // the container is gone: not a failed send
+    public async Task A_TransportException_and_an_ObjectDisposedException_reach_the_caller_as_they_are(string kind)
+    {
+        var fault = Fault(kind);
+        var logs = new HttpTransportResponseTests.ListLogger();
+        await using var sp = BuildWith(new Peer((_, _) => throw fault), logger: logs);
+
+        var thrown = await FailureAsync(sp);
+
+        thrown.Should().BeSameAs(fault);
+        logs.Entries.Should().BeEmpty("the transport writes its failure line only for a failure it reports itself");
+    }
+
+    // A host's authentication handler may report its own token server's 401 this way. HttpStatusCode
+    // is the recipient's answer, and direct push reads it as "the recipient refused this message".
+    [Theory]
+    [InlineData(false)] // the status is on the HttpRequestException
+    [InlineData(true)]  // the status is on a TransportException inside it
+    public async Task A_status_another_server_answered_is_never_reported_as_the_recipients(bool nested)
+    {
+        var fault = nested
+            ? new HttpRequestException("token server", new TransportException("token server said 401", 401, "https"))
+            : new HttpRequestException("token server said 401", inner: null, HttpStatusCode.Unauthorized);
+        await using var sp = BuildWith(new Peer((_, _) => throw fault));
+
+        var thrown = await FailureAsync(sp);
+
+        ShouldWrap(thrown).Should().BeSameAs(fault);
+    }
+
+    [Fact]
+    public async Task A_failure_after_a_followed_307_names_the_scheme_of_the_hop_that_failed()
+    {
+        var peer = new Peer((request, _) => request.RequestUri!.Scheme == "http"
+            ? Redirect(Endpoint)
+            : throw Fault(nameof(IOException)));
+        await using var sp = BuildWith(peer);
+
+        var thrown = await FailureAsync(sp, "http://agents.example/inbox");
+
+        ShouldWrap(thrown).Should().BeOfType<IOException>();
+        peer.Posts.Should().Be(2);
+    }
+
+    // ----- the outbound guard's refusal ----------------------------------------------------------
+
+    [Fact]
+    public async Task The_guards_refusal_at_connect_time_is_the_guards_own_exception()
+    {
+        var logs = new HttpTransportResponseTests.ListLogger();
+        // The real handler and the default policy, which refuses loopback.
+        await using var sp = Build(more: s => s.AddSingleton<ILogger<HttpDidCommTransport>>(logs));
+
+        var thrown = await FailureAsync(sp, $"http://127.0.0.1:{ClosedLoopbackPort()}/inbox");
+
+        var refusal = thrown.Should().BeOfType<TransportException>(Describe(thrown)).Which;
+        refusal.Message.Should().StartWith("Refusing to connect to '127.0.0.1:").And.Contain("private or reserved");
+        refusal.HttpStatusCode.Should().BeNull();
+        refusal.StackTrace.Should().Contain(nameof(OutboundEndpointGuard), "the trace still says where the refusal was made");
+        Chain(thrown).Should().ContainSingle("the refusal is not wrapped a second time");
+        logs.Entries.Should().ContainSingle()
+            .Which.Should().Be((LogLevel.Debug, "HttpDidCommTransport POST over http failed: TransportException"));
+    }
+
+    // This is the exact shape Polly builds: a breaker that opened because the guard refused a host puts
+    // that failure inside its own exception. Whoever sends next, to any host behind the same breaker,
+    // gets it, so the refusal in there may be about a host this caller never sent to. The handler
+    // throws the shape itself, so the test holds whether breakers are shared or per destination, and
+    // whether or not a refusal counts as a failure.
+    [Fact]
+    public async Task An_open_breaker_never_hands_out_the_refusal_of_another_host_it_carries()
+    {
+        var broken = new BrokenCircuitException(
+            "The circuit is now open and is not allowing calls.",
+            new HttpRequestException(
+                "Refusing to connect to 'other.internal:80'",
+                new TransportException("Refusing to connect to 'other.internal:80': every resolved address is private or reserved (SSRF defense).")));
+        await using var sp = BuildWith(new Peer((_, _) => throw broken));
+
+        var thrown = await FailureAsync(sp);
+
+        ShouldWrap(thrown).Should().BeSameAs(broken);
+        thrown.Message.Should().Contain("circuit breaker is open").And.NotContain("other.internal");
+    }
+
+    // ----- the caller's own cancellation ---------------------------------------------------------
+
+    [Theory]
+    [InlineData(null)] // the handler lets the cancellation through
+    [InlineData(nameof(IOException))]
+    [InlineData(nameof(BrokenCircuitException))]
+    [InlineData(nameof(TransportException))]
+    [InlineData(nameof(ObjectDisposedException))]
+    public async Task A_send_its_caller_cancels_is_a_cancellation_whatever_the_handler_reports(string? reportedAs)
+    {
+        var fault = reportedAs is null ? null : Fault(reportedAs);
+        var sent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var peer = new Peer(async (_, ct) =>
+        {
+            sent.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            }
+            catch (OperationCanceledException) when (fault is not null)
+            {
+                throw fault;
+            }
+            return new HttpResponseMessage(HttpStatusCode.Accepted);
+        });
+        var logs = new HttpTransportResponseTests.ListLogger();
+        await using var sp = BuildWith(peer, logger: logs);
+        using var caller = new CancellationTokenSource();
+
+        var sending = sp.GetRequiredService<IDidCommTransport>().SendAsync(Request(Endpoint), caller.Token);
+        await sent.Task.WaitAsync(HangGuard);
+        await caller.CancelAsync();
+        var thrown = await Record.ExceptionAsync(() => sending.WaitAsync(HangGuard));
+
+        var cancelled = thrown.Should().BeAssignableTo<OperationCanceledException>(Describe(thrown!)).Which;
+        if (fault is not null)
+        {
+            cancelled.InnerException.Should().BeSameAs(fault);
+            cancelled.CancellationToken.Should().Be(caller.Token);
+        }
+        logs.Entries.Should().BeEmpty("a cancelled send is not a failed one");
+    }
+
+    // ----- the text --------------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData(nameof(BrokenCircuitException), "The HTTP send failed: the circuit breaker is open after repeated failures. Try again later.")]
+    [InlineData(nameof(TimeoutRejectedException), "The HTTP send failed: no answer arrived in time.")]
+    [InlineData(nameof(OperationCanceledException), "The HTTP send failed: no answer arrived in time.")]
+    [InlineData(nameof(HttpRequestException), "The HTTP send failed (ConnectionError). The inner exception says why.")]
+    [InlineData(nameof(IOException), "The HTTP send failed. The inner exception says why.")]
+    public async Task The_message_is_fixed_text_that_names_no_endpoint_and_repeats_nothing_of_the_original(string kind, string expected)
+    {
+        await using var sp = BuildWith(new Peer((_, _) => throw Fault(kind)));
+
+        var thrown = await FailureAsync(sp);
+
+        ShouldWrap(thrown).Message.Should().Be(OriginalText, "precondition: the original does name the endpoint");
+        thrown.Message.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData(nameof(BrokenCircuitException))]
+    [InlineData(nameof(IOException))]
+    public async Task One_Debug_line_names_the_scheme_and_the_type_of_the_original_exception(string kind)
+    {
+        var logs = new HttpTransportResponseTests.ListLogger();
+        await using var sp = BuildWith(new Peer((_, _) => throw Fault(kind)), logger: logs);
+
+        await FailureAsync(sp);
+
+        logs.Entries.Should().ContainSingle()
+            .Which.Should().Be((LogLevel.Debug, $"HttpDidCommTransport POST over https failed: {kind}"));
+    }
+
+    [Fact]
+    public async Task A_logging_provider_that_throws_does_not_change_the_failure()
+    {
+        var fault = Fault(nameof(IOException));
+        await using var sp = BuildWith(new Peer((_, _) => throw fault), logger: new ThrowingLogger());
+
+        var thrown = await FailureAsync(sp);
+
+        ShouldWrap(thrown).Should().BeSameAs(fault);
+    }
+
+    [Fact]
+    public async Task A_send_that_HttpClient_Timeout_ended_is_logged_by_the_facade_as_a_failed_send()
+    {
+        var peer = new Peer(async (_, ct) =>
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            return new HttpResponseMessage(HttpStatusCode.Accepted);
+        });
+        using var logs = new CapturingLoggerProvider();
+        await using var sp = BuildWith(peer, more: services =>
+        {
+            services.AddLogging(b => b.AddProvider(logs));
+            services.AddHttpClient(HttpDidCommTransport.HttpClientName).ConfigureHttpClient(c => c.Timeout = TimeSpan.FromMilliseconds(100));
+        });
+        var client = sp.GetRequiredService<DidCommClient>();
+
+        var thrown = await Record.ExceptionAsync(() => client
+            .SendPackedAsync("{}"u8.ToArray(), new Uri($"https://{PublicHost}/inbox"), MediaTypes.Encrypted)
+            .WaitAsync(HangGuard));
+
+        thrown.Should().BeOfType<TransportException>();
+        logs.Entries.Should().Contain("Send failed with TransportException.");
+    }
+
+    // ----- not a failed send, and a redirect that leads nowhere ------------------------------------
+
+    [Fact]
+    public async Task A_media_type_that_does_not_parse_is_the_callers_FormatException_and_nothing_is_sent()
+    {
+        var peer = new Peer((_, _) => Answer(HttpStatusCode.Accepted));
+        await using var sp = BuildWith(peer);
+        var request = new TransportRequest(new Uri(Endpoint), new byte[] { 0x7b, 0x7d }, "not a media type");
+
+        var thrown = await Record.ExceptionAsync(() => sp.GetRequiredService<IDidCommTransport>().SendAsync(request, CancellationToken.None));
+
+        thrown.Should().BeOfType<FormatException>();
+        peer.Posts.Should().Be(0);
+    }
+
+    // The peer writes the Location. A relative reference can parse on its own and still give no URI
+    // once it is resolved against the endpoint.
+    [Theory]
+    [InlineData("//[bad")]
+    [InlineData("//host:99999/")]
+    [InlineData("//exa%20mple/x")]
+    [InlineData("///")]
+    [InlineData("http://host:99999/")] // absolute: the header itself does not parse
+    public async Task A_307_whose_Location_is_not_a_usable_URI_is_a_refused_redirect(string location)
+    {
+        var peer = new Peer((_, _) => Redirect(location));
+        await using var sp = BuildWith(peer);
+
+        var thrown = await FailureAsync(sp);
+
+        var failure = thrown.Should().BeOfType<TransportException>(Describe(thrown)).Which;
+        failure.HttpStatusCode.Should().Be(307);
+        failure.Scheme.Should().Be("https");
+        peer.Posts.Should().Be(1);
+    }
+
+    // ----- the harness -----------------------------------------------------------------------------
+
+    /// <summary>The HTTP transport over <paramref name="peer"/>: no retries unless <paramref name="configure"/> says so.</summary>
+    /// <param name="peer">Answers in place of the network.</param>
+    /// <param name="configure">Transport options for the case.</param>
+    /// <param name="more">Further registrations.</param>
+    /// <param name="logger">The transport's logger, when the case reads it.</param>
+    private static ServiceProvider BuildWith(
+        Peer peer,
+        Action<HttpTransportOptions>? configure = null,
+        Action<IServiceCollection>? more = null,
+        ILogger<HttpDidCommTransport>? logger = null) =>
+        Build(configure, services =>
+        {
+            services.AddHttpClient(HttpDidCommTransport.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => peer);
+            if (logger is not null)
+                services.AddSingleton(logger);
+            more?.Invoke(services);
+        });
+
+    /// <summary>What a send to <paramref name="endpoint"/> threw; the caller's token is never cancelled.</summary>
+    private static Task<Exception> FailureAsync(IServiceProvider services, string endpoint = Endpoint) =>
+        SendExpectingFailureAsync(services.GetRequiredService<IDidCommTransport>(), endpoint);
+
+    /// <summary>
+    /// The checks every wrapped failure passes: a <see cref="TransportException"/> with no HTTP status,
+    /// the scheme of the hop that failed (https in every case here) and an exception inside.
+    /// </summary>
+    /// <returns>The exception inside.</returns>
+    private static Exception ShouldWrap(Exception thrown)
+    {
+        var failure = thrown.Should().BeOfType<TransportException>(Describe(thrown)).Which;
+        failure.HttpStatusCode.Should().BeNull("the endpoint did not answer");
+        failure.Scheme.Should().Be("https");
+        return failure.InnerException.Should().NotBeNull().And.Subject.Should().BeAssignableTo<Exception>().Which;
+    }
+
+    private static Exception Fault(string kind) => kind switch
+    {
+        nameof(IOException) => new IOException(OriginalText),
+        nameof(InvalidOperationException) => new InvalidOperationException(OriginalText),
+        nameof(OperationCanceledException) => new OperationCanceledException(OriginalText),
+        nameof(BrokenCircuitException) => new BrokenCircuitException(OriginalText),
+        nameof(IsolatedCircuitException) => new IsolatedCircuitException(OriginalText),
+        nameof(TimeoutRejectedException) => new TimeoutRejectedException(OriginalText),
+        nameof(HttpRequestException) => new HttpRequestException(HttpRequestError.ConnectionError, OriginalText),
+        nameof(TransportException) => new TransportException(OriginalText),
+        nameof(ObjectDisposedException) => new ObjectDisposedException("handler", OriginalText),
+        _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "No such fault."),
+    };
+
+    private static TransportRequest Request(string endpoint) =>
+        new(new Uri(endpoint), new byte[] { 0x7b, 0x7d }, "application/didcomm-encrypted+json");
+
+    private static Task<HttpResponseMessage> Answer(HttpStatusCode status) => Task.FromResult(new HttpResponseMessage(status));
+
+    private static Task<HttpResponseMessage> Redirect(string location)
+    {
+        var response = new HttpResponseMessage(HttpStatusCode.TemporaryRedirect);
+        response.Headers.TryAddWithoutValidation("Location", location).Should().BeTrue();
+        return Task.FromResult(response);
+    }
+
+    /// <summary>The named client's primary handler: answers by script and counts the requests that reach it.</summary>
+    private sealed class Peer(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
+    {
+        private int _posts;
+
+        public int Posts => Volatile.Read(ref _posts);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _posts);
+            return respond(request, cancellationToken);
+        }
+    }
+
+    private sealed class ThrowingLogger : ILogger<HttpDidCommTransport>
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            => throw new InvalidOperationException("logging provider down");
+    }
+}

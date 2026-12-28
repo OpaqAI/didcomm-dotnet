@@ -437,6 +437,11 @@ public sealed class WebSocketDidCommTransport : IDidCommTransport, IAsyncDisposa
     /// not valid UTF-8 (#98), refused before any socket is touched or anything is written, so a
     /// connection already open stays usable; or the send failed (see the class remarks).
     /// </exception>
+    /// <exception cref="OperationCanceledException">
+    /// <paramref name="ct"/> was cancelled, also when the connection failed at that moment or a
+    /// <see cref="WebSocketTransportOptions.Connect"/> delegate reported the cancellation as another
+    /// exception: that exception is then the <see cref="Exception.InnerException"/>.
+    /// </exception>
     public async Task<TransportResult> SendAsync(TransportRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -539,6 +544,13 @@ public sealed class WebSocketDidCommTransport : IDidCommTransport, IAsyncDisposa
             // TransportException below would tell a reconnect story about a transport that was
             // simply shut down.
             throw;
+        }
+        catch (Exception ex) when (ct.IsCancellationRequested)
+        {
+            // The caller gave up, whatever type the failure has: a host's Connect delegate may report
+            // the cancellation as its own exception, and a peer may fail the connection at that moment.
+            // FatalSendException never leaves this class, so its classified cause goes inside instead.
+            throw new OperationCanceledException("The WebSocket send was cancelled.", (ex as FatalSendException)?.InnerException ?? ex, ct);
         }
         catch (FatalSendException ex)
         {
