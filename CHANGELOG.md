@@ -6,6 +6,19 @@ All notable changes to didcomm-dotnet are documented here. Format follows
 
 ## [Unreleased]
 
+### Fixed — one failing peer no longer blocks HTTP sends to every other destination (#131)
+
+The HTTP transport had one circuit breaker for all destinations: two failed sends to one peer could
+make every send fail for 30 seconds, also to your own mediator. Each destination (scheme, host and
+port) now has its own.
+
+- No code change is needed, and no option changed.
+- A failing peer's breaker now opens on busy hosts too: a success elsewhere no longer keeps it closed.
+- When your network or your `TrustedProxy` is down, sends to each destination use up their retries
+  until that destination's own breaker opens.
+- The transport remembers 256 destinations. The least recently used is forgotten first, and its
+  breaker starts closed again.
+
 ### Security — restore works again: NetCrypto 2.0.0 clears GHSA-jhxf-6qff-p2jg (#146)
 
 - **`Microsoft.Bcl.Cryptography` now resolves to 10.0.16, not 10.0.2.** Through NetCrypto 1.7.1 the
@@ -2087,8 +2100,8 @@ session sockets, and the adversarial pass's probes (look-alike literals, handler
 
 **Recorded, not changed:** on a direct connection (including a destination a proxy's `BypassList`
 sends direct), the HTTP transport's connect-time refusal still reaches the resilience pipeline as
-`HttpRequestException`, so it is retried and counted by the shared circuit breaker, as before (the
-#88 follow-up candidates on the exception type and the shared breaker).
+`HttpRequestException`, so it is retried and counted by that destination's circuit breaker (the
+#88 follow-up candidate on the exception type).
 
 ### Added — Samples: sample 11 `MediatedAgent`, sample 04 as a routing relay, cookbook CC–FF; exact versions between internals-coupled packages (#97, epic #88)
 
