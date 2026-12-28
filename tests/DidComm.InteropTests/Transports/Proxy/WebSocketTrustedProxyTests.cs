@@ -166,7 +166,8 @@ public sealed class WebSocketTrustedProxyTests
         offered.Should().Equal(new[] { false, true }, "the client asks, then offers the credentials once");
         sockets.Value.Should().Be(1, "no reconnect was attempted");
         thrown.Should().BeOfType<TransportException>(Describe(thrown)).Which.Message.Should().Contain("the TrustedProxy refused the destination");
-        await proxy.WaitForAnswersAsync(2, HangGuard);
+        var answers = await proxy.WaitForAnswersAsync(2, HangGuard);
+        answers.Select(a => a.Status).Should().Equal("407 Proxy Authentication Required", "407 Proxy Authentication Required");
         proxy.Requests.Should().HaveCount(2);
     }
 
@@ -177,7 +178,8 @@ public sealed class WebSocketTrustedProxyTests
         await using var proxy = new StandInProxy(c => c.StatusAsync("403 Forbidden"));
         await using (var transport = Transport(Through(proxy.Address(), 3, new StrongBox<int>())))
         {
-            await SendFailsAsync(transport, Request(Public));
+            var refused = await SendFailsAsync(transport, Request(Public));
+            refused.Message.Should().Contain("the TrustedProxy refused the destination", "the first send got the 403");
             proxy.Respond = peer.RespondAsync;
 
             var result = await transport.SendAsync(Request(Public), default).WaitAsync(HangGuard);

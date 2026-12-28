@@ -26,9 +26,13 @@ namespace DidComm.InteropTests.Transports;
 /// <para>
 /// The settings make the two cases easy to tell apart: three retries and a breaker threshold of four,
 /// so one send that fails for a transient reason makes four attempts and opens the breaker, and the
-/// next send to the same destination makes none. The tests count attempts and don't look at the type
-/// of the exception. A send the breaker blocks always goes to the destination that failed, so the
-/// tests don't depend on how many destinations share a breaker.
+/// next send to the same destination makes none. A send the breaker blocks always goes to the
+/// destination that failed, so the tests don't depend on how many destinations share a breaker.
+/// </para>
+/// <para>
+/// A proxy that hangs up is retried and counted too, so the attempts alone don't show that it answered.
+/// Where a test is about such an answer, it also looks at what the stand-in wrote and, where the
+/// attempts can't tell, at the answer the client reports.
 /// </para>
 /// <para>
 /// Nothing leaves the machine: public destinations are TEST-NET-3 literals that only the stand-in
@@ -80,22 +84,27 @@ public sealed class HttpTransportRefusalTests
             (await AttemptsOfAFailedSendAsync(transport, endpoint, attempts)).Should().Be(1, "refused send {0} is tried once, and the refusals before it did not open the breaker", i);
     }
 
-    /// <summary>One send that makes every attempt, then one to the same destination that the open breaker blocks.</summary>
-    private static async Task AssertRetriedAndCountedAsync(IDidCommTransport transport, string endpoint, AttemptCounter attempts)
+    /// <summary>
+    /// One send that makes every attempt, then one to the same destination that the open breaker blocks.
+    /// Returns what the first send threw, which is how its last attempt ended.
+    /// </summary>
+    private static async Task<Exception> AssertRetriedAndCountedAsync(IDidCommTransport transport, string endpoint, AttemptCounter attempts)
     {
-        (await AttemptsOfAFailedSendAsync(transport, endpoint, attempts)).Should().Be(AllAttempts, "the first attempt and every retry");
+        var error = await SendExpectingFailureAsync(transport, endpoint);
+        attempts.Count.Should().Be(AllAttempts, "the first attempt and every retry");
         (await AttemptsOfAFailedSendAsync(transport, endpoint, attempts)).Should().Be(0, "each attempt was counted, so the breaker is open for this destination");
+        return error;
     }
 
-    /// <summary>
-    /// The stand-in wrote <paramref name="expected"/> answers and got no request besides them. A proxy
-    /// that only hangs up is retried and counted too, so the attempts alone don't show an answer.
-    /// </summary>
-    private static async Task AssertAnsweredEachAttemptAsync(StandInProxy proxy, int expected)
+    /// <summary>The stand-in wrote these answers, in any order, and got no request besides them.</summary>
+    private static async Task AssertAnsweredAsync(StandInProxy proxy, params string[] statuses)
     {
-        await proxy.WaitForAnswersAsync(expected, HangGuard);
-        proxy.Requests.Should().HaveCount(expected, "every request got an answer");
+        var answers = await proxy.WaitForAnswersAsync(statuses.Length, HangGuard);
+        answers.Select(a => a.Status).Should().BeEquivalentTo(statuses);
+        proxy.Requests.Should().HaveCount(statuses.Length, "every request got an answer");
     }
+
+    private static string[] Times(int count, string status) => Enumerable.Repeat(status, count).ToArray();
 
     /// <summary>
     /// Answer a <c>CONNECT</c> with <paramref name="tunnel"/> and a <c>POST</c> with
@@ -151,7 +160,7 @@ public sealed class HttpTransportRefusalTests
         await using var sp = Transport(attempts, o => o.TrustedProxy = new WebProxy(proxy.Address()));
 
         await AssertRetriedAndCountedAsync(sp.GetRequiredService<IDidCommTransport>(), $"https://{RefusedHost}/inbox", attempts);
-        await AssertAnsweredEachAttemptAsync(proxy, AllAttempts);
+        await AssertAnsweredAsync(proxy, Times(AllAttempts, status));
     }
 
     [Theory]
@@ -177,12 +186,14 @@ public sealed class HttpTransportRefusalTests
         await using var https = Transport(tunnelled, o => o.TrustedProxy = new WebProxy(proxy.Address()));
         await using var http = Transport(forwarded, o => o.TrustedProxy = new WebProxy(proxy.Address()));
 
-        await SendExpectingFailureAsync(https.GetRequiredService<IDidCommTransport>(), $"https://{RefusedHost}/inbox");
-        await SendExpectingFailureAsync(http.GetRequiredService<IDidCommTransport>(), $"http://{RefusedHost}/inbox");
+        var tunnelError = await SendExpectingFailureAsync(https.GetRequiredService<IDidCommTransport>(), $"https://{RefusedHost}/inbox");
+        var forwardError = await SendExpectingFailureAsync(http.GetRequiredService<IDidCommTransport>(), $"http://{RefusedHost}/inbox");
 
         forwarded.Count.Should().Be(expected, "the answer to a forwarded request, which cannot be told from the destination's own");
         tunnelled.Count.Should().Be(expected, "the answer to the CONNECT");
-        await AssertAnsweredEachAttemptAsync(proxy, 2 * expected);
+        await AssertAnsweredAsync(proxy, Times(2 * expected, $"{status} Status"));
+        Chain(tunnelError).OfType<HttpRequestException>().Select(e => (int?)e.StatusCode).Should().Equal(new int?[] { status }, "the client got it. Chain: {0}", Describe(tunnelError));
+        Chain(forwardError).OfType<TransportException>().Select(e => e.HttpStatusCode).Should().Equal(new int?[] { status }, "the client got it. Chain: {0}", Describe(forwardError));
     }
 
     [Fact]
@@ -205,7 +216,7 @@ public sealed class HttpTransportRefusalTests
         await AssertTriedOnceAndNotCountedAsync(sp.GetRequiredService<IDidCommTransport>(), $"https://{RefusedHost}/inbox", attempts);
 
         offered.Should().Equal(Enumerable.Repeat(new[] { false, true }, AllAttempts + 1).SelectMany(o => o), "each send asks, then offers the credentials once");
-        await AssertAnsweredEachAttemptAsync(proxy, 2 * (AllAttempts + 1));
+        await AssertAnsweredAsync(proxy, Times(2 * (AllAttempts + 1), "407 Proxy Authentication Required"));
     }
 
     [Fact]
@@ -220,7 +231,7 @@ public sealed class HttpTransportRefusalTests
         var made = await AttemptsOfAFailedSendAsync(sp.GetRequiredService<IDidCommTransport>(), $"https://{RefusedHost}/inbox", attempts);
 
         made.Should().Be(3, "two failures that were retried, then the refusal, with one retry left over");
-        await AssertAnsweredEachAttemptAsync(proxy, 3);
+        await AssertAnsweredAsync(proxy, "503 Service Unavailable", "503 Service Unavailable", "403 Forbidden");
     }
 
     [Fact]
@@ -232,8 +243,14 @@ public sealed class HttpTransportRefusalTests
         var attempts = new AttemptCounter();
         await using var sp = Transport(attempts, o => o.TrustedProxy = new WebProxy(proxy.Address("socks5")));
 
-        await AssertRetriedAndCountedAsync(sp.GetRequiredService<IDidCommTransport>(), $"http://{RefusedHost}/inbox", attempts);
-        await AssertAnsweredEachAttemptAsync(proxy, AllAttempts);
+        var error = await AssertRetriedAndCountedAsync(sp.GetRequiredService<IDidCommTransport>(), $"http://{RefusedHost}/inbox", attempts);
+
+        // The stand-in wrote the refusal each time, and the client got it: a hang-up or another reply is
+        // retried and counted as well.
+        var answers = await proxy.WaitForAnswersAsync(AllAttempts, HangGuard);
+        answers.Select(a => a.SocksReply).Should().Equal(Enumerable.Repeat<byte?>(2, AllAttempts));
+        proxy.Requests.Should().HaveCount(AllAttempts, "every request got an answer");
+        Describe(error).Should().Contain("0x02", "the last attempt ended with the proxy's reply code");
     }
 
     // ----- the outbound endpoint check's refusal, when the connection opens -----------------------
@@ -442,7 +459,7 @@ public sealed class HttpTransportRefusalTests
     private static async Task RefuseSocks5Async(StandInConnection c, byte reply)
     {
         await ReadAsync(c, await ReadByteAsync(c)); // the offered methods
-        await c.Stream.WriteAsync(new byte[] { 5, 0 }, c.Stopping); // "no authentication"
+        await c.WriteAsync(new byte[] { 5, 0 }); // "no authentication"
         await ReadAsync(c, 3); // version, command, reserved
         var address = await ReadByteAsync(c) switch
         {
@@ -451,7 +468,7 @@ public sealed class HttpTransportRefusalTests
             _ => await ReadByteAsync(c),
         };
         await ReadAsync(c, address + 2); // the address and the port
-        await c.Stream.WriteAsync(new byte[] { 5, reply, 0, 1, 0, 0, 0, 0, 0, 0 }, c.Stopping);
+        await c.WriteAsync(new byte[] { 5, reply, 0, 1, 0, 0, 0, 0, 0, 0 });
     }
 
     private static async Task<byte> ReadByteAsync(StandInConnection c) => (await ReadAsync(c, 1))[0];

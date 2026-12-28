@@ -21,10 +21,10 @@ namespace DidComm.InteropTests.Transports.Proxy;
 /// <remarks>
 /// L-065: tests wait on what they assert. <see cref="WaitForRequestsAsync"/> completes when the
 /// stand-in has <em>recorded</em> that many request lines; <see cref="WaitForAnswersAsync"/> when it
-/// has <em>answered</em> that many connections; <see cref="Accepted"/> counts connections before
-/// anything is read, for "no connection at all" assertions. Real time is only a hang guard. A client
-/// often fails the same way whether the stand-in answered or hung up, so a test about an answer has
-/// to wait for the answers.
+/// has <em>written</em> its answer on that many connections; <see cref="Accepted"/> counts connections
+/// before anything is read, for "no connection at all" assertions. Real time is only a hang guard. A
+/// client often fails the same way whether the stand-in answered or hung up, so a test about an answer
+/// has to wait for the answers and look at them.
 /// </remarks>
 internal sealed class StandInProxy : IAsyncDisposable
 {
@@ -36,7 +36,7 @@ internal sealed class StandInProxy : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _acceptLoop;
     private readonly ConcurrentQueue<string> _requests = new();
-    private readonly Channel<Exception?> _answers = Channel.CreateUnbounded<Exception?>();
+    private readonly Channel<(WrittenAnswer? Answer, Exception? Failure)> _answers = Channel.CreateUnbounded<(WrittenAnswer?, Exception?)>();
     private readonly List<(int Count, TaskCompletionSource Signal)> _waiters = new();
     private readonly object _gate = new();
     private int _accepted;
@@ -100,29 +100,32 @@ internal sealed class StandInProxy : IAsyncDisposable
     }
 
     /// <summary>
-    /// Wait until <paramref name="count"/> more connections were answered: the responder ran to its
-    /// end, so everything it writes was written. Throws at once, with the reason, for a connection the
-    /// stand-in closed without an answer or whose responder failed.
+    /// Wait until <paramref name="count"/> more responders have finished, and return what each wrote
+    /// last. Throws at once, with the reason, for a connection on which the stand-in wrote nothing or
+    /// whose responder failed.
     /// </summary>
     /// <param name="count">How many answers to wait for, after those an earlier call waited for.</param>
     /// <param name="hangGuard">The most time to wait before failing the test.</param>
-    public async Task WaitForAnswersAsync(int count, TimeSpan hangGuard)
+    /// <returns>The answers, in the order the responders finished.</returns>
+    public async Task<IReadOnlyList<WrittenAnswer>> WaitForAnswersAsync(int count, TimeSpan hangGuard)
     {
         using var hang = new CancellationTokenSource(hangGuard);
-        for (var answered = 0; answered < count; answered++)
+        var answers = new List<WrittenAnswer>(count);
+        while (answers.Count < count)
         {
-            Exception? failure;
+            (WrittenAnswer? Answer, Exception? Failure) next;
             try
             {
-                failure = await _answers.Reader.ReadAsync(hang.Token);
+                next = await _answers.Reader.ReadAsync(hang.Token);
             }
             catch (OperationCanceledException)
             {
-                throw new TimeoutException($"The stand-in answered {answered} of {count} connections within the hang guard.");
+                throw new TimeoutException($"The stand-in answered {answers.Count} of {count} connections within the hang guard.");
             }
-            if (failure is not null)
-                throw new InvalidOperationException($"The stand-in answered {answered} of {count} connections, then failed: {failure.Message}", failure);
+            answers.Add(next.Answer ?? throw new InvalidOperationException(
+                $"The stand-in answered {answers.Count} of {count} connections, then failed: {next.Failure?.Message}", next.Failure));
         }
+        return answers;
     }
 
     /// <inheritdoc />
@@ -181,13 +184,16 @@ internal sealed class StandInProxy : IAsyncDisposable
                 if (respond is null)
                     throw new InvalidOperationException($"No responder is set for '{connection.RequestLine}'.");
                 await respond(connection);
-                _answers.Writer.TryWrite(null);
+                // A responder that returns has not proved that it answered (L-098): only what it wrote counts.
+                if (connection.LastWritten is not { } answer)
+                    throw new InvalidOperationException($"The responder for '{connection.RequestLine}' returned without writing an answer.");
+                _answers.Writer.TryWrite((answer, null));
             }
             catch (Exception ex)
             {
                 // A client that hangs up, a stopping stand-in, or a responder that is wrong. Only a test
                 // that waits for the answers can tell whether that matters.
-                _answers.Writer.TryWrite(ex);
+                _answers.Writer.TryWrite((null, ex));
             }
         }
     }
@@ -249,6 +255,18 @@ internal sealed class StandInProxy : IAsyncDisposable
     }
 }
 
+/// <summary>The bytes of one completed write of a responder.</summary>
+/// <param name="Bytes">What was written.</param>
+internal sealed record WrittenAnswer(byte[] Bytes)
+{
+    /// <summary>The status of an HTTP answer, for example <c>502 Bad Gateway</c>; <c>null</c> for anything else.</summary>
+    public string? Status =>
+        StandInProxy.RequestLineOf(Encoding.ASCII.GetString(Bytes)) is var line && line.StartsWith("HTTP/1.1 ", StringComparison.Ordinal) ? line[9..] : null;
+
+    /// <summary>The code of a SOCKS5 reply that names an IPv4 address (ten bytes, RFC 1928 §6); <c>null</c> for anything else.</summary>
+    public byte? SocksReply => Bytes is [5, var code, 0, 1, _, _, _, _, _, _] ? code : null;
+}
+
 /// <summary>One connection the stand-in accepted, after its first request head was read.</summary>
 /// <param name="Head">The request line and the headers, or <c>SOCKS4</c> / <c>SOCKS5</c>.</param>
 /// <param name="Stream">The connection.</param>
@@ -261,13 +279,21 @@ internal sealed record StandInConnection(string Head, Stream Stream, Cancellatio
     /// <summary>Whether the request offers the proxy credentials of the Basic scheme.</summary>
     public bool OffersBasicCredentials => Head.Contains("\r\nProxy-Authorization: Basic ", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>The last write that completed, or <c>null</c>. What a responder writes to <see cref="Stream"/> itself is not seen.</summary>
+    public WrittenAnswer? LastWritten { get; private set; }
+
+    /// <summary>Write <paramref name="bytes"/>, and record them once they were written.</summary>
+    /// <param name="bytes">The bytes.</param>
+    public async Task WriteAsync(byte[] bytes)
+    {
+        await Stream.WriteAsync(bytes, Stopping);
+        await Stream.FlushAsync(Stopping);
+        LastWritten = new WrittenAnswer(bytes);
+    }
+
     /// <summary>Write a raw response, e.g. <c>"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n"</c>.</summary>
     /// <param name="response">The response text.</param>
-    public async Task WriteAsync(string response)
-    {
-        await Stream.WriteAsync(Encoding.ASCII.GetBytes(response), Stopping);
-        await Stream.FlushAsync(Stopping);
-    }
+    public Task WriteAsync(string response) => WriteAsync(Encoding.ASCII.GetBytes(response));
 
     /// <summary>Answer with a bodiless status line.</summary>
     /// <param name="status">For example <c>"202 Accepted"</c>.</param>
