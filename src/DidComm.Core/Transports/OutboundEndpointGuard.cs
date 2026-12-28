@@ -170,25 +170,37 @@ public sealed class OutboundEndpointGuard
                 socket,
                 httpStatusCode: null,
                 scheme: endpoint.Scheme)
-            : HostNotUsable(endpoint, ex);
+            : HostNotUsable(endpoint.Scheme, ex);
 
     /// <summary>
     /// Resolve <paramref name="endpoint"/>, drop any private/reserved addresses (honoring the
     /// policy), and open a TCP connection pinned to a vetted IP. Pinning the connection to an
     /// already-validated address is what makes this resistant to DNS rebinding and to 307 redirects
-    /// pointing at internal hosts. Throws <see cref="TransportException"/> when no allowed address
-    /// remains.
+    /// pointing at internal hosts. Throws <see cref="TransportException"/> when the destination is
+    /// refused: no allowed address remains, or the lookup does not take the name at all (longer than 255
+    /// characters). A name that does not resolve and a connection that fails are a
+    /// <see cref="SocketException"/>: another attempt may succeed.
     /// </summary>
     /// <param name="endpoint">The host/port the HTTP stack wants to connect to.</param>
     /// <param name="ct">Cancellation token.</param>
+    /// <exception cref="TransportException">The destination is refused.</exception>
+    /// <exception cref="SocketException">The name did not resolve, or the connection failed.</exception>
     public async ValueTask<Socket> ConnectAsync(DnsEndPoint endpoint, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
         var host = NormalizeHost(endpoint.Host);
 
-        IPAddress[] candidates = IPAddress.TryParse(host, out var literal)
-            ? new[] { literal }
-            : await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
+        IPAddress[] candidates;
+        try
+        {
+            candidates = IPAddress.TryParse(host, out var literal)
+                ? new[] { literal }
+                : await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
+        }
+        catch (ArgumentException ex)
+        {
+            throw HostNotUsable(scheme: null, ex);
+        }
 
         var allowAll = !_policy.BlockPrivateNetworks || _policy.AllowedHosts.Contains(host);
         var allowed = new List<IPAddress>(candidates.Length);
@@ -301,7 +313,7 @@ public sealed class OutboundEndpointGuard
         }
         catch (Exception ex) when (ex is FormatException or ArgumentException)
         {
-            throw HostNotUsable(endpoint, ex);
+            throw HostNotUsable(endpoint.Scheme, ex);
         }
     }
 
@@ -309,10 +321,10 @@ public sealed class OutboundEndpointGuard
     /// The refusal of a destination host name the guard cannot put in its wire form or look up. The
     /// text names no host: such a name is unbounded and comes from a DID document or a wire message.
     /// </summary>
-    /// <param name="endpoint">The endpoint (only its scheme is used).</param>
+    /// <param name="scheme">The endpoint's scheme, or <c>null</c> when only the host and port are known.</param>
     /// <param name="inner">What refused the name.</param>
-    private static TransportException HostNotUsable(Uri endpoint, Exception inner) =>
-        new("Refusing to send: the destination host name cannot be looked up.", inner, httpStatusCode: null, scheme: endpoint.Scheme);
+    private static TransportException HostNotUsable(string? scheme, Exception inner) =>
+        new("Refusing to send: the destination host name cannot be looked up.", inner, httpStatusCode: null, scheme: scheme);
 
     // Strip a single trailing dot (the DNS root label). "127.0.0.1." would otherwise fail the
     // IP-literal check and be treated as a DNS name, and "example.com." would not match an

@@ -58,6 +58,19 @@ public sealed class OutboundEndpointGuardLookupRefusalTests
     }
 
     [Fact]
+    public async Task ConnectAsync_refuses_a_name_the_lookup_cannot_take_like_Validate_does()
+    {
+        // #129: the transports treat a TransportException from the connect-time check as a refusal
+        // that no retry can cure, so this must be one too. It knows a host and a port, not a scheme.
+        var guard = new OutboundEndpointGuard(new OutboundEndpointPolicy());
+
+        var caught = await Record.ExceptionAsync(() => guard.ConnectAsync(new System.Net.DnsEndPoint(LongHost, 443), default).AsTask());
+
+        AssertRefusal(caught, scheme: null, LongHost);
+        caught!.InnerException.Should().BeAssignableTo<ArgumentException>();
+    }
+
+    [Fact]
     public void Validate_does_not_look_the_name_up_when_the_policy_says_so()
     {
         var guard = new OutboundEndpointGuard(new OutboundEndpointPolicy { ResolveDnsNames = false });
@@ -164,7 +177,7 @@ public sealed class OutboundEndpointGuardLookupRefusalTests
     }
 
     /// <summary>A <see cref="TransportException"/> with no status, the endpoint's scheme, and no host or URI anywhere in its text or its inner exceptions.</summary>
-    private static void AssertRefusal(Exception? caught, string scheme, string host)
+    private static void AssertRefusal(Exception? caught, string? scheme, string host)
     {
         var refusal = caught.Should().BeOfType<TransportException>().Which;
         refusal.HttpStatusCode.Should().BeNull();
