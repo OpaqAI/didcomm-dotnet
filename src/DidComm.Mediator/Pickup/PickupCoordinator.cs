@@ -96,6 +96,41 @@ internal enum DirectStep
 /// <param name="RecipientDid">The filter of the request, to be echoed; <c>null</c> when it had none.</param>
 internal sealed record PickupStatusView(QueueStatus Queue, DateTimeOffset Now, bool LiveDelivery, string? RecipientDid);
 
+/// <summary>
+/// The <c>recipient_did</c> a pickup request filters by. It keeps the value as it was sent, which the
+/// answer repeats, apart from the canonical form, which the stores compare (#126). "No filter" and
+/// "a filter that names nobody" are two different states: a store reads <c>null</c> as the whole
+/// queue, so <see cref="ForStore"/> throws for the second one rather than let it become the first.
+/// </summary>
+internal readonly struct PickupFilter
+{
+    private readonly string? _recipient;
+
+    private PickupFilter(string? sent, string? recipient) => (Sent, _recipient) = (sent, recipient);
+
+    /// <summary>A request without a filter: the whole queue.</summary>
+    public static PickupFilter None => default;
+
+    /// <summary>The filter of a request that carried <paramref name="recipientDid"/>, or none.</summary>
+    public static PickupFilter Of(string? recipientDid)
+        => recipientDid is null ? None : new PickupFilter(recipientDid, RecipientDids.OfBareDid(recipientDid));
+
+    /// <summary>The value as the request carried it; <c>null</c> when it carried none.</summary>
+    public string? Sent { get; }
+
+    /// <summary>Whether the request carried no filter.</summary>
+    public bool IsNone => Sent is null;
+
+    /// <summary>Whether the value is not a DID a recipient can have: not a bare DID, or a did:peer:4 long form with a wrong hash.</summary>
+    public bool NamesNobody => Sent is not null && _recipient is null;
+
+    /// <summary>What a store is asked for: the canonical form, or <c>null</c> for the whole queue.</summary>
+    /// <exception cref="InvalidOperationException">The filter names nobody.</exception>
+    public string? ForStore => NamesNobody
+        ? throw new InvalidOperationException("A pickup filter that names no recipient was about to be read as no filter.")
+        : _recipient;
+}
+
 /// <summary>A <see cref="PickupReply"/> with the status it carries, if any.</summary>
 internal readonly record struct PickupOutcome(PickupReply Reply, PickupStatusView? Status)
 {
@@ -253,8 +288,9 @@ internal sealed class PickupCoordinator
         try
         {
             var now = _didCommOptions.Now();
-            var owned = await OwnsAsync(peerDid, recipientDid, ct).ConfigureAwait(false);
-            return await ViewAsync(peerDid, recipientDid, owned, session, now, ct).ConfigureAwait(false);
+            var filter = PickupFilter.Of(recipientDid);
+            var owned = await OwnsAsync(peerDid, filter, ct).ConfigureAwait(false);
+            return await ViewAsync(peerDid, filter, owned, session, now, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -283,17 +319,18 @@ internal sealed class PickupCoordinator
         try
         {
             var now = _didCommOptions.Now();
-            var owned = await OwnsAsync(peerDid, recipientDid, ct).ConfigureAwait(false);
+            var filter = PickupFilter.Of(recipientDid);
+            var owned = await OwnsAsync(peerDid, filter, ct).ConfigureAwait(false);
 
             // The count bound, before any record is touched: whatever the request asked for.
             var max = Math.Min(Math.Max(0, limit), _maxDeliveryBatch);
             if (owned && max > 0 && session is not null)
             {
-                var pushed = await LeaseAndPushAsync(peerDid, max, recipientDid, session, buildDelivery, now, messageId, ct).ConfigureAwait(false);
+                var pushed = await LeaseAndPushAsync(peerDid, max, filter, session, buildDelivery, now, messageId, ct).ConfigureAwait(false);
                 if (pushed is { } result)
                     return result;
             }
-            return PickupOutcome.Of(await ViewAsync(peerDid, recipientDid, owned, session, now, ct).ConfigureAwait(false));
+            return PickupOutcome.Of(await ViewAsync(peerDid, filter, owned, session, now, ct).ConfigureAwait(false));
         }
         catch (Exception ex)
         {
@@ -319,8 +356,8 @@ internal sealed class PickupCoordinator
                 return null;
 
             var now = _didCommOptions.Now();
-            var owned = await OwnsAsync(peerDid, null, ct).ConfigureAwait(false);
-            return await ViewAsync(peerDid, null, owned, session, now, ct).ConfigureAwait(false);
+            var owned = await OwnsAsync(peerDid, PickupFilter.None, ct).ConfigureAwait(false);
+            return await ViewAsync(peerDid, PickupFilter.None, owned, session, now, ct).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -356,8 +393,8 @@ internal sealed class PickupCoordinator
             // The status is read first: if the store cannot be read there is no reply, and the
             // flag has not moved.
             var now = _didCommOptions.Now();
-            var owned = await OwnsAsync(peerDid, null, ct).ConfigureAwait(false);
-            var queue = await ReadQueueAsync(peerDid, null, owned, now, ct).ConfigureAwait(false);
+            var owned = await OwnsAsync(peerDid, PickupFilter.None, ct).ConfigureAwait(false);
+            var queue = await ReadQueueAsync(peerDid, PickupFilter.None, owned, now, ct).ConfigureAwait(false);
 
             // The mark is the status's own high-water sequence: a message is either counted in the
             // status this change answers with, or arrives after it and is pushed. (A peer with no
@@ -429,9 +466,10 @@ internal sealed class PickupCoordinator
             var storedExpiry = Earliest(expiresAt, AgedOutAt(now));
 
             // A DID URL is not normalised into its DID, and an over-long value is never looked up.
-            if (!BareDid.IsBareDid(recipientDid))
+            // Looked up and stored by its canonical form, whichever spelling the sender used (#126).
+            if (RecipientDids.OfBareDid(recipientDid) is not { } recipient)
                 return new PickupDeliveryResult(PickupDeliveryOutcome.NotRegistered, null, null);
-            var grant = await _mediation.FindGrantByRecipientDidAsync(recipientDid, ct).ConfigureAwait(false);
+            var grant = await _mediation.FindGrantByRecipientDidAsync(recipient, ct).ConfigureAwait(false);
             if (grant is null || !BareDid.IsBareDid(grant.PeerDid))
                 return new PickupDeliveryResult(PickupDeliveryOutcome.NotRegistered, null, null);
             peerDid = grant.PeerDid;
@@ -447,7 +485,7 @@ internal sealed class PickupCoordinator
             for (var attempt = 0; attempt < 2 && outcome == EnqueueOutcome.DuplicateId; attempt++)
             {
                 id = NewMessageId();
-                var record = new QueuedMessage(id, peerDid, recipientDid, payload, now, options.NotBefore, storedExpiry);
+                var record = new QueuedMessage(id, peerDid, recipient, payload, now, options.NotBefore, storedExpiry);
                 outcome = await _store.EnqueueAsync(record, lease, now, ct).ConfigureAwait(false);
             }
 
@@ -468,7 +506,7 @@ internal sealed class PickupCoordinator
             // The grant may have been revoked, and its records purged, between the lookup above and
             // the enqueue (L-057): a purge that ran first cannot have removed this record. Look again,
             // and when the DID no longer belongs to this grant remove exactly the record stored here.
-            switch (await RecheckRegistrationAsync(recipientDid, peerDid, ct).ConfigureAwait(false))
+            switch (await RecheckRegistrationAsync(recipient, peerDid, ct).ConfigureAwait(false))
             {
                 case Registration.Gone:
                     if (await RemoveQuietlyAsync(peerDid, id!).ConfigureAwait(false))
@@ -982,29 +1020,29 @@ internal sealed class PickupCoordinator
     // Whether the peer may see the scope it names (FR-PICK-02/03): its own grant, or a recipient
     // DID registered under its own grant. "Not registered" and "registered under another grant"
     // take the same single store call and give the same answer; nothing else is read or done for
-    // either. A value that is not a bare DID is never looked up (and never normalised).
-    private async ValueTask<bool> OwnsAsync(string peerDid, string? recipientDid, CancellationToken ct)
+    // either. A value that names no recipient is never looked up (and never normalised).
+    private async ValueTask<bool> OwnsAsync(string peerDid, PickupFilter filter, CancellationToken ct)
     {
-        if (recipientDid is null)
+        if (filter.IsNone)
             return await _mediation.GetGrantAsync(peerDid, ct).ConfigureAwait(false) is not null;
-        if (!BareDid.IsBareDid(recipientDid))
+        if (filter.NamesNobody)
             return false;
-        var grant = await _mediation.FindGrantByRecipientDidAsync(recipientDid, ct).ConfigureAwait(false);
+        var grant = await _mediation.FindGrantByRecipientDidAsync(filter.ForStore!, ct).ConfigureAwait(false);
         return string.Equals(grant?.PeerDid, peerDid, StringComparison.Ordinal);
     }
 
-    private async ValueTask<PickupStatusView> ViewAsync(string peerDid, string? recipientDid, bool owned, IReturnRouteSession? session, DateTimeOffset now, CancellationToken ct)
+    private async ValueTask<PickupStatusView> ViewAsync(string peerDid, PickupFilter filter, bool owned, IReturnRouteSession? session, DateTimeOffset now, CancellationToken ct)
     {
-        var queue = await ReadQueueAsync(peerDid, recipientDid, owned, now, ct).ConfigureAwait(false);
-        return new PickupStatusView(queue, now, IsLive(session), recipientDid);
+        var queue = await ReadQueueAsync(peerDid, filter, owned, now, ct).ConfigureAwait(false);
+        return new PickupStatusView(queue, now, IsLive(session), filter.Sent);
     }
 
     // The message store is read only for a scope the peer owns; anything else is an empty queue.
-    private async ValueTask<QueueStatus> ReadQueueAsync(string peerDid, string? recipientDid, bool owned, DateTimeOffset now, CancellationToken ct)
+    private async ValueTask<QueueStatus> ReadQueueAsync(string peerDid, PickupFilter filter, bool owned, DateTimeOffset now, CancellationToken ct)
     {
         if (!owned)
             return QueueStatus.Empty;
-        var queue = await _store.GetStatusAsync(peerDid, recipientDid, now, ct).ConfigureAwait(false);
+        var queue = await _store.GetStatusAsync(peerDid, filter.ForStore, now, ct).ConfigureAwait(false);
         if (queue is null || queue.MessageCount < 0 || queue.TotalBytes < 0 || queue.HighWaterSequence < 0)
             throw new InvalidOperationException("The message store returned a status outside its contract.");
         return queue;
@@ -1028,13 +1066,14 @@ internal sealed class PickupCoordinator
     private async Task<PickupOutcome?> LeaseAndPushAsync(
         string peerDid,
         int max,
-        string? recipientDid,
+        PickupFilter filter,
         IReturnRouteSession session,
         Func<IReadOnlyList<DeliveredMessage>, Message> buildDelivery,
         DateTimeOffset now,
         string messageId,
         CancellationToken ct)
     {
+        var recipientDid = filter.ForStore;
         // Over a live session the lease also ends when the session closes; over HTTP by time only.
         // Never a push lease: what a delivery-request leaves unacknowledged is not marked
         // (only a live push that comes back unacknowledged is kept from live pushes).

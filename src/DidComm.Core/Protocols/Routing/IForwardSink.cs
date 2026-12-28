@@ -29,6 +29,12 @@ namespace DidComm.Protocols.Routing;
 /// reads the same facts from it.
 /// </para>
 /// <para>
+/// <strong>Looking the recipient up.</strong> <see cref="ForwardProcessingResult.NextHop"/> is the
+/// forward's <c>next</c> as the sender wrote it: it can name a key of the recipient, or write a
+/// did:peer DID in its other spelling (PRD §4.3). A sink with a table of its own converts both sides
+/// with <c>RecipientDids.Canonicalize</c> of the <c>DidComm.Mediator</c> package before it compares.
+/// </para>
+/// <para>
 /// <strong>DI rule.</strong> An implementation MUST NOT take <see cref="ProtocolHandlerRegistry"/>
 /// or <see cref="ProtocolDispatcher"/> in its constructor: the registry's factory constructs every
 /// <see cref="IProtocolHandler"/>, including <see cref="ForwardHandler"/>, which takes the sink —

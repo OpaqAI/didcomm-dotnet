@@ -249,7 +249,7 @@ public sealed class MessagePickupHandlerIdentityTests
             "a value with quotes, a line break and a character outside the BMP" => h.Bob + "\"'\r\n<&>\\ \U0001F512 é",
             _ => throw new ArgumentOutOfRangeException(nameof(what)),
         };
-        var expectedReads = lookedUp ? new[] { ("FindGrantByRecipientDidAsync", value) } : Array.Empty<(string, string)>();
+        var expectedReads = lookedUp ? new[] { ("FindGrantByRecipientDidAsync", RecipientDids.Canonicalize(value)!) } : Array.Empty<(string, string)>();
 
         // status-request: status echoing the value, with message_count 0 and no time members.
         h.ResetTraces();
@@ -458,7 +458,7 @@ public sealed class MessagePickupHandlerIdentityTests
         var own = h.StatusRequest(h.Bob, h.Bob);
         (await h.SendAsync(own, session)).ShouldBeStatus(own, h.Mediator, h.Bob, 0, 0, live: false, recipientDid: h.Bob);
         h.StoreTrace.Should().BeEmpty();
-        h.Mediation.Reads.Should().Equal(("FindGrantByRecipientDidAsync", h.Bob));
+        h.Mediation.Reads.Should().Equal(("FindGrantByRecipientDidAsync", RecipientDids.Canonicalize(h.Bob)!));
         var ownFetch = h.DeliveryRequest(h.Bob, 10, h.Bob);
         (await h.SendAsync(ownFetch, session)).ShouldBeStatus(ownFetch, h.Mediator, h.Bob, 0, 0, live: false, recipientDid: h.Bob);
         session.Attempts.Should().BeEmpty();
@@ -471,7 +471,7 @@ public sealed class MessagePickupHandlerIdentityTests
         (await h.SendAsync(byRegistered, session)).ShouldBeStatus(byRegistered, h.Mediator, h.Bob, 2, 300, live: false, recipientDid: registered, times: times);
 
         // Once registered, his own DID is a filter like any other (and still empty).
-        await h.Mediation.Inner.UpdateRecipientsAsync(h.Bob, new[] { new RecipientUpdate(h.Bob, RecipientUpdateAction.Add) }, default);
+        await h.Mediation.Inner.UpdateRecipientsAsync(h.Bob, new[] { new RecipientChange(h.Bob, RecipientUpdateAction.Add) }, default);
         h.ResetTraces();
         var nowRegistered = h.StatusRequest(h.Bob, h.Bob);
         (await h.SendAsync(nowRegistered, session)).ShouldBeStatus(nowRegistered, h.Mediator, h.Bob, 0, 0, live: false, recipientDid: h.Bob);
@@ -489,7 +489,7 @@ public sealed class MessagePickupHandlerIdentityTests
         var kept1 = await h.QueueAsync(h.Alice, 100, 1);
         var stale = new[] { await h.QueueAsync(removed, 200, 2), await h.QueueAsync(removed, 300, 3) };
         var kept2 = await h.QueueAsync(h.Alice, 400, 4);
-        (await h.Mediation.Inner.UpdateRecipientsAsync(h.Alice, new[] { new RecipientUpdate(removed, RecipientUpdateAction.Remove) }, default))
+        (await h.Mediation.Inner.UpdateRecipientsAsync(h.Alice, new[] { new RecipientChange(removed, RecipientUpdateAction.Remove) }, default))
             .Should().Equal(RecipientStoreOutcome.Removed);
         var session = h.Http(h.Alice);
 
@@ -518,7 +518,7 @@ public sealed class MessagePickupHandlerIdentityTests
         removal.Ids.Should().Equal(stale);
         h.Store.PurgedRecipients.Should().BeEmpty();
         h.StoreTrace.Should().Equal("LeaseAsync", "AcknowledgeAsync");
-        h.Mediation.Reads.Should().Equal(("GetGrantAsync", h.Alice), ("FindGrantByRecipientDidAsync", h.Alice), ("FindGrantByRecipientDidAsync", removed));
+        h.Mediation.Reads.Should().Equal(("GetGrantAsync", h.Alice), ("FindGrantByRecipientDidAsync", RecipientDids.Canonicalize(h.Alice)!), ("FindGrantByRecipientDidAsync", RecipientDids.Canonicalize(removed)!));
         h.Store.Inner.MessageCount.Should().Be(2);
         (await h.DeliverableAsync(h.Alice)).Should().BeEmpty("the two delivered messages are under their lease, waiting for messages-received");
         var line = h.Fixture.PickupLogs.Skip(logged).Should().ContainSingle().Subject;
@@ -544,7 +544,7 @@ public sealed class MessagePickupHandlerIdentityTests
         var stale2 = await h.QueueAsync(gone2, 100, 3);
         var stale3 = await h.QueueAsync(gone1, 100, 4);
         var keptId2 = await h.QueueAsync(kept, 100, 5);
-        await h.Mediation.Inner.UpdateRecipientsAsync(h.Alice, new[] { new RecipientUpdate(gone1, RecipientUpdateAction.Remove), new RecipientUpdate(gone2, RecipientUpdateAction.Remove) }, default);
+        await h.Mediation.Inner.UpdateRecipientsAsync(h.Alice, new[] { new RecipientChange(gone1, RecipientUpdateAction.Remove), new RecipientChange(gone2, RecipientUpdateAction.Remove) }, default);
         var session = h.Http(h.Alice);
         h.ResetTraces();
 
@@ -554,9 +554,9 @@ public sealed class MessagePickupHandlerIdentityTests
         session.Sent.Should().ContainSingle().Which.ShouldBeDelivery(fetch, h.Mediator, h.Alice, null, new[] { keptId1, keptId2 });
         h.Mediation.Reads.Should().Equal(
             ("GetGrantAsync", h.Alice),
-            ("FindGrantByRecipientDidAsync", gone1),
-            ("FindGrantByRecipientDidAsync", kept),
-            ("FindGrantByRecipientDidAsync", gone2));
+            ("FindGrantByRecipientDidAsync", RecipientDids.Canonicalize(gone1)!),
+            ("FindGrantByRecipientDidAsync", RecipientDids.Canonicalize(kept)!),
+            ("FindGrantByRecipientDidAsync", RecipientDids.Canonicalize(gone2)!));
         // One removal, of the three leased records of the two DIDs that are gone, in lease order.
         var removal = h.Store.Acknowledged.Should().ContainSingle().Subject;
         removal.GrantPeerDid.Should().Be(h.Alice);
@@ -583,7 +583,7 @@ public sealed class MessagePickupHandlerIdentityTests
         for (var i = 0; i < staleCount; i++)
             stale.Add(await h.QueueAsync(removed, 100 + i, (byte)i));
         var kept = await h.QueueAsync(h.Alice, 300, 9);
-        await h.Mediation.Inner.UpdateRecipientsAsync(h.Alice, new[] { new RecipientUpdate(removed, RecipientUpdateAction.Remove) }, default);
+        await h.Mediation.Inner.UpdateRecipientsAsync(h.Alice, new[] { new RecipientChange(removed, RecipientUpdateAction.Remove) }, default);
         var session = h.Http(h.Alice);
         h.ResetTraces();
 
@@ -613,7 +613,7 @@ public sealed class MessagePickupHandlerIdentityTests
         var old = new[] { await h.QueueAsync(moved, 200, 2), await h.QueueAsync(moved, 300, 3) };
 
         // Alice drops the DID; Bob registers it; a new message for it arrives.
-        await h.Mediation.Inner.UpdateRecipientsAsync(h.Alice, new[] { new RecipientUpdate(moved, RecipientUpdateAction.Remove) }, default);
+        await h.Mediation.Inner.UpdateRecipientsAsync(h.Alice, new[] { new RecipientChange(moved, RecipientUpdateAction.Remove) }, default);
         await h.EnrolAsync(h.Bob, h.Bob, moved);
         var fresh = await h.QueueAsync(moved, 400, 4);
         h.Store.Enqueued.Last().Message.GrantPeerDid.Should().Be(h.Bob, "a message is filed under the grant that holds its recipient DID when it arrives");

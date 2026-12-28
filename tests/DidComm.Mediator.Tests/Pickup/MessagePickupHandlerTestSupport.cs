@@ -64,7 +64,7 @@ internal sealed class MessagePickupHandlerMediationStore : IMediationStore
         return Inner.RevokeAsync(peerDid, ct);
     }
 
-    public ValueTask<IReadOnlyList<RecipientStoreOutcome>> UpdateRecipientsAsync(string peerDid, IReadOnlyList<RecipientUpdate> updates, CancellationToken ct)
+    public ValueTask<IReadOnlyList<RecipientStoreOutcome>> UpdateRecipientsAsync(string peerDid, IReadOnlyList<RecipientChange> updates, CancellationToken ct)
     {
         Calls.Enqueue(nameof(UpdateRecipientsAsync));
         return Inner.UpdateRecipientsAsync(peerDid, updates, ct);

@@ -112,14 +112,15 @@ internal sealed class HandlerFakeStore : IMediationStore
     public InMemoryMediationStore Inner { get; }
 
     public ConcurrentQueue<string> Calls { get; } = new();
-    public ConcurrentQueue<(string PeerDid, IReadOnlyList<RecipientUpdate> Updates)> UpdateCalls { get; } = new();
+    public ConcurrentQueue<(string PeerDid, IReadOnlyList<RecipientChange> Updates)> UpdateCalls { get; } = new();
     public ConcurrentQueue<(string PeerDid, int Offset, int Limit)> ListCalls { get; } = new();
     public ConcurrentQueue<MediationGrant> GrantCalls { get; } = new();
 
     public Func<string, CancellationToken, ValueTask<MediationGrant?>>? OnGetGrant { get; set; }
     public Func<MediationGrant, CancellationToken, ValueTask<MediationGrant?>>? OnGrant { get; set; }
-    public Func<string, IReadOnlyList<RecipientUpdate>, CancellationToken, ValueTask<IReadOnlyList<RecipientStoreOutcome>>>? OnUpdateRecipients { get; set; }
+    public Func<string, IReadOnlyList<RecipientChange>, CancellationToken, ValueTask<IReadOnlyList<RecipientStoreOutcome>>>? OnUpdateRecipients { get; set; }
     public Func<string, int, int, CancellationToken, ValueTask<RecipientPage>>? OnListRecipients { get; set; }
+    public Func<string, CancellationToken, ValueTask<MediationGrant?>>? OnFindGrantByRecipientDid { get; set; }
 
     /// <summary>Calls that can change the store.</summary>
     public int MutatingCalls => Calls.Count(c => c is nameof(GrantAsync) or nameof(RevokeAsync) or nameof(UpdateRecipientsAsync));
@@ -151,7 +152,7 @@ internal sealed class HandlerFakeStore : IMediationStore
         return Inner.RevokeAsync(peerDid, ct);
     }
 
-    public ValueTask<IReadOnlyList<RecipientStoreOutcome>> UpdateRecipientsAsync(string peerDid, IReadOnlyList<RecipientUpdate> updates, CancellationToken ct)
+    public ValueTask<IReadOnlyList<RecipientStoreOutcome>> UpdateRecipientsAsync(string peerDid, IReadOnlyList<RecipientChange> updates, CancellationToken ct)
     {
         Calls.Enqueue(nameof(UpdateRecipientsAsync));
         UpdateCalls.Enqueue((peerDid, updates.ToArray()));
@@ -168,7 +169,7 @@ internal sealed class HandlerFakeStore : IMediationStore
     public ValueTask<MediationGrant?> FindGrantByRecipientDidAsync(string recipientDid, CancellationToken ct)
     {
         Calls.Enqueue(nameof(FindGrantByRecipientDidAsync));
-        return Inner.FindGrantByRecipientDidAsync(recipientDid, ct);
+        return OnFindGrantByRecipientDid is { } hook ? hook(recipientDid, ct) : Inner.FindGrantByRecipientDidAsync(recipientDid, ct);
     }
 }
 

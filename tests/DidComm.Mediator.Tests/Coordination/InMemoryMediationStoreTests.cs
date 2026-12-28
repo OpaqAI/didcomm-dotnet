@@ -22,9 +22,9 @@ public sealed class InMemoryMediationStoreTests(ITestOutputHelper output)
     private static InMemoryMediationStore NewStore(int maxGrants = 100, int perGrant = 100, int total = 1000)
         => new(new CoordinateMediationOptions { MaxGrants = maxGrants, MaxRecipientsPerGrant = perGrant, MaxRecipients = total });
 
-    private static RecipientUpdate Add(string did) => new(did, RecipientUpdateAction.Add);
+    private static RecipientChange Add(string did) => new(did, RecipientUpdateAction.Add);
 
-    private static RecipientUpdate Remove(string did) => new(did, RecipientUpdateAction.Remove);
+    private static RecipientChange Remove(string did) => new(did, RecipientUpdateAction.Remove);
 
     private static async Task<InMemoryMediationStore> WithGrantsAsync(InMemoryMediationStore store, params string[] peers)
     {
@@ -175,8 +175,8 @@ public sealed class InMemoryMediationStoreTests(ITestOutputHelper output)
     public async Task An_empty_batch_returns_an_empty_list()
     {
         var store = await WithGrantsAsync(NewStore(), Bob);
-        (await store.UpdateRecipientsAsync(Bob, Array.Empty<RecipientUpdate>(), None)).Should().BeEmpty();
-        (await store.UpdateRecipientsAsync("did:example:nobody", Array.Empty<RecipientUpdate>(), None)).Should().BeEmpty();
+        (await store.UpdateRecipientsAsync(Bob, Array.Empty<RecipientChange>(), None)).Should().BeEmpty();
+        (await store.UpdateRecipientsAsync("did:example:nobody", Array.Empty<RecipientChange>(), None)).Should().BeEmpty();
     }
 
     [Fact]
@@ -350,7 +350,7 @@ public sealed class InMemoryMediationStoreTests(ITestOutputHelper output)
         await FluentActions.Awaiting(async () => await store.GrantAsync(new MediationGrant(null!, Routing), None)).Should().ThrowAsync<ArgumentNullException>();
         await FluentActions.Awaiting(async () => await store.GrantAsync(new MediationGrant("did:example:x", null!), None)).Should().ThrowAsync<ArgumentNullException>();
         await FluentActions.Awaiting(async () => await store.RevokeAsync(null!, None)).Should().ThrowAsync<ArgumentNullException>();
-        await FluentActions.Awaiting(async () => await store.UpdateRecipientsAsync(null!, Array.Empty<RecipientUpdate>(), None)).Should().ThrowAsync<ArgumentNullException>();
+        await FluentActions.Awaiting(async () => await store.UpdateRecipientsAsync(null!, Array.Empty<RecipientChange>(), None)).Should().ThrowAsync<ArgumentNullException>();
         await FluentActions.Awaiting(async () => await store.UpdateRecipientsAsync(Bob, null!, None)).Should().ThrowAsync<ArgumentNullException>();
         await FluentActions.Awaiting(async () => await store.ListRecipientsAsync(null!, 0, 1, None)).Should().ThrowAsync<ArgumentNullException>();
         await FluentActions.Awaiting(async () => await store.ListRecipientsAsync(Bob, -1, 1, None)).Should().ThrowAsync<ArgumentOutOfRangeException>();

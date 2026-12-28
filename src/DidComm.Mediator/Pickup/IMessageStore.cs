@@ -13,8 +13,8 @@ namespace DidComm.Mediator.Pickup;
 /// be thread-safe. The contract it has to keep:
 /// </para>
 /// <list type="bullet">
-/// <item><description><strong>Everything is confined to a grant.</strong> Each operation names a <c>grantPeerDid</c> — the DID subject of the recipient that enrolled (<c>MediationGrant.PeerDid</c>) — and touches only records stored under it. A message id means something only together with its grant: an id held under another grant is a plain miss, reported and handled exactly like an id nobody holds. Keys are bare DIDs of at most 2048 characters, compared ordinally; the store parses nothing.</description></item>
-/// <item><description><strong>Payloads are DIDComm messages in encrypted form.</strong> A Message Pickup delivery may carry nothing else (3.0 L172, 4.0 L261), and <see cref="MessagePickupQueue.DeliverAsync"/> refuses anything else before it calls the store (<see cref="PickupDeliveryOutcome.NotEncrypted"/>); a host that writes records into its store directly takes on that check, because the delivery paths do not judge a stored payload again.</description></item>
+/// <item><description><strong>Everything is confined to a grant.</strong> Each operation names a <c>grantPeerDid</c> — the DID subject of the recipient that enrolled (<c>MediationGrant.PeerDid</c>) — and touches only records stored under it. A message id means something only together with its grant: an id held under another grant is a plain miss, reported and handled exactly like an id nobody holds. Keys are bare DIDs of at most 2048 characters, compared ordinally; the store parses nothing. Every recipient DID a store gets is in its canonical form (<see cref="Coordination.RecipientDids.Canonicalize"/>); every peer DID is the exact DID that authenticated.</description></item>
+/// <item><description><strong>Payloads are DIDComm messages in encrypted form.</strong> A Message Pickup delivery may carry nothing else (3.0 L172, 4.0 L261), and <see cref="MessagePickupQueue.DeliverAsync"/> refuses anything else before it calls the store (<see cref="PickupDeliveryOutcome.NotEncrypted"/>); a host that writes records into its store directly takes on that check, because the delivery paths do not judge a stored payload again. Such a host also writes each record's <see cref="QueuedMessage.RecipientDid"/> in its canonical form: the mediator looks that value up as it is, and removes a record whose recipient DID it does not find registered.</description></item>
 /// <item><description><strong>A record is in exactly one place.</strong> It is stored once by <see cref="EnqueueAsync"/> and leaves by <see cref="AcknowledgeAsync"/> or a purge. A lease is a mark on the record (the lease's id, an owner token and an expiry instant), never a move: ending a lease — by <see cref="ReleaseAsync"/>, <see cref="ReturnUnsentAsync"/>, <see cref="ReleaseLeasesAsync"/> or the passing of its expiry — never copies, re-inserts or re-orders the record.</description></item>
 /// <item><description><strong>A lease is given back only by its taker.</strong> <see cref="ReleaseAsync"/> (and <see cref="ReturnUnsentAsync"/>) names the lease it ends (<see cref="MessageLease.Id"/>) and leaves a record alone when it carries another lease by now — the first one ran out and somebody else took the record — so a late clean-up can never make a message that was just delivered deliverable again.</description></item>
 /// <item><description><strong>A record that was passed over stays where it is.</strong> <see cref="PassOverAsync"/> marks a record the taker could not deliver for now: it stays stored and counted, in its position, and <see cref="LeaseAsync"/> does not hand it out again before the instant given — whatever happens to leases, sessions or connections in the meantime. The mark and the number of times it was set (<see cref="QueuedMessage.PassOvers"/>) belong to the record and last as long as it does; they are what lets a recipient's later requests get past such records instead of meeting the same ones first every time.</description></item>
@@ -178,7 +178,7 @@ public interface IMessageStore
     /// acknowledged). Records that are not yet due are retained but not reported.
     /// </summary>
     /// <param name="grantPeerDid">The grant to report on.</param>
-    /// <param name="recipientDid">Report on this recipient DID only, or <c>null</c> for the whole grant.</param>
+    /// <param name="recipientDid">Report on this recipient DID only (canonical form), or <c>null</c> for the whole grant.</param>
     /// <param name="now">The instant to judge by.</param>
     /// <param name="ct">Cancellation token.</param>
     ValueTask<QueueStatus> GetStatusAsync(string grantPeerDid, string? recipientDid, DateTimeOffset now, CancellationToken ct);
@@ -190,7 +190,7 @@ public interface IMessageStore
     /// registered to the peer, removes just those records by id with <see cref="AcknowledgeAsync"/>.
     /// </summary>
     /// <param name="grantPeerDid">The grant.</param>
-    /// <param name="recipientDid">The recipient DID whose records go.</param>
+    /// <param name="recipientDid">The recipient DID whose records go, in its canonical form: <see cref="Coordination.RecipientChange.RecipientDid"/> of the change that removed it.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>How many records were removed.</returns>
     ValueTask<int> PurgeRecipientAsync(string grantPeerDid, string recipientDid, CancellationToken ct);
@@ -211,7 +211,7 @@ public interface IMessageStore
 /// <summary>A message held for pickup, as <see cref="IMessageStore"/> keeps it.</summary>
 /// <param name="Id">The mediator's id for the message: what a <c>delivery</c> carries as the attachment <c>id</c> and a <c>messages-received</c> sends back. Unique within the grant, opaque, never derived from the message.</param>
 /// <param name="GrantPeerDid">The grant the message is held under: the DID subject of the recipient that enrolled (<c>MediationGrant.PeerDid</c>). The first half of the record's key.</param>
-/// <param name="RecipientDid">The registered DID the message was addressed to (a forward's <c>next</c>, as a DID subject).</param>
+/// <param name="RecipientDid">The registered DID the message was addressed to (the DID subject of a forward's <c>next</c>), in its canonical form, whichever spelling the forward used.</param>
 /// <param name="Payload">The encrypted message, exactly as received.</param>
 /// <param name="ReceivedAt">When the mediator accepted the message.</param>
 /// <param name="NotBefore">The message must not be delivered before this instant (a forward's <c>delay_milli</c>, FR-ROUTE-10); <c>null</c> for none.</param>
@@ -293,7 +293,7 @@ public sealed record MessageLease(string? Owner, DateTimeOffset ExpiresAt)
 
 /// <summary>What <see cref="IMessageStore.LeaseAsync"/> is asked for.</summary>
 /// <param name="GrantPeerDid">The grant whose records are wanted.</param>
-/// <param name="RecipientDid">Only records for this recipient DID, or <c>null</c> for any record of the grant.</param>
+/// <param name="RecipientDid">Only records for this recipient DID (canonical form), or <c>null</c> for any record of the grant.</param>
 /// <param name="MaxMessages">The largest number of records to take. Zero takes nothing.</param>
 /// <param name="MaxPayloadBytes">The largest payload total to take, in bytes; the first deliverable record is taken whatever its size.</param>
 /// <param name="Now">The instant to judge expiry, not-before times and existing leases by.</param>

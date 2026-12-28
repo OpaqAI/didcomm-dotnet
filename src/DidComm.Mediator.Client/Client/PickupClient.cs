@@ -505,9 +505,11 @@ public sealed class PickupClient
     /// </para>
     /// <para>
     /// <strong>The <paramref name="recipientDid"/> filter.</strong> Under a filter a message counts as
-    /// that DID's only when one of that DID's own keys opened it. The other recipients an envelope
-    /// lists are not proof: whoever writes an envelope can list anyone, so a message is never
-    /// accepted for a DID because its envelope names that DID. A message the filter turned away is
+    /// that DID's only when one of that DID's own keys opened it (a did:peer DID counts in either of
+    /// its spellings: a did:peer:2 or its did:peer:3, a did:peer:4 long or short). The other
+    /// recipients an envelope lists are not proof: whoever writes an envelope can list anyone, so a
+    /// message is never accepted for a DID because its envelope names that DID. A message the filter
+    /// turned away is
     /// returned as a failed item ("for another of your DIDs"). It opened, so its
     /// <see cref="PickupItem.Inconclusive"/> is <c>false</c> and it is not remembered; and it is not
     /// acknowledged. It is yours to settle: take it with a fetch without the filter, or discard it
@@ -1086,7 +1088,8 @@ public sealed class PickupClient
 
     // D-20 (owner decision 1-A on the L-063 stop): a message that unpacked is the filter's DID's only
     // when one of that DID's own keys opened it: the DID subject of the key that decrypted the
-    // innermost envelope (UnpackResult.RecipientKid) is the filter's DID. The envelope's other
+    // innermost envelope (UnpackResult.RecipientKid) is the filter's DID, in either spelling of a
+    // did:peer DID (CanonicalDid, #126: a mediator holds both as one recipient). The envelope's other
     // recipient labels are not evidence (L-040): a co-recipient that re-encrypts a message, or a
     // relay that appends a label to an envelope without `apv`, can write any of them (ADV1-2,
     // ADV1-3). The consequence for a message a sender encrypted to two of our DIDs is documented on
@@ -1100,7 +1103,7 @@ public sealed class PickupClient
         var kid = unpacked.RecipientKid;
         return kid is not null
                && IdentifierLimits.IsWithinKeyIdLimits(kid)
-               && string.Equals(DidSubject.DidSubjectOf(kid), recipientDid, StringComparison.Ordinal);
+               && CanonicalDid.Same(kid, recipientDid);
     }
 
     private static void RequireBareDid(string? value, string parameter)

@@ -33,6 +33,14 @@ public enum MediationDecision
 /// granted or registered (a <c>mediate-request</c> gets no reply, a <c>recipient-update</c> entry
 /// gets <c>server_error</c>) and only the exception's type name is logged.
 /// </para>
+/// <para>
+/// <strong>Rules about a recipient DID.</strong> <see cref="MayRegisterAsync"/> gets the DID as the
+/// peer wrote it, so that a proof of control can resolve it. did:peer gives one recipient two
+/// spellings (a did:peer:2 and its did:peer:3, the long and the short form of a did:peer:4), and
+/// the peer chooses which one it sends. An allow-list or a deny-list converts both its entries and
+/// the DID asked about with <see cref="RecipientDids.Canonicalize"/> before it compares them;
+/// compared as plain strings, a deny-list lets the other spelling past.
+/// </para>
 /// </remarks>
 public interface IMediationPolicy
 {
@@ -52,7 +60,7 @@ public interface IMediationPolicy
     /// not asked about.
     /// </summary>
     /// <param name="peerDid">The DID subject of the peer that holds the grant.</param>
-    /// <param name="recipientDid">The bare DID it wants forwards accepted for.</param>
+    /// <param name="recipientDid">The bare DID it wants forwards accepted for, as it wrote it. Convert it with <see cref="RecipientDids.Canonicalize"/> before you compare it with a list.</param>
     /// <param name="context">The dispatch context of the request.</param>
     /// <param name="ct">Cancellation token.</param>
     ValueTask<bool> MayRegisterAsync(string peerDid, string recipientDid, ProtocolContext context, CancellationToken ct);

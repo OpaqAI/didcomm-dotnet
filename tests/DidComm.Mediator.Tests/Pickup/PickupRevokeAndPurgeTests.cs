@@ -240,7 +240,8 @@ public sealed class PickupRevokeAndPurgeTests
 
         (await fixture.Queue.DeliverAsync(peer, PickupFixture.Payload(20))).Outcome.Should().Be(PickupDeliveryOutcome.Queued);
 
-        mediation.Lookups.Should().Equal(peer, peer);
+        var key = RecipientDids.Canonicalize(peer);
+        mediation.Lookups.Should().Equal(key, key);
         fixture.FakeStore!.Calls.Should().Equal(nameof(IMessageStore.EnqueueAsync));
     }
 

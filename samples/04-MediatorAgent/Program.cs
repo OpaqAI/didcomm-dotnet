@@ -768,7 +768,7 @@ public static class Program
         // store is add-then-read only.
         foreach (var key in account.Privates.Concat(publicDid.Privates)) secrets.Add(key);
         var registered = await grants.UpdateRecipientsAsync(
-            account.Did, new[] { new RecipientUpdate(publicDid.Did, RecipientUpdateAction.Add) }, CancellationToken.None);
+            account.Did, new[] { new RecipientChange(publicDid.Did, RecipientUpdateAction.Add) }, CancellationToken.None);
         narrator.Value($"[operator] {name} enrolled; the DID {name} gives to senders is registered", registered[0]);
         return (account, publicDid);
     }
