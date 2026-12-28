@@ -773,6 +773,34 @@ public sealed class WebSocketTransportBehaviorTests
     }
 
     [Fact]
+    public async Task A_host_name_no_lookup_takes_fails_fast_instead_of_burning_the_reconnect_budget()
+    {
+        // #129: a host longer than 255 characters is refused by the same connect-time check (the only
+        // one that looks names up with ResolveDnsNames = false). No reconnect can make the lookup take it.
+        var longHost = string.Join('.', Enumerable.Repeat(new string('a', 60), 5)) + ".example";
+        var factoryCalls = 0;
+        var options = Options.Create(new WebSocketTransportOptions
+        {
+            AllowedSchemes = new[] { "ws", "wss" },
+            MaxReconnectAttempts = 3,
+            ReconnectBaseDelay = TimeSpan.FromMilliseconds(1),
+            OutboundEndpointPolicy = new OutboundEndpointPolicy { ResolveDnsNames = false },
+            WebSocketFactory = () => { factoryCalls++; return new ClientWebSocket(); },
+        });
+        await using var transport = new WebSocketDidCommTransport(options);
+        var request = new TransportRequest(
+            new Uri($"ws://{longHost}/socket"), new byte[] { 1 }, "application/didcomm-encrypted+json");
+
+        var ex = (await ((Func<Task>)(() => transport.SendAsync(request, default)))
+            .Should().ThrowAsync<TransportException>()).Which;
+
+        factoryCalls.Should().Be(1, "no reconnect may be attempted for a name that can never be looked up");
+        ex.Message.Should().NotContain("exhausting the reconnect budget").And.NotContain("private or reserved", "that is not why it was refused");
+        ex.InnerException.Should().BeOfType<TransportException>()
+            .Which.Message.Should().Contain("cannot be looked up");
+    }
+
+    [Fact]
     public async Task A_send_that_loses_the_race_to_dispose_surfaces_ObjectDisposedException_not_a_budget_error()
     {
         // Issue #72 nit: a send that passes the entry check, queues on the send gate behind an

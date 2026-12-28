@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using System.IO;
 using System.Net;
+using System.Net.Security;
 using System.Net.Sockets;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 
 namespace DidComm.InteropTests.Transports.Proxy;
@@ -11,7 +13,9 @@ namespace DidComm.InteropTests.Transports.Proxy;
 /// each (an absolute-form request such as <c>POST http://203.0.113.10/x HTTP/1.1</c>, or
 /// <c>CONNECT host:port HTTP/1.1</c>), records its request line, and then hands the connection to the
 /// test's <see cref="Respond"/> function. A connection that opens with a SOCKS greeting is recorded as
-/// <c>SOCKS4</c> / <c>SOCKS5</c> and closed. Without a responder it closes every connection at once.
+/// <c>SOCKS4</c> / <c>SOCKS5</c> and handed to <see cref="RespondToSocks"/>, or closed when that is not
+/// set. Without a responder it closes every connection at once. With a certificate it speaks TLS, as an
+/// <c>https</c> proxy does.
 /// </summary>
 /// <remarks>
 /// L-065: tests wait on what they assert. <see cref="WaitForRequestsAsync"/> completes when the
@@ -24,6 +28,7 @@ internal sealed class StandInProxy : IAsyncDisposable
     private const int MaxHead = 64 * 1024;
 
     private readonly TcpListener _listener;
+    private readonly X509Certificate2? _certificate;
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _acceptLoop;
     private readonly ConcurrentQueue<string> _requests = new();
@@ -37,9 +42,11 @@ internal sealed class StandInProxy : IAsyncDisposable
     /// once per connection, with the recorded request line. <c>null</c> closes every connection.
     /// </param>
     /// <param name="address">The address to listen on.</param>
-    public StandInProxy(Func<StandInConnection, Task>? respond = null, IPAddress? address = null)
+    /// <param name="certificate">The server certificate for TLS, or <c>null</c> for plain TCP. The caller disposes it.</param>
+    public StandInProxy(Func<StandInConnection, Task>? respond = null, IPAddress? address = null, X509Certificate2? certificate = null)
     {
         Respond = respond;
+        _certificate = certificate;
         _listener = new TcpListener(address ?? IPAddress.Loopback, 0);
         _listener.Start();
         Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
@@ -51,6 +58,11 @@ internal sealed class StandInProxy : IAsyncDisposable
 
     /// <summary>The responder (see the constructor).</summary>
     public Func<StandInConnection, Task>? Respond { get; set; }
+
+    /// <summary>
+    /// What to do with a SOCKS connection after its first byte (the version) was read; <c>null</c> closes it.
+    /// </summary>
+    public Func<StandInConnection, Task>? RespondToSocks { get; set; }
 
     /// <summary>Connections accepted so far (counted before anything is read).</summary>
     public int Accepted => Volatile.Read(ref _accepted);
@@ -122,12 +134,18 @@ internal sealed class StandInProxy : IAsyncDisposable
         {
             try
             {
-                var stream = client.GetStream();
+                Stream stream = client.GetStream();
+                if (_certificate is not null)
+                {
+                    var tls = new SslStream(stream);
+                    await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = _certificate }, _stop.Token);
+                    stream = tls;
+                }
                 var line = await ReadRequestLineAsync(stream, _stop.Token);
                 if (line is null)
                     return;
                 Record(line);
-                if (Respond is { } respond && !line.StartsWith("SOCKS", StringComparison.Ordinal))
+                if ((line.StartsWith("SOCKS", StringComparison.Ordinal) ? RespondToSocks : Respond) is { } respond)
                     await respond(new StandInConnection(line, stream, _stop.Token));
             }
             catch (Exception)
@@ -193,7 +211,7 @@ internal sealed class StandInProxy : IAsyncDisposable
 /// <param name="RequestLine">The recorded request line.</param>
 /// <param name="Stream">The connection.</param>
 /// <param name="Stopping">Cancelled when the stand-in is disposed.</param>
-internal sealed record StandInConnection(string RequestLine, NetworkStream Stream, CancellationToken Stopping)
+internal sealed record StandInConnection(string RequestLine, Stream Stream, CancellationToken Stopping)
 {
     /// <summary>Write a raw response, e.g. <c>"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n"</c>.</summary>
     /// <param name="response">The response text.</param>

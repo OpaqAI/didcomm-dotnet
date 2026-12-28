@@ -106,15 +106,57 @@ public sealed class WebSocketTrustedProxyTests
     [Fact]
     public async Task Reconnects_go_through_the_named_proxy_like_first_connects()
     {
-        await using var proxy = new StandInProxy(c => c.StatusAsync("403 Forbidden"));
+        await using var proxy = Refusing();
         await using var transport = Transport(Through(proxy.Address(), 2, new StrongBox<int>()));
 
         var thrown = await SendFailsAsync(transport, Request(Public));
 
-        // Three CONNECTs: the first attempt and both reconnects. Each is recorded before its 403.
+        // Three CONNECTs: the first attempt and both reconnects. Each is recorded before its 502.
         await proxy.WaitForRequestsAsync(3, HangGuard);
         proxy.Requests.Should().Equal(Enumerable.Repeat("CONNECT 203.0.113.10:80 HTTP/1.1", 3));
-        thrown.Message.Should().Contain("exhausting the reconnect budget (2 attempt(s))", "a proxy's refusal is transient");
+        thrown.Message.Should().Contain("exhausting the reconnect budget (2 attempt(s))", "a proxy that could not reach the destination may reach it the next time");
+    }
+
+    // ---- The proxy refuses the destination (#129) ----
+
+    [Theory]
+    [InlineData("ws://203.0.113.10/x", "403 Forbidden", false)]
+    [InlineData("wss://203.0.113.10/x", "403 Forbidden", false)]
+    [InlineData("ws://203.0.113.10/x", "407 Proxy Authentication Required", false)]
+    [InlineData("ws://203.0.113.10/x", "403 Forbidden", true)]
+    public async Task A_destination_the_proxy_refuses_ends_the_send_on_the_first_attempt(string destination, string status, bool session)
+    {
+        await using var proxy = new StandInProxy(c => c.StatusAsync(status));
+        var sockets = new StrongBox<int>();
+        await using var transport = Transport(Through(proxy.Address(), 3, sockets));
+        var request = Request(new Uri(destination));
+        if (session)
+            request = request with { ReturnRoute = ReturnRouteMode.All, LocalDid = "did:example:alice", PeerDid = "did:example:bob" };
+
+        var thrown = await SendFailsAsync(transport, request);
+
+        proxy.Requests.Should().ContainSingle("the proxy would answer each reconnect the same way");
+        sockets.Value.Should().Be(1, "no reconnect was attempted");
+        thrown.Should().BeOfType<TransportException>(Describe(thrown));
+        thrown.Message.Should().Contain("the TrustedProxy refused the destination").And.NotContain("exhausting the reconnect budget");
+    }
+
+    [Fact]
+    public async Task After_the_proxy_refused_a_destination_the_next_send_asks_it_again()
+    {
+        var peer = new TunnelledWebSocketPeer();
+        await using var proxy = new StandInProxy(c => c.StatusAsync("403 Forbidden"));
+        await using (var transport = Transport(Through(proxy.Address(), 3, new StrongBox<int>())))
+        {
+            await SendFailsAsync(transport, Request(Public));
+            proxy.Respond = peer.RespondAsync;
+
+            var result = await transport.SendAsync(Request(Public), default).WaitAsync(HangGuard);
+
+            result.Accepted.Should().BeTrue("a refusal ends one send, not the endpoint");
+            await peer.FirstMessage.WaitAsync(HangGuard);
+            peer.Messages.Should().ContainSingle().Which.Should().Equal(Payload);
+        }
     }
 
     public static TheoryData<string, string> ProxySpellings => new()

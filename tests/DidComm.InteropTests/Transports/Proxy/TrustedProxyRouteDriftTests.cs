@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
 using AwesomeAssertions;
 using Xunit;
@@ -21,16 +22,19 @@ public sealed class TrustedProxyRouteDriftTests
         string Name,
         string OptionName,
         Func<WebProxy?, (WebProxy Proxy, Func<DnsEndPoint, bool> IsProxyEndpoint)?> From,
-        Func<SocketException, SocketException> WithDirectHint);
+        Func<SocketException, SocketException> WithDirectHint,
+        Func<HttpRequestException, bool> IsRefusal);
 
     private static readonly Copy[] Copies =
     {
         new("Http", HttpRoute.OptionName,
             p => HttpRoute.From(p) is { } r ? (r.Proxy, r.IsProxyEndpoint) : null,
-            HttpRoute.WithDirectHint),
+            HttpRoute.WithDirectHint,
+            HttpRoute.IsRefusal),
         new("WebSocket", WebSocketRoute.OptionName,
             p => WebSocketRoute.From(p) is { } r ? (r.Proxy, r.IsProxyEndpoint) : null,
-            WebSocketRoute.WithDirectHint),
+            WebSocketRoute.WithDirectHint,
+            WebSocketRoute.IsRefusal),
     };
 
     [Fact]
@@ -153,6 +157,42 @@ public sealed class TrustedProxyRouteDriftTests
         var verdicts = Copies.Select(copy => copy.From(new WebProxy(new Uri(proxy)))!.Value.IsProxyEndpoint(new DnsEndPoint(host, port))).ToArray();
 
         verdicts.Should().AllBeEquivalentTo(expected, "both copies must agree on whether {0}:{1} is the proxy {2}", host, port, proxy);
+    }
+
+    public static TheoryData<HttpRequestError, int?, bool> ProxyAnswers => new()
+    {
+        // The proxy's own answer to a CONNECT.
+        { HttpRequestError.ProxyTunnelError, 202, true },
+        { HttpRequestError.ProxyTunnelError, 302, true },
+        { HttpRequestError.ProxyTunnelError, 400, true },
+        { HttpRequestError.ProxyTunnelError, 403, true },
+        { HttpRequestError.ProxyTunnelError, 407, true },
+        { HttpRequestError.ProxyTunnelError, 408, false },
+        { HttpRequestError.ProxyTunnelError, 409, true },
+        { HttpRequestError.ProxyTunnelError, 429, true },
+        { HttpRequestError.ProxyTunnelError, 499, true },
+        { HttpRequestError.ProxyTunnelError, 500, false },
+        { HttpRequestError.ProxyTunnelError, 502, false },
+        { HttpRequestError.ProxyTunnelError, 503, false },
+        { HttpRequestError.ProxyTunnelError, 504, false },
+        // A SOCKS proxy's failure carries no status.
+        { HttpRequestError.ProxyTunnelError, null, false },
+        // Not the proxy's answer to a CONNECT.
+        { HttpRequestError.ConnectionError, null, false },
+        { HttpRequestError.NameResolutionError, null, false },
+        { HttpRequestError.ResponseEnded, null, false },
+        { HttpRequestError.Unknown, 403, false },
+    };
+
+    [Theory]
+    [MemberData(nameof(ProxyAnswers))]
+    public void Both_copies_tell_the_proxys_refusal_from_a_failure_identically(HttpRequestError error, int? status, bool refusal)
+    {
+        var thrown = new HttpRequestException(error, "x", inner: null, (HttpStatusCode?)status);
+
+        var verdicts = Copies.Select(copy => copy.IsRefusal(thrown)).ToArray();
+
+        verdicts.Should().AllBeEquivalentTo(refusal, "both copies must agree on {0} with status {1}", error, status);
     }
 
     [Fact]
