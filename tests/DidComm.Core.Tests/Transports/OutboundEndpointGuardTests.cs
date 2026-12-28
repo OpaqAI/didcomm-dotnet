@@ -194,9 +194,10 @@ public sealed class OutboundEndpointGuardTests
     {
         var guard = new OutboundEndpointGuard(new OutboundEndpointPolicy());
 
-        await guard.Invoking(g => g.ConnectAsync(new DnsEndPoint("127.0.0.1", 9), default).AsTask())
+        var refusal = await guard.Invoking(g => g.ConnectAsync(new DnsEndPoint("127.0.0.1", 9), default).AsTask())
             .Should().ThrowAsync<TransportException>()
             .WithMessage("*private or reserved*");
+        refusal.Which.RefusedAtConnect.Should().BeTrue("the HTTP transport looks for the mark (#129)");
     }
 
     [Fact]

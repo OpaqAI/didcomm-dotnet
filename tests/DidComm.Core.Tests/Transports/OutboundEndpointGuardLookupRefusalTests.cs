@@ -58,6 +58,51 @@ public sealed class OutboundEndpointGuardLookupRefusalTests
     }
 
     [Fact]
+    public async Task ConnectAsync_refuses_a_name_the_lookup_cannot_take_like_Validate_does()
+    {
+        // #129: no retry can cure this, so it is a refusal and carries the mark that the HTTP transport
+        // looks for. It knows a host and a port, not a scheme.
+        var guard = new OutboundEndpointGuard(new OutboundEndpointPolicy());
+
+        var caught = await Record.ExceptionAsync(() => guard.ConnectAsync(new System.Net.DnsEndPoint(LongHost, 443), default).AsTask());
+
+        AssertRefusal(caught, scheme: null, LongHost);
+        caught!.InnerException.Should().BeAssignableTo<ArgumentException>();
+        ((TransportException)caught).RefusedAtConnect.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Only_ConnectAsync_marks_its_refusals()
+    {
+        var guard = new OutboundEndpointGuard(new OutboundEndpointPolicy());
+
+        var beforeTheSend = new[]
+        {
+            Record.Exception(() => guard.Validate(LongEndpoint)),
+            Record.Exception(() => guard.Validate(new Uri("https://10.0.0.1/didcomm"))),
+            await Record.ExceptionAsync(() => guard.ValidateAsync(LongEndpoint, default).AsTask()),
+        };
+
+        beforeTheSend.Should().AllBeOfType<TransportException>()
+            .And.AllSatisfy(e => ((TransportException)e!).RefusedAtConnect.Should().BeFalse("it was refused before a connection was opened"));
+        new TransportException("Relay unavailable", httpStatusCode: 503, scheme: "https").RefusedAtConnect
+            .Should().BeFalse("a host that throws this type says nothing about a refusal");
+    }
+
+    [Fact]
+    public async Task ConnectAsync_does_not_refuse_a_name_that_does_not_resolve()
+    {
+        // The other side of #129's line, and the one difference from Validate: a lookup that failed may
+        // succeed on another attempt, so it stays a SocketException, which the transports retry. No DNS
+        // question can hold an empty label, so the system's lookup fails without asking a server.
+        var guard = new OutboundEndpointGuard(new OutboundEndpointPolicy());
+
+        var caught = await Record.ExceptionAsync(() => guard.ConnectAsync(new System.Net.DnsEndPoint("a..b", 443), default).AsTask());
+
+        caught.Should().BeAssignableTo<System.Net.Sockets.SocketException>();
+    }
+
+    [Fact]
     public void Validate_does_not_look_the_name_up_when_the_policy_says_so()
     {
         var guard = new OutboundEndpointGuard(new OutboundEndpointPolicy { ResolveDnsNames = false });
@@ -164,7 +209,7 @@ public sealed class OutboundEndpointGuardLookupRefusalTests
     }
 
     /// <summary>A <see cref="TransportException"/> with no status, the endpoint's scheme, and no host or URI anywhere in its text or its inner exceptions.</summary>
-    private static void AssertRefusal(Exception? caught, string scheme, string host)
+    private static void AssertRefusal(Exception? caught, string? scheme, string host)
     {
         var refusal = caught.Should().BeOfType<TransportException>().Which;
         refusal.HttpStatusCode.Should().BeNull();

@@ -7,8 +7,9 @@ namespace DidComm.Transports.WebSocket;
 /// <summary>
 /// The checked copy of <see cref="WebSocketTransportOptions.TrustedProxy"/>: the proxy the handler uses,
 /// and the test that tells the connect callback a socket is going to that proxy rather than to a
-/// destination. Keep in step with the HTTP transport's copy of this class (same rules, same
-/// messages; only the option name differs). Without a proxy it also words the direct-connect hint.
+/// destination. It also tells the proxy's own refusal of a destination from a failure. Keep in step
+/// with the HTTP transport's copy of this class (same rules, same messages; only the option name
+/// differs). Without a proxy it also words the direct-connect hint.
 /// </summary>
 internal sealed class TrustedProxyRoute
 {
@@ -17,6 +18,9 @@ internal sealed class TrustedProxyRoute
 
     /// <summary>The proxy schemes <c>SocketsHttpHandler</c> supports.</summary>
     private static readonly string[] Schemes = { "http", "https", "socks4", "socks4a", "socks5" };
+
+    /// <summary>The longest host name <see cref="Dns"/> looks up, without the trailing dot.</summary>
+    private const int MaxHostLength = 254;
 
     /// <summary>
     /// Dials the named proxy: the guard's own connect, with the private-address filter off, because
@@ -63,6 +67,9 @@ internal sealed class TrustedProxyRoute
         var host = Normalize(address.IdnHost);
         if (host.Length == 0)
             throw Invalid("must name a host in its Address.");
+        // The name lookup takes no longer name, so no attempt could ever reach the proxy.
+        if (host.Length > MaxHostLength)
+            throw Invalid($"must name a host of at most {MaxHostLength} characters in its Address.");
         if (address.Port <= 0)
             throw Invalid("must name a port in its Address.");
         if (address.AbsolutePath != "/" || address.Query.Length != 0 || address.Fragment.Length != 0)
@@ -133,6 +140,20 @@ internal sealed class TrustedProxyRoute
         new((int)error.SocketErrorCode,
             $"{error.Message.TrimEnd('.', ' ')}. This transport connects directly: it does not use HTTP_PROXY, HTTPS_PROXY, ALL_PROXY " +
             $"or the system proxy. To send through a proxy, set {OptionName}.");
+
+    /// <summary>
+    /// Whether the proxy itself refused the destination: it answered the handler's <c>CONNECT</c> with a
+    /// status another attempt would get again. Its status is judged as the HTTP transport judges a
+    /// destination's: a 5xx or a 408 is transient (the proxy could not reach the destination, or not in
+    /// time), any other is the proxy's answer. So is a <c>407</c>: if the proxy asked for credentials the
+    /// handler can offer, it has already offered them. A SOCKS proxy's refusal is not recognised: the
+    /// handler reports every SOCKS failure alike, without a status.
+    /// </summary>
+    /// <param name="error">What the handler threw.</param>
+    public static bool IsRefusal(HttpRequestException error) =>
+        error is { HttpRequestError: HttpRequestError.ProxyTunnelError, StatusCode: { } status }
+        && (int)status < 500
+        && status != HttpStatusCode.RequestTimeout;
 
     // One trailing dot (the DNS root) names the same host. An IPv6 proxy host arrives with brackets on
     // the tunnel path and without them on the forwarding path; IPAddress.TryParse reads both.
