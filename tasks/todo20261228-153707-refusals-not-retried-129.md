@@ -1,7 +1,8 @@
 # A refused destination is tried once and does not trip the circuit breaker (#129)
 
 Branch: `fix/proxy-refusal-not-retried-129`, from `main` at `f2cb596`. Part of #88. Severity Low.
-Status: **plan approved by the owner on 2026-12-28** ("plan for #129 approved"). In progress.
+Status: **plan approved by the owner on 2026-12-28** ("plan for #129 approved"). Built;
+in review.
 
 ## Cause
 
@@ -179,9 +180,10 @@ the caller's choice, as for any `4xx` today.
 - [x] Each test of a refusal fails on `f2cb596` or under its mutation, and passes after.
 - [x] QA pass (below).
 - [x] Adversarial pass (below).
-- [ ] Local gate: Release build with warnings as errors, full test suite, pack with package validation
+- [x] Local gate on `5fa02b8`: Release build with warnings as errors; full test suite, no failures (Core 3210
+      passed, Mediator 6753, Interop 3254; 17 skipped, none by this change); pack with package validation
       against 1.5.1.
-- [ ] CI green on the pull request's head.
+- [ ] CI green on the pull request's head (recorded on the pull request).
 
 ## QA pass
 
