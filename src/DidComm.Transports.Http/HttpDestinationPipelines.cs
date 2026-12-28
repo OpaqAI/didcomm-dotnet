@@ -97,11 +97,11 @@ internal sealed class HttpDestinationPipelines
 
     /// <summary>
     /// Scheme, host, port, path and query as <see cref="HttpClient"/> uses them. Two spellings share a
-    /// key only when the client sends the same request for both. So a stranger can open the breaker of
-    /// the exact address they name and of no other: not of another address on somebody else's server,
-    /// and not of a plain host name through its form with a trailing dot, which the client sends as
-    /// written. A rare spelling that is not recognised as another (an IPv6 zone, for example) gets a
-    /// breaker of its own, which blocks nobody.
+    /// key only when both lead the client to the same server, with the same <c>Host</c> header and
+    /// request line. So a stranger can open the breaker of the exact address they name and of no other:
+    /// not of another address on somebody else's server, and not of a plain host name through its form
+    /// with a trailing dot, which the client sends as written. A rare spelling that is not recognised as
+    /// another (an IPv6 zone, for example) gets a breaker of its own, which blocks nobody.
     /// </summary>
     /// <param name="destination">The absolute URI.</param>
     /// <returns>The key, or <c>null</c> for a host or a path and query that is too long, or a host without an ASCII form.</returns>

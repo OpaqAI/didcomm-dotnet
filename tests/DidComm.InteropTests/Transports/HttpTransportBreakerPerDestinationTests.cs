@@ -449,6 +449,35 @@ public sealed class HttpTransportBreakerPerDestinationTests
         static async Task FailOnceAsync(IDidCommTransport transport) => await SendExpectingFailureAsync(transport, Peer);
     }
 
+    [Fact]
+    public async Task The_table_does_not_keep_an_address_as_it_was_written()
+    {
+        // User info and a fragment are not part of the key, so nothing limits their length: a stranger
+        // could otherwise make each remembered destination hold a text of any size.
+        var pipelines = NewTable();
+
+        var written = Remember(pipelines);
+        var waited = Stopwatch.StartNew();
+        while (written.Any(w => w.IsAlive) && waited.Elapsed < HangGuard)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            await Task.Delay(1);
+        }
+
+        written.Should().OnlyContain(w => !w.IsAlive);
+        pipelines.Count.Should().Be(1, "the destination itself is still remembered");
+        GC.KeepAlive(pipelines);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static WeakReference[] Remember(HttpDestinationPipelines pipelines)
+        {
+            var destination = new Uri($"https://{new string('u', 5000)}@peer.example/inbox#{new string('f', 5000)}");
+            pipelines.For(destination);
+            return [new WeakReference(destination), new WeakReference(destination.OriginalString)];
+        }
+    }
+
     [Theory]
     [InlineData(400)]
     [InlineData(404)]
