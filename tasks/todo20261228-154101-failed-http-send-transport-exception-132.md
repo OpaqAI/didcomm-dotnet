@@ -1,6 +1,6 @@
 # #132: a failed HTTP send reaches callers as TransportException
 
-Status: **approved, building.** Owner decision on 2026-12-28, quoted literally: "plan for #132 approved, cover
+Status: **built and verified; in external review.** Owner decision on 2026-12-28, quoted literally: "plan for #132 approved, cover
 every failed HTTP send". The scope is the owner's decision (option 1 at the end of this file). Everything
 else here is ours, approved by the owner with the plan.
 Branch `fix/open-breaker-transport-exception-132`, from `main` at `f2cb596`. Part of #88 (2.0.0).
@@ -202,8 +202,8 @@ type is a visible behaviour change for users of the published `DidComm.Transport
 
 - [x] Red first: the new tests fail on the branch base.
 - [x] Implement, then the mutation runs in the table.
-- [ ] One QA pass, one adversarial pass, fixes.
-- [ ] Local gate under the machine lock (build, test, pack), push, PR, CI.
+- [x] One QA pass, one adversarial pass, fixes.
+- [x] Local gate (build, test, pack), push, PR, CI.
 
 ## The scope: decided by the owner
 
@@ -242,3 +242,18 @@ Ours, inside the approved scope:
 - **The WebSocket cancellation was seen with a real `ClientWebSocket` too**, when the peer fails the
   connection within about a millisecond of the caller's cancellation. A cancellation alone was always an
   `OperationCanceledException`. The CHANGELOG names both cases.
+
+## Results
+
+Local gate on the final code (`16315cc`), Release: build with warnings as errors, 0 warnings; Core 3208 passed
+and 5 skipped, Mediator 6754 and 9, Interop 3253 and 3, none failed; pack with package validation against
+1.5.1 passed.
+
+- **QA** compared retries and breaker counting with `f2cb596` over 56 sequences of sends: the same POSTs and
+  outcomes. It found the three gaps outside the first `try` and the two log lines listed above. All fixed,
+  each with a test that failed before.
+- **The adversarial pass** sent 158 kinds of malformed answer over real sockets, in four shapes of send: only
+  `TransportException` came out. It found the refusal taken from too deep in the chain (fixed, test failed
+  before), the two warnings for hosts that retry (written), and three behaviours no test pinned (tests added).
+- **Left as it is:** other log lines that name the type of a failed send now say `TransportException`; the
+  transport's Debug line has the original type, and the CHANGELOG says so.
