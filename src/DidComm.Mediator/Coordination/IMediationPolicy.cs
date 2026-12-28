@@ -39,7 +39,14 @@ public enum MediationDecision
 /// spellings (a did:peer:2 and its did:peer:3, the long and the short form of a did:peer:4), and
 /// the peer chooses which one it sends. An allow-list or a deny-list converts both its entries and
 /// the DID asked about with <see cref="RecipientDids.Canonicalize"/> before it compares them;
-/// compared as plain strings, a deny-list lets the other spelling past.
+/// compared as plain strings, a deny-list lets the other spelling past, and whoever registers the
+/// other spelling holds the DID itself: a rule that keeps a DID for one peer then locks that peer out.
+/// </para>
+/// <para>
+/// <strong>The short spelling needs no knowledge of the DID's document.</strong> It is a hash that
+/// travels in key ids, and it is enough to register a DID that nobody holds yet. The default resolver
+/// can't resolve it, so nobody can prove control of it either. A policy that demands proof refuses it
+/// and asks for the long spelling.
 /// </para>
 /// </remarks>
 public interface IMediationPolicy

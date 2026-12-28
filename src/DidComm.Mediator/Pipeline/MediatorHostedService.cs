@@ -363,7 +363,7 @@ internal sealed class MediatorHostedService : IHostedLifecycleService, IAsyncDis
             throw new InvalidOperationException(
                 "AddMediator(): the forward recipient directory in effect is the routing mediator's empty default, so every forward would be dropped " +
                 "as unknown. Keep CoordinateMediationOptions.UseAsForwardRecipientRegistry = true (the default), or register a directory of your " +
-                "own, consulting IMediationStore.FindGrantByRecipientDidAsync, before AddMediator().");
+                "own, consulting IMediationStore.FindGrantByRecipientDidAsync with the DID converted by RecipientDids.Canonicalize, before AddMediator().");
         }
     }
 

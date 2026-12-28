@@ -386,6 +386,30 @@ public sealed class RecipientSpellingsEndToEndTests
         mediator.Outcomes.Should().Equal(ForwardOutcomes.Queued, ForwardOutcomes.Queued);
     }
 
+    /// <summary>A store that compares as text finds nothing for a did:peer DID that was not converted, not even in the spelling it was registered in.</summary>
+    [Theory]
+    [InlineData(2)]
+    [InlineData(4)]
+    public async Task A_hosts_own_recipient_registry_that_asks_the_store_has_to_convert_next_first(int numalgo)
+    {
+        foreach (var converts in new[] { true, false })
+        {
+            var store = new TableMediationStore();
+            await using var mediator = await MediatorTestServer.StartAsync(o =>
+            {
+                o.Mediator = m => m.CoordinateMediation.UseAsForwardRecipientRegistry = false;
+                o.ConfigureServices = s => s.AddSingleton<IMediationStore>(store).AddSingleton<IForwardRecipientRegistry>(new StoreRegistry(store, converts));
+            });
+            var bob = await mediator.NewPeerAsync();
+            var contact = await TwoSpellings.MintAsync(numalgo);
+            await mediator.EnrolAsync(bob, contact.Long);
+
+            await ForwardNoteAsync(mediator, await mediator.NewSenderAsync(), contact, contact.Long);
+
+            mediator.Outcomes.Should().Equal(converts ? ForwardOutcomes.Queued : ForwardOutcomes.DroppedUnknown);
+        }
+    }
+
     // ---- helpers ----------------------------------------------------------------------------------
 
     /// <summary>Alice's message, encrypted to the long spelling (the one her default resolver knows), in a forward whose <c>next</c> is <paramref name="next"/>.</summary>
@@ -440,6 +464,13 @@ public sealed class RecipientSpellingsEndToEndTests
             Asked.Enqueue(grantPeerDid);
             return new ValueTask<Uri?>((Uri?)null);
         }
+    }
+
+    /// <summary>A host's own registry over the mediation store, which converts <c>next</c> or forgets to.</summary>
+    private sealed class StoreRegistry(IMediationStore store, bool converts) : IForwardRecipientRegistry
+    {
+        public async ValueTask<bool> IsRegisteredAsync(string recipientDid, CancellationToken ct)
+            => (converts ? RecipientDids.Canonicalize(recipientDid) : recipientDid) is { } did && await store.FindGrantByRecipientDidAsync(did, ct) is not null;
     }
 
     /// <summary>A host's own registry, holding one DID by its canonical form.</summary>

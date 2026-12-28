@@ -1234,7 +1234,9 @@ internal sealed class PickupCoordinator
         {
             if (!seen.Add(record.RecipientDid))
                 continue;
-            var grant = await _mediation.FindGrantByRecipientDidAsync(record.RecipientDid, ct).ConfigureAwait(false);
+            // Converted here too: a record the host wrote itself must not be removed for its spelling.
+            var recipient = RecipientDids.OfBareDid(record.RecipientDid) ?? record.RecipientDid;
+            var grant = await _mediation.FindGrantByRecipientDidAsync(recipient, ct).ConfigureAwait(false);
             if (grant is not null && !BareDid.IsBareDid(grant.PeerDid))
                 throw new InvalidOperationException("The mediation store returned a grant without a usable peer DID.");
             if (!string.Equals(grant?.PeerDid, peerDid, StringComparison.Ordinal))

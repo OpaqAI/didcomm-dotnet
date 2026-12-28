@@ -31,8 +31,9 @@ namespace DidComm.Mediator.Coordination;
 /// <para>
 /// <strong>Spellings.</strong> A recipient DID given to a method directly may be in either spelling
 /// of a did:peer DID: this store converts it to its canonical form itself
-/// (<see cref="RecipientDids.Canonicalize"/>), and throws <see cref="ArgumentException"/> for a
-/// did:peer:4 long form whose hash does not match its document. Peer DIDs are compared as they are.
+/// (<see cref="RecipientDids.Canonicalize"/>), and throws <see cref="ArgumentException"/> for a value
+/// that has none: a did:peer:4 long form whose hash does not match its document, or more than 4096
+/// characters. Peer DIDs are compared as they are.
 /// </para>
 /// </remarks>
 public sealed class InMemoryMediationStore : IMediationStore

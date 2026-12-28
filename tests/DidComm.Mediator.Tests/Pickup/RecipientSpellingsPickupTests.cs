@@ -112,6 +112,51 @@ public sealed class RecipientSpellingsPickupTests
         PickupFilter.Of(contact.Long).Sent.Should().Be(contact.Long);
     }
 
+    /// <summary>A record the host wrote itself with the DID as it was registered, over stores that compare as text: delivered, not removed as unregistered.</summary>
+    [Theory]
+    [InlineData(2)]
+    [InlineData(4)]
+    public async Task A_stored_record_is_never_removed_for_the_spelling_of_its_did(int numalgo)
+    {
+        await using var h = await MessagePickupHandlerHarness.CreateAsync();
+        var contact = await TwoSpellings.MintAsync(numalgo);
+        await h.EnrolAsync(h.Alice, h.Alice, contact.Long);
+        var id = await h.QueueAsync(contact.Long, 200, 1);
+        h.Store.OnLease = async (request, ct) => (await h.Store.Inner.LeaseAsync(request, ct)).Select(m => m with { RecipientDid = contact.Long }).ToArray();
+        h.Mediation.OnFindGrantByRecipientDid = (did, ct) => did == contact.Long ? default : h.Mediation.Inner.FindGrantByRecipientDidAsync(did, ct);
+        var http = h.Http(h.Alice);
+
+        var fetch = h.DeliveryRequest(h.Alice, 10);
+        (await h.SendAsync(fetch, http)).ShouldBeNoReply();
+
+        http.Sent.Should().ContainSingle().Which.ShouldBeDelivery(fetch, h.Mediator, h.Alice, null, new[] { id });
+        (await h.StoredAsync(h.Alice)).Should().Be(1);
+    }
+
+    [Theory]
+    [InlineData(2, true)]
+    [InlineData(2, false)]
+    [InlineData(4, true)]
+    [InlineData(4, false)]
+    public async Task A_did_removed_by_one_spelling_while_a_message_to_the_other_is_stored_keeps_nothing(int numalgo, bool sentToLong)
+    {
+        await using var h = await MessagePickupHandlerHarness.CreateAsync();
+        var contact = await TwoSpellings.MintAsync(numalgo);
+        var (sentTo, removedBy) = sentToLong ? (contact.Long, contact.Short) : (contact.Short, contact.Long);
+        await h.EnrolAsync(h.Alice, h.Alice, contact.Long);
+        h.Store.OnEnqueue = async (message, lease, now, ct) =>
+        {
+            var outcome = await h.Store.Inner.EnqueueAsync(message, lease, now, ct);
+            await h.Mediation.UpdateRecipientsAsync(h.Alice, [new RecipientChange(removedBy, RecipientUpdateAction.Remove)], ct);
+            return outcome;
+        };
+
+        var result = await h.Fixture.Queue.DeliverAsync(sentTo, PickupFixture.Payload(100));
+
+        result.Outcome.Should().Be(PickupDeliveryOutcome.NotRegistered);
+        h.Store.Inner.MessageCount.Should().Be(0);
+    }
+
     [Theory]
     [InlineData(2)]
     [InlineData(4)]

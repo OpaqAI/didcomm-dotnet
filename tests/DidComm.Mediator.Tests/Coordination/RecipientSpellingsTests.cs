@@ -116,6 +116,31 @@ public sealed class RecipientSpellingsTests
         (await w.ListAsync(w.Bob)).Should().Equal(bobs.Long);
     }
 
+    /// <summary>
+    /// Residual, pinned (one grant per DID, FR-MED-05): the first grant to register a DID holds it, and
+    /// the short spelling is enough for that. A peer that only saw the hash (a key id in an envelope)
+    /// can take the DID before its party registers it. A policy that refuses the spellings nobody can
+    /// resolve, and so nobody can prove, ends that.
+    /// </summary>
+    [Theory]
+    [InlineData(2, false)]
+    [InlineData(2, true)]
+    [InlineData(4, false)]
+    [InlineData(4, true)]
+    public async Task Residual_the_hash_alone_is_enough_to_take_a_free_did_unless_the_policy_refuses_short_spellings(int numalgo, bool v2)
+    {
+        await using var w = await World.CreateAsync(v2, fakes: true);
+        var bobs = await TwoSpellings.MintAsync(numalgo);
+
+        (await w.UpdateAsync(w.Mallory, Add(bobs.Short))).Should().Equal(Added(bobs.Short, Success));
+        (await w.UpdateAsync(w.Bob, Add(bobs.Long))).Should().Equal(Added(bobs.Long, ClientError));
+        await w.UpdateAsync(w.Mallory, Remove(bobs.Short));
+
+        w.Fixture.Policy!.OnRegister = (_, did, _, _) => new ValueTask<bool>(RecipientDids.Canonicalize(did) != did || !did.StartsWith("did:peer:", StringComparison.Ordinal));
+        (await w.UpdateAsync(w.Mallory, Add(bobs.Short))).Should().Equal(Added(bobs.Short, ClientError));
+        (await w.UpdateAsync(w.Bob, Add(bobs.Long))).Should().Equal(Added(bobs.Long, Success));
+    }
+
     /// <summary>A mediator with Bob and Mallory enrolled, spoken to in one version of the protocol.</summary>
     private sealed class World : IAsyncDisposable
     {

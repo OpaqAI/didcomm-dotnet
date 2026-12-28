@@ -31,8 +31,9 @@ namespace DidComm.Mediator.Pickup;
 /// <strong>Spellings.</strong> A recipient DID given to a method directly may be in either spelling
 /// of a did:peer DID: this store converts it to its canonical form itself
 /// (<see cref="Coordination.RecipientDids.Canonicalize"/>), so a record it hands out names the
-/// canonical form, and throws <see cref="ArgumentException"/> for a did:peer:4 long form whose hash
-/// does not match its document. Grant peer DIDs are compared as they are.
+/// canonical form, and throws <see cref="ArgumentException"/> for a value that has none: a did:peer:4
+/// long form whose hash does not match its document, or more than 4096 characters. Grant peer DIDs are
+/// compared as they are.
 /// </para>
 /// <para>
 /// <strong>Expiry</strong> is applied when a grant is next touched (enqueue, lease, status), when the

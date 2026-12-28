@@ -144,8 +144,8 @@ below whatever the policy gets.
 ## 6. Public API
 
 **Published packages (1.5.1): no public API or behaviour change.** What changes in Core was added after
-1.5.1. `DidComm.Core` gets a direct reference to NetCid 1.7.0, which every user already has through
-NetDid.Core, so its nuspec lists one more dependency.
+1.5.1. `DidComm.Core` gets a direct reference to NetCid 1.7.0, the version NetDid.Core 5.0.0
+requires, so its nuspec lists one more dependency.
 
 **`DidComm.Mediator` (unpublished, first ships in 2.0.0):**
 

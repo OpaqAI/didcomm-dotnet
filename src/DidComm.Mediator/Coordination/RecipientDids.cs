@@ -22,8 +22,9 @@ public static class RecipientDids
     /// </summary>
     /// <param name="didOrDidUrl">A DID, or a DID URL, which counts as its DID.</param>
     /// <returns>
-    /// The canonical form, or <c>null</c> when the value is not a DID or DID URL, is longer than the
-    /// library accepts, or is a did:peer:4 long form whose hash is not the hash of its document. Treat
+    /// The canonical form, or <c>null</c> when the value is not a DID or DID URL, is longer than 4096
+    /// characters (the bound of a DID URL; the mediator refuses a bare DID above 2048), or is a
+    /// did:peer:4 long form whose hash is not the hash of its document. Treat
     /// <c>null</c> as "no recipient": refuse it, and never compare two <c>null</c>s as equal.
     /// </returns>
     /// <remarks>
