@@ -115,7 +115,8 @@ that every grantee references its granter directly (pack pins direct references 
   `HttpClient.DefaultProxy` or each proxy variable, in the non-parallel `DefaultProxyCollection`,
   and fail on the code before the fix; `HttpTransportTrustedProxyTests` and
   `WebSocketTrustedProxyTests` cover the named proxy; `TrustedProxyRouteDriftTests` keeps the two
-  copies of `TrustedProxyRoute` identical; `Adversarial/` holds the red team's probes),
+  copies of `TrustedProxyRoute` identical; `Adversarial/` holds the red team's probes;
+  `Transports/HttpTransportRefusalTests` counts the attempts at a refused destination),
   `Mediator/Client` (the recipient-side client against that mediator, through
   `MediatorClientHarness`: enrolment `MediatorClientEnrolmentTests`, pickup over HTTP and WebSocket
   `PickupClientHttpEndToEndTests` and `PickupClientWebSocketEndToEndTests`, re-wrapped deliveries
@@ -575,8 +576,8 @@ there, and later changes to the options object do not reach new destinations.
 
 - **What a destination is.** An endpoint address: scheme, host, port, path and query as `HttpClient`
   requests them (`Uri.Scheme`, `Uri.IdnHost`, `Uri.Port`, `Uri.PathAndQuery`). Spellings share a
-  breaker only when the client sends the same request for both. A followed `307` uses the breaker of
-  the address it points to. With a `TrustedProxy` the key is still the destination, not the proxy.
+  breaker only when they lead the client to the same server with the same `Host` header and request
+  line. A followed `307` uses the breaker of the address it points to. With a `TrustedProxy` the key is still the destination, not the proxy.
 - **Why the path and query count** (owner decision on #131, 2026-12-28: "D1. Option 1."; #131 itself
   proposed scheme and authority). A stranger chooses the address in their DID document. With one
   breaker per server they could name, or redirect to, an address on your mediator's server that fails,
@@ -615,8 +616,9 @@ directly, and a proxy carries their connections only when the host names one.
   the transport connects directly and naming the `TrustedProxy` option. The WebSocket invoker is
   always built, so `DefaultConnect` never connects without it.
 - **`TrustedProxy` (a `WebProxy`).** `TrustedProxyRoute.From` checks it (absolute address, scheme
-  `http`/`https`/`socks4`/`socks4a`/`socks5`, a host and a port, no user info, no path, query or
-  fragment; `InvalidOperationException` naming the option, never the address) and copies it. The
+  `http`/`https`/`socks4`/`socks4a`/`socks5`, a port, a host of at most 254 characters (the name
+  lookup takes no more), no user info, no path, query or fragment; `InvalidOperationException`
+  naming the option, never the address) and copies it. The
   HTTP transport reads it once per container (`TrustedProxySnapshot`, shared by every handler
   build and by the transport); the WebSocket transport once, in its constructor. The handler then
   has `UseProxy = true` and `Proxy` = the copy. In the callback, a connection is dialled without
@@ -651,11 +653,33 @@ directly, and a proxy carries their connections only when the host names one.
   handler) `301`, `302` and `308` are followed and no address is checked when a connection opens.
   The transport's XML docs say so; the mediator's direct push checks the client's primary handler
   at start-up for this reason ("The sender" under `PushDispatcher`).
+- **A refusal is tried once (#129).** Two refusals happen while a connection opens, so they reach the
+  resilience code inside .NET's own failure types. Neither is recognised by message text, and another
+  attempt is not made:
+  - *The connect-time check's.* `OutboundEndpointGuard.ConnectAsync` throws a `TransportException` (no
+    allowed address, or a name the lookup cannot take) with the internal mark `RefusedAtConnect`, and the
+    handler wraps it in an `HttpRequestException`. The HTTP transport looks for the mark, not the type: a
+    host's own connect callback that uses the public guard gets the same rule, and one that throws a
+    `TransportException` for a failure that passes is still retried. A name that does not resolve and a
+    failed connection are a `SocketException` and stay transient.
+  - *The proxy's.* The handler throws an `HttpRequestException` with
+    `HttpRequestError.ProxyTunnelError` and the status the proxy gave its `CONNECT`.
+    `TrustedProxyRoute.IsRefusal` judges that status as the HTTP transport judges a destination's: a `5xx` or a `408` is
+    transient, any other is final. A forwarded http request needs no rule: the proxy's answer is the
+    response.
+  - *HTTP.* `HttpResiliencePipelineFactory.IsTransient` is the one predicate behind the retry and the
+    circuit breaker, so a refusal is neither retried nor counted. (The retry also repeats a
+    `TaskCanceledException`.) Polly has no neutral outcome: what the breaker does not count as a
+    failure is a good answer to it, as a destination's `403` is.
+  - *WebSocket.* `ConnectPinnedAsync` turns both into a `FatalSendException`, which the reconnect
+    pipeline does not handle; the caller gets a `TransportException`. Only the transport's own connect
+    callback gets there. A host's `Connect` is judged by the reconnect pipeline alone, as before, and a
+    `TransportException` from it is retried.
 - **Known limits.** One named proxy per transport: no PAC/WPAD, no proxy per destination, no
-  failover (a `BypassList` can send some destinations direct, guarded). An HTTP connect-time refusal on a direct
-  connection (including a bypassed destination) still reaches the resilience pipeline as
-  `HttpRequestException`, so it is retried and counted by that destination's breaker (a
-  follow-up candidate on #88).
+  failover (a `BypassList` can send some destinations direct, guarded). A SOCKS proxy's refusal is
+  retried, and over HTTP counted by the circuit breaker of that destination: .NET reports every SOCKS
+  failure alike, with the reply code only in the message text. So is the refusal of a proxy that answers with a `5xx` or
+  closes the connection, which is what an outage looks like.
 
 ## Mediator routing core (Phase 7, #90)
 

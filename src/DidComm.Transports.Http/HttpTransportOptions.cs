@@ -16,7 +16,11 @@ public sealed class HttpTransportOptions
     /// </summary>
     public TimeSpan RequestTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
-    /// <summary>Max retries on 5xx + timeout (FR-TRN-08). Defaults to 3.</summary>
+    /// <summary>
+    /// Max retries of a transient failure: a failed connection, a timeout, a 5xx or a 408 (FR-TRN-08).
+    /// Defaults to 3. A refused destination is not retried: one the outbound endpoint check refuses, or
+    /// one your <see cref="TrustedProxy"/> refuses.
+    /// </summary>
     public int MaxRetryAttempts { get; set; } = 3;
 
     /// <summary>Base delay for exponential backoff between retries. Defaults to 1 s; jittered ±50 % at runtime.</summary>
@@ -36,8 +40,9 @@ public sealed class HttpTransportOptions
     /// </para>
     /// <para>
     /// A connection that cannot be made or breaks, no answer within <see cref="RequestTimeout"/>, a
-    /// 408 and a 5xx are failures. Every other outcome counts as a success, a send its caller
-    /// cancelled included, and one success within that time keeps the breaker closed.
+    /// 408 and a 5xx are failures. Every other outcome counts as a success, a refused destination (see
+    /// <see cref="MaxRetryAttempts"/>) and a send its caller cancelled included, and one success within
+    /// that time keeps the breaker closed.
     /// </para>
     /// <para>
     /// Slow timeouts one after another do not add up: by default a timeout takes all of that time, so
@@ -115,6 +120,14 @@ public sealed class HttpTransportOptions
     /// retried. Where only the proxy can resolve names, set <c>ResolveDnsNames = false</c> (on
     /// <c>DidCommOptions.OutboundEndpointPolicy</c>, which <c>DidCommClient</c> checks too); then only
     /// IP literals are checked here.
+    /// </para>
+    /// <para>
+    /// <b>When your proxy refuses a destination</b>, the send fails on the first attempt and the circuit
+    /// breaker does not count it as a failure, as with a 4xx from the destination itself. A refusal is a
+    /// status such as <c>403</c>, or <c>407</c> when the proxy does not accept the
+    /// <see cref="System.Net.WebProxy.Credentials"/>. A 5xx, a 408 and a proxy that can't be reached are
+    /// failures: they are retried and counted. So is a SOCKS proxy's refusal, which .NET does not tell
+    /// from the proxy's other failures.
     /// </para>
     /// <para>
     /// <b>The proxy itself</b> is your explicit choice, so its own address is never refused, even
