@@ -242,8 +242,7 @@ public sealed class HttpDidCommTransport : IDidCommTransport
                 // the DID-resolution layer, not at HTTP redirect time.
                 // The peer writes the Location: one that gives no usable URI is refused below.
                 if (response.StatusCode == HttpStatusCode.TemporaryRedirect
-                    && response.Headers.Location is { } location
-                    && Uri.TryCreate(currentUri, location, out var next))
+                    && UntrustedUri.TryReadLocation(currentUri, response.Headers, out var next))
                 {
                     currentUri = next;
                     if (!CanHandle(currentUri))

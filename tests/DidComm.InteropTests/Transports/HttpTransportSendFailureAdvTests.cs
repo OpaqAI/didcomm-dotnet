@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http;
+using System.Text;
 using AwesomeAssertions;
 using DidComm.Exceptions;
 using DidComm.InteropTests.Transports.Proxy;
@@ -40,6 +41,31 @@ public sealed class HttpTransportSendFailureAdvTests
         var failure = thrown.Should().BeOfType<TransportException>(Describe(thrown)).Which;
         failure.HttpStatusCode.Should().BeNull("a status direct push could read as a refusal needs a whole, valid answer");
         failure.Message.Should().NotContain("127.0.0.1").And.NotContain("capability");
+    }
+
+    // A Location of file:// and one bidirectional control character: .NET 10's parser throws on it, and
+    // the header is parsed when it is read, so the throw came out of the send (UntrustedUri).
+    [Theory]
+    [InlineData("307 Temporary Redirect", 307)]
+    [InlineData("202 Accepted", null)] // not a redirect: nothing reads the header
+    public async Task An_endpoint_whose_Location_makes_the_parser_throw_is_answered_like_one_with_an_unusable_Location(string status, int? refusedWith)
+    {
+        var posts = 0;
+        await using var peer = new StandInProxy(c =>
+        {
+            Interlocked.Increment(ref posts);
+            // In UTF-8, as .NET reads a Location: StandInProxy writes ASCII.
+            return c.Stream.WriteAsync(Encoding.UTF8.GetBytes($"HTTP/1.1 {status}\r\nLocation: file://\u200F\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")).AsTask();
+        });
+        await using var sp = Build(o => o.OutboundEndpointPolicy = new OutboundEndpointPolicy { BlockPrivateNetworks = false });
+
+        var thrown = await Record.ExceptionAsync(() => SendAsync(sp.GetRequiredService<IDidCommTransport>(), $"http://127.0.0.1:{peer.Port}/inbox"));
+
+        if (refusedWith is null)
+            thrown.Should().BeNull();
+        else
+            thrown.Should().BeOfType<TransportException>().Which.HttpStatusCode.Should().Be(refusedWith);
+        posts.Should().Be(1);
     }
 
     // ----- a followed redirect ---------------------------------------------------------------------

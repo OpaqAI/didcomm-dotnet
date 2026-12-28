@@ -212,6 +212,7 @@ public sealed class OutOfBandTests
     [InlineData("data:text/html,<script>1</script>")]         // data URI
     [InlineData("file:///etc/passwd")]                        // file URI
     [InlineData("/relative/only")]                            // not absolute
+    [InlineData("file://\u200F")]                             // .NET 10's parser throws on it (UntrustedUri)
     [InlineData("http://127.0.0.1/admin")]                    // private IPv4 literal
     [InlineData("http://2130706433/admin")]                   // decimal-encoded 127.0.0.1
     [InlineData("https://[::1]/admin")]                       // loopback IPv6 literal

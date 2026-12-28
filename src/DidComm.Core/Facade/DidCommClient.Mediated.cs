@@ -62,7 +62,7 @@ public sealed partial class DidCommClient
             throw new InvalidOperationException(RoutedReturnRouteRefusal);
         if (QueueTransport.IsQueueTransport(primary.Uri))
             throw new TransportException(QueueTransport.RefusalMessage, httpStatusCode: null, scheme: "didcomm");
-        if (!Uri.TryCreate(primary.Uri, UriKind.Absolute, out var endpoint))
+        if (!UntrustedUri.TryCreate(primary.Uri, out var endpoint))
             throw new TransportException("The resolved service endpoint is not an absolute URI; it is not quoted (FR-ROUTE-03).");
 
         // The guard SendAsync applies to a resolved endpoint, applied to the URI the override will

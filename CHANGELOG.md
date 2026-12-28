@@ -53,6 +53,21 @@ have received it before the time ran out or the connection dropped, so send it a
   reconnect budget was exhausted. And an `ObjectDisposedException` from your own code under one send is now
   inside a `TransportException`; it is thrown as it is only when the transport itself is disposed.
 
+### Fixed: some addresses made .NET 10's parser throw out of this library (#132)
+
+For a few texts, .NET 10's `Uri.TryCreate` throws an `IndexOutOfRangeException` instead of answering:
+`file://` followed by only a bidirectional control character (U+200F, for one) is the simplest. This is
+[dotnet/runtime#1487](https://github.com/dotnet/runtime/issues/1487). .NET 11 has the fix; .NET 10.0.16, the
+newest .NET 10 we ran, does not. Somebody else can write such an address, and it came out of this library
+as that exception. It is now treated like any other address that cannot be used:
+
+- a send to a peer whose DID document names it as the service endpoint is a `TransportException`;
+- a `307` that names it as its `Location` is a `TransportException` with status 307;
+- `OutOfBand.ReadWebRedirect` returns `null`, and `TraceObserver.ShouldReport` returns `false`.
+
+Versions 1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.4.1, 1.5.0 and 1.5.1 were each run on .NET 10.0.16, and all
+four calls throw in every one of them. On .NET 11.0.1 the new tests pass too.
+
 ### Security — restore works again: NetCrypto 2.0.0 clears GHSA-jhxf-6qff-p2jg (#146)
 
 - **`Microsoft.Bcl.Cryptography` now resolves to 10.0.16, not 10.0.2.** Through NetCrypto 1.7.1 the

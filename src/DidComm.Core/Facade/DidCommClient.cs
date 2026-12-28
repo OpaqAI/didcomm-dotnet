@@ -676,7 +676,7 @@ public sealed partial class DidCommClient
                 throw new InvalidOperationException(
                     $"Recipient '{options.Recipients[0]}' has no resolvable DIDCommMessaging service endpoint and no ServiceEndpointOverride was supplied. Configure a routing service on the recipient's DID document, or pass SendOptions.ServiceEndpointOverride (FR-ROUTE-03).");
             }
-            if (!Uri.TryCreate(packed.ServiceEndpoint, UriKind.Absolute, out endpointUri))
+            if (!UntrustedUri.TryCreate(packed.ServiceEndpoint, out endpointUri))
             {
                 throw new TransportException(
                     $"Resolved service endpoint is not an absolute URI: '{packed.ServiceEndpoint}' (FR-ROUTE-03).");

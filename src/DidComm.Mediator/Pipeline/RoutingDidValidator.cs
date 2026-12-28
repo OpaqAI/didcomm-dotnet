@@ -2,6 +2,7 @@ using DidComm.Exceptions;
 using DidComm.Mediator.Internal;
 using DidComm.Resolution;
 using DidComm.Secrets;
+using DidComm.Transports;
 using DidComm.Transports.ReturnRoute;
 using Microsoft.Extensions.Logging;
 using Jwk = DataProofsDotnet.Jose.Jwk;
@@ -109,7 +110,7 @@ internal sealed class RoutingDidValidator
         if (first.Uri.StartsWith("did:", StringComparison.Ordinal))
             throw Refusal(index, "its first DIDCommMessaging service names a DID as its uri; a mediator's own service must name a transport URI (http, https, ws or wss), because senders do not resolve a mediator's endpoint recursively (FR-ROUTE-04)");
         if (QueueTransport.IsQueueTransport(first.Uri)
-            || !Uri.TryCreate(first.Uri, UriKind.Absolute, out var endpoint)
+            || !UntrustedUri.TryCreate(first.Uri, out var endpoint)
             || !IsTransportScheme(endpoint.Scheme))
         {
             throw Refusal(index, "its first DIDCommMessaging service uri is not an absolute http, https, ws or wss URI");

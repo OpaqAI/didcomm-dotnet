@@ -313,3 +313,33 @@ lifetime ends (two minutes by default). Then, or when none was built, the send e
 that expects a wrap; the WebSocket test that threw an `ObjectDisposedException` from a live transport and
 expected it raw now disposes the transport for real and has the live twin. The new tests dispose a real
 container. Lesson L-102.
+
+## Added to this PR: the .NET 10 address parser that throws
+
+**Owner decision (2026-12-28), quoted literally: "approved, work around the .NET bug in PR #153".** How it is
+built is ours.
+
+`Uri.TryCreate` on .NET 10 throws an `IndexOutOfRangeException` for a few texts, the simplest being
+`file://` and one bidirectional control character (dotnet/runtime#1487 and #137401; fixed in .NET 11 by
+dotnet/runtime#121653). A peer can write that text in a DID document, a message or a `Location` header.
+
+- [x] One internal helper in Core, `UntrustedUri`, catches that one type and answers `false`. It says when it
+      can go.
+- [x] Used where somebody else's text is read: `DidCommClient.SendAsync`, `ResolveDirectEndpointAsync` (the
+      mediator client), `OutOfBand.ReadWebRedirect`, `TraceObserver.ShouldReport`, `RoutingDidValidator`,
+      and the `Location` of a 307. For the last, the throw comes from reading `response.Headers.Location`
+      itself, seen over a real socket. Each place does what it did before for an address it cannot use.
+- [x] Not used for the allow-list of `TraceOptions` (the host's own setting) and the WebSocket transport's own
+      pool key.
+- [x] Checked and in order: NetDid resolves such a document without throwing; a WebSocket handshake that is
+      redirected to such an address was a `TransportException` already.
+- [x] Each place has a test with real input, red when that place alone goes back to `Uri.TryCreate`.
+- [x] On .NET 11.0.1 (the runtime only, the same test assemblies) the tests of this change and all HTTP and
+      WebSocket transport tests pass. There the parser does not say "no" either: it takes the text for a
+      `file:` address. No transport sends to one, so the outcome is the same. My first tests
+      expected `false` on both and were corrected.
+- [x] The released packages 1.0.0 to 1.5.1 were run on .NET 10.0.16: all throw, for all four calls named in
+      the CHANGELOG.
+- **Left as it is:** when a host logs the `"didcomm"` HTTP client at Trace level, .NET's own logging handler
+  reads every response header, so there the throw comes from inside the pipeline, whatever the status, and
+  the send is a `TransportException` without a status. .NET 11 does not do that.

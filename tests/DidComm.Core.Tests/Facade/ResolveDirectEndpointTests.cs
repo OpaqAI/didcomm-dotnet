@@ -99,6 +99,27 @@ public sealed class ResolveDirectEndpointTests
             resolve!.Message.Should().Be(send!.Message, "the same guard");
     }
 
+    // .NET 10's parser throws on this URI (UntrustedUri), and .NET 11's takes it for a file: address, which
+    // no transport sends to. A peer's DID document can hold it, and the sender gets the one exception
+    // either way, also when it resolves first and then sends, as the mediator client does.
+    [Fact]
+    public async Task A_URI_the_parser_throws_on_is_a_TransportException()
+    {
+        var world = new MediatedClientTestWorld((Bob, new[] { Entry("file://\u200F") }));
+        var client = world.BobClient(router: new TransportRouter(Array.Empty<IDidCommTransport>()));
+        var options = new SendOptions(new[] { Bob }, From: Carol) { ReturnRoute = ReturnRouteMode.All };
+
+        var send = await Capture(() => client.SendAsync(Request(), options));
+        var resolveAndSend = await Capture(async () =>
+        {
+            var endpoint = await client.ResolveDirectEndpointAsync(Bob, CancellationToken.None);
+            await client.SendAsync(Request(), options with { ServiceEndpointOverride = endpoint });
+        });
+
+        send.Should().BeOfType<TransportException>();
+        resolveAndSend.Should().BeOfType<TransportException>();
+    }
+
     [Fact]
     public async Task A_relative_URI_is_not_quoted()
     {
