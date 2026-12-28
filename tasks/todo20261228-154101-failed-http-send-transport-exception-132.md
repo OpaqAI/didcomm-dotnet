@@ -355,3 +355,14 @@ Mediator 6755 and 9, Interop 3278 and 3, none failed; pack with package validati
 - Trial merge with PR #152 at `97ccab9`: `src` and `tests` merge without a conflict and build without
   warnings, and the transport, direct-push and return-route client tests of both pass. Conflicts only in
   `CHANGELOG.md`, the PRD and `tasks/lessons.md`.
+
+## After #129 landed on `main`
+
+`main` (`216aef2`, PR #152) is merged in. The guard's mark is `main`'s, so this PR's diff no longer has it; both
+CHANGELOG entries, both parts of FR-TRN-08 and both lessons are kept.
+
+- #129's tests pass unchanged on the merged code. A refusal by the proxy is a `TransportException` without a
+  status and with .NET's exception, which has the proxy's status, inside.
+- Broken once each on the merged code: the mapping takes any inner `TransportException` for the refusal; it wraps
+  the marked one too; it copies an inner status; the guard leaves out the mark, for a private address and for a
+  name the lookup cannot take; the retry ignores the mark. Each made at least one test fail.
