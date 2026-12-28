@@ -5,6 +5,7 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Threading.Channels;
 
 namespace DidComm.InteropTests.Transports.Proxy;
 
@@ -19,8 +20,11 @@ namespace DidComm.InteropTests.Transports.Proxy;
 /// </summary>
 /// <remarks>
 /// L-065: tests wait on what they assert. <see cref="WaitForRequestsAsync"/> completes when the
-/// stand-in has <em>recorded</em> that many request lines; <see cref="Accepted"/> counts connections
-/// before anything is read, for "no connection at all" assertions. Real time is only a hang guard.
+/// stand-in has <em>recorded</em> that many request lines; <see cref="WaitForAnswersAsync"/> when it
+/// has <em>answered</em> that many connections; <see cref="Accepted"/> counts connections before
+/// anything is read, for "no connection at all" assertions. Real time is only a hang guard. A client
+/// often fails the same way whether the stand-in answered or hung up, so a test about an answer has
+/// to wait for the answers.
 /// </remarks>
 internal sealed class StandInProxy : IAsyncDisposable
 {
@@ -32,6 +36,7 @@ internal sealed class StandInProxy : IAsyncDisposable
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _acceptLoop;
     private readonly ConcurrentQueue<string> _requests = new();
+    private readonly Channel<Exception?> _answers = Channel.CreateUnbounded<Exception?>();
     private readonly List<(int Count, TaskCompletionSource Signal)> _waiters = new();
     private readonly object _gate = new();
     private int _accepted;
@@ -94,6 +99,32 @@ internal sealed class StandInProxy : IAsyncDisposable
         return signal.Task.WaitAsync(hangGuard);
     }
 
+    /// <summary>
+    /// Wait until <paramref name="count"/> more connections were answered: the responder ran to its
+    /// end, so everything it writes was written. Throws at once, with the reason, for a connection the
+    /// stand-in closed without an answer or whose responder failed.
+    /// </summary>
+    /// <param name="count">How many answers to wait for, after those an earlier call waited for.</param>
+    /// <param name="hangGuard">The most time to wait before failing the test.</param>
+    public async Task WaitForAnswersAsync(int count, TimeSpan hangGuard)
+    {
+        using var hang = new CancellationTokenSource(hangGuard);
+        for (var answered = 0; answered < count; answered++)
+        {
+            Exception? failure;
+            try
+            {
+                failure = await _answers.Reader.ReadAsync(hang.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                throw new TimeoutException($"The stand-in answered {answered} of {count} connections within the hang guard.");
+            }
+            if (failure is not null)
+                throw new InvalidOperationException($"The stand-in answered {answered} of {count} connections, then failed: {failure.Message}", failure);
+        }
+    }
+
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
@@ -141,16 +172,22 @@ internal sealed class StandInProxy : IAsyncDisposable
                     await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = _certificate }, _stop.Token);
                     stream = tls;
                 }
-                var line = await ReadRequestLineAsync(stream, _stop.Token);
-                if (line is null)
+                var head = await ReadHeadAsync(stream, _stop.Token);
+                if (head is null)
                     return;
-                Record(line);
-                if ((line.StartsWith("SOCKS", StringComparison.Ordinal) ? RespondToSocks : Respond) is { } respond)
-                    await respond(new StandInConnection(line, stream, _stop.Token));
+                var connection = new StandInConnection(head, stream, _stop.Token);
+                Record(connection.RequestLine);
+                var respond = connection.RequestLine.StartsWith("SOCKS", StringComparison.Ordinal) ? RespondToSocks : Respond;
+                if (respond is null)
+                    throw new InvalidOperationException($"No responder is set for '{connection.RequestLine}'.");
+                await respond(connection);
+                _answers.Writer.TryWrite(null);
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // A client that hangs up, or a stopping stand-in: nothing to record.
+                // A client that hangs up, a stopping stand-in, or a responder that is wrong. Only a test
+                // that waits for the answers can tell whether that matters.
+                _answers.Writer.TryWrite(ex);
             }
         }
     }
@@ -178,10 +215,10 @@ internal sealed class StandInProxy : IAsyncDisposable
     }
 
     /// <summary>
-    /// Read one request head and return its first line; a SOCKS greeting becomes <c>SOCKS4</c> or
-    /// <c>SOCKS5</c>. <c>null</c> when the client closes first.
+    /// Read one request head; a SOCKS greeting becomes <c>SOCKS4</c> or <c>SOCKS5</c>. <c>null</c> when
+    /// the client closes first.
     /// </summary>
-    internal static async Task<string?> ReadRequestLineAsync(Stream stream, CancellationToken ct)
+    internal static async Task<string?> ReadHeadAsync(Stream stream, CancellationToken ct)
     {
         var head = new MemoryStream();
         var one = new byte[1];
@@ -201,18 +238,29 @@ internal sealed class StandInProxy : IAsyncDisposable
                     break;
             }
         }
-        var text = Encoding.ASCII.GetString(head.GetBuffer(), 0, (int)head.Length);
-        var end = text.IndexOf("\r\n", StringComparison.Ordinal);
-        return end < 0 ? text : text[..end];
+        return Encoding.ASCII.GetString(head.GetBuffer(), 0, (int)head.Length);
+    }
+
+    /// <summary>The first line of <paramref name="head"/>.</summary>
+    internal static string RequestLineOf(string head)
+    {
+        var end = head.IndexOf("\r\n", StringComparison.Ordinal);
+        return end < 0 ? head : head[..end];
     }
 }
 
 /// <summary>One connection the stand-in accepted, after its first request head was read.</summary>
-/// <param name="RequestLine">The recorded request line.</param>
+/// <param name="Head">The request line and the headers, or <c>SOCKS4</c> / <c>SOCKS5</c>.</param>
 /// <param name="Stream">The connection.</param>
 /// <param name="Stopping">Cancelled when the stand-in is disposed.</param>
-internal sealed record StandInConnection(string RequestLine, Stream Stream, CancellationToken Stopping)
+internal sealed record StandInConnection(string Head, Stream Stream, CancellationToken Stopping)
 {
+    /// <summary>The recorded request line.</summary>
+    public string RequestLine { get; } = StandInProxy.RequestLineOf(Head);
+
+    /// <summary>Whether the request offers the proxy credentials of the Basic scheme.</summary>
+    public bool OffersBasicCredentials => Head.Contains("\r\nProxy-Authorization: Basic ", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Write a raw response, e.g. <c>"HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n"</c>.</summary>
     /// <param name="response">The response text.</param>
     public async Task WriteAsync(string response)
@@ -228,5 +276,6 @@ internal sealed record StandInConnection(string RequestLine, Stream Stream, Canc
         WriteAsync($"HTTP/1.1 {status}\r\n{string.Concat(headers.Select(h => h + "\r\n"))}Content-Length: 0\r\n\r\n");
 
     /// <summary>Read the next request head on this connection (after a CONNECT was answered 200, the tunnelled request).</summary>
-    public Task<string?> ReadNextRequestLineAsync() => StandInProxy.ReadRequestLineAsync(Stream, Stopping);
+    public async Task<string?> ReadNextRequestLineAsync() =>
+        await StandInProxy.ReadHeadAsync(Stream, Stopping) is { } head ? StandInProxy.RequestLineOf(head) : null;
 }

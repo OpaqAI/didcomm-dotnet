@@ -199,7 +199,7 @@ public sealed class OutboundEndpointGuard
         }
         catch (ArgumentException ex)
         {
-            throw HostNotUsable(scheme: null, ex);
+            throw HostNotUsable(scheme: null, ex, atConnect: true);
         }
 
         var allowAll = !_policy.BlockPrivateNetworks || _policy.AllowedHosts.Contains(host);
@@ -216,7 +216,10 @@ public sealed class OutboundEndpointGuard
                 $"Refusing to connect to '{host}:{endpoint.Port}': every resolved address is private or reserved (SSRF defense). " +
                 "Allowlist the host via the transport's OutboundEndpointPolicy.AllowedHosts, or set BlockPrivateNetworks = false, if this destination is trusted.",
                 httpStatusCode: null,
-                scheme: null);
+                scheme: null)
+            {
+                RefusedAtConnect = true,
+            };
         }
 
         var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };
@@ -323,8 +326,12 @@ public sealed class OutboundEndpointGuard
     /// </summary>
     /// <param name="scheme">The endpoint's scheme, or <c>null</c> when only the host and port are known.</param>
     /// <param name="inner">What refused the name.</param>
-    private static TransportException HostNotUsable(string? scheme, Exception inner) =>
-        new("Refusing to send: the destination host name cannot be looked up.", inner, httpStatusCode: null, scheme: scheme);
+    /// <param name="atConnect">Whether <see cref="ConnectAsync"/> refuses it (<see cref="TransportException.RefusedAtConnect"/>).</param>
+    private static TransportException HostNotUsable(string? scheme, Exception inner, bool atConnect = false) =>
+        new("Refusing to send: the destination host name cannot be looked up.", inner, httpStatusCode: null, scheme: scheme)
+        {
+            RefusedAtConnect = atConnect,
+        };
 
     // Strip a single trailing dot (the DNS root label). "127.0.0.1." would otherwise fail the
     // IP-literal check and be treated as a DNS name, and "example.com." would not match an

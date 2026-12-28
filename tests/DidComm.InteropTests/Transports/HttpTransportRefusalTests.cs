@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -5,6 +6,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using AwesomeAssertions;
+using DidComm.Exceptions;
 using DidComm.InteropTests.Transports.Proxy;
 using DidComm.Transports;
 using DidComm.Transports.Http;
@@ -86,6 +88,16 @@ public sealed class HttpTransportRefusalTests
     }
 
     /// <summary>
+    /// The stand-in wrote <paramref name="expected"/> answers and got no request besides them. A proxy
+    /// that only hangs up is retried and counted too, so the attempts alone don't show an answer.
+    /// </summary>
+    private static async Task AssertAnsweredEachAttemptAsync(StandInProxy proxy, int expected)
+    {
+        await proxy.WaitForAnswersAsync(expected, HangGuard);
+        proxy.Requests.Should().HaveCount(expected, "every request got an answer");
+    }
+
+    /// <summary>
     /// Answer a <c>CONNECT</c> with <paramref name="tunnel"/> and a <c>POST</c> with
     /// <paramref name="post"/>, then close. The POST's one-byte body is read first: closing with unread
     /// data resets the connection, and the reset can reach the client before it has read the answer.
@@ -139,6 +151,7 @@ public sealed class HttpTransportRefusalTests
         await using var sp = Transport(attempts, o => o.TrustedProxy = new WebProxy(proxy.Address()));
 
         await AssertRetriedAndCountedAsync(sp.GetRequiredService<IDidCommTransport>(), $"https://{RefusedHost}/inbox", attempts);
+        await AssertAnsweredEachAttemptAsync(proxy, AllAttempts);
     }
 
     [Theory]
@@ -169,6 +182,30 @@ public sealed class HttpTransportRefusalTests
 
         forwarded.Count.Should().Be(expected, "the answer to a forwarded request, which cannot be told from the destination's own");
         tunnelled.Count.Should().Be(expected, "the answer to the CONNECT");
+        await AssertAnsweredEachAttemptAsync(proxy, 2 * expected);
+    }
+
+    [Fact]
+    public async Task Answering_the_proxys_challenge_is_part_of_the_one_attempt()
+    {
+        // With credentials to offer, the client answers a Basic challenge with a second CONNECT. The proxy
+        // refuses that one too. Two CONNECTs, one attempt: an extra retry would make four.
+        var offered = new ConcurrentQueue<bool>();
+        await using var proxy = new StandInProxy(c =>
+        {
+            offered.Enqueue(c.OffersBasicCredentials);
+            return c.StatusAsync("407 Proxy Authentication Required", "Proxy-Authenticate: Basic realm=\"stand-in\"", "Connection: close");
+        });
+        var attempts = new AttemptCounter();
+        await using var sp = Transport(attempts, o => o.TrustedProxy = new WebProxy(proxy.Address())
+        {
+            Credentials = new NetworkCredential("user", "not-accepted"),
+        });
+
+        await AssertTriedOnceAndNotCountedAsync(sp.GetRequiredService<IDidCommTransport>(), $"https://{RefusedHost}/inbox", attempts);
+
+        offered.Should().Equal(Enumerable.Repeat(new[] { false, true }, AllAttempts + 1).SelectMany(o => o), "each send asks, then offers the credentials once");
+        await AssertAnsweredEachAttemptAsync(proxy, 2 * (AllAttempts + 1));
     }
 
     [Fact]
@@ -183,6 +220,7 @@ public sealed class HttpTransportRefusalTests
         var made = await AttemptsOfAFailedSendAsync(sp.GetRequiredService<IDidCommTransport>(), $"https://{RefusedHost}/inbox", attempts);
 
         made.Should().Be(3, "two failures that were retried, then the refusal, with one retry left over");
+        await AssertAnsweredEachAttemptAsync(proxy, 3);
     }
 
     [Fact]
@@ -195,6 +233,7 @@ public sealed class HttpTransportRefusalTests
         await using var sp = Transport(attempts, o => o.TrustedProxy = new WebProxy(proxy.Address("socks5")));
 
         await AssertRetriedAndCountedAsync(sp.GetRequiredService<IDidCommTransport>(), $"http://{RefusedHost}/inbox", attempts);
+        await AssertAnsweredEachAttemptAsync(proxy, AllAttempts);
     }
 
     // ----- the outbound endpoint check's refusal, when the connection opens -----------------------
@@ -262,6 +301,61 @@ public sealed class HttpTransportRefusalTests
         (await SendAsync(transport, $"http://127.0.0.1:{peer.Port}/inbox")).Accepted.Should().BeTrue("the refusals must not block another destination");
     }
 
+    // ----- a host's own connect callback ----------------------------------------------------------
+
+    [Fact]
+    public async Task A_transport_failure_of_the_hosts_own_callback_is_retried()
+    {
+        // A host may throw our public exception for a fault that passes. Only a refusal is final.
+        await using var relay = new StandInProxy(Answer("unused"));
+        var dials = 0;
+        var attempts = new AttemptCounter();
+        await using var sp = Transport(attempts, _ => { }, ConnectingWith((_, ct) =>
+            Interlocked.Increment(ref dials) == 1 ? throw RelayUnavailable() : ConnectToAsync(relay, ct)));
+
+        var result = await SendAsync(sp.GetRequiredService<IDidCommTransport>(), $"http://{PublicHost}/inbox");
+
+        result.Accepted.Should().BeTrue("the relay was back for the second attempt");
+        dials.Should().Be(2);
+        attempts.Count.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task A_lasting_transport_failure_of_the_hosts_own_callback_is_retried_and_counted()
+    {
+        var dials = 0;
+        var attempts = new AttemptCounter();
+        await using var sp = Transport(attempts, _ => { }, ConnectingWith((_, _) =>
+        {
+            Interlocked.Increment(ref dials);
+            throw RelayUnavailable();
+        }));
+
+        await AssertRetriedAndCountedAsync(sp.GetRequiredService<IDidCommTransport>(), $"http://{PublicHost}/inbox", attempts);
+
+        dials.Should().Be(AllAttempts, "the first send dialled on every attempt, and the second did not dial");
+    }
+
+    [Fact]
+    public async Task A_refusal_by_the_public_guard_in_the_hosts_own_callback_is_tried_once_and_not_counted()
+    {
+        await using var peer = new StandInProxy(Answer("unused"));
+        var guard = new OutboundEndpointGuard(AllowingOnly("127.0.0.1"));
+        var dials = 0;
+        var attempts = new AttemptCounter();
+        await using var sp = Transport(attempts, _ => { }, ConnectingWith(async (context, ct) =>
+        {
+            Interlocked.Increment(ref dials);
+            return new NetworkStream(await guard.ConnectAsync(context.DnsEndPoint, ct), ownsSocket: true);
+        }));
+        var transport = sp.GetRequiredService<IDidCommTransport>();
+
+        await AssertTriedOnceAndNotCountedAsync(transport, "http://10.0.0.1/inbox", attempts);
+        dials.Should().Be(AllAttempts + 1, "the host's callback made each attempt");
+
+        (await SendAsync(transport, $"http://127.0.0.1:{peer.Port}/inbox")).Accepted.Should().BeTrue("the refusals must not block another destination");
+    }
+
     // ----- not refusals -------------------------------------------------------------------------
 
     [Fact]
@@ -325,6 +419,21 @@ public sealed class HttpTransportRefusalTests
     // ----- support ------------------------------------------------------------------------------
 
     private static OutboundEndpointPolicy AllowingOnly(string host) => new() { AllowedHosts = { host } };
+
+    /// <summary>What a host's own connect callback might throw when its relay is down for a moment.</summary>
+    private static TransportException RelayUnavailable() => new("Relay unavailable", httpStatusCode: 503, scheme: "https");
+
+    /// <summary>Keep the client's real handler, and replace its connect callback the way a host does.</summary>
+    private static Action<IServiceCollection> ConnectingWith(Func<SocketsHttpConnectionContext, CancellationToken, ValueTask<Stream>> connect) =>
+        services => services.AddHttpClient(HttpDidCommTransport.HttpClientName).UseSocketsHttpHandler((h, _) => h.ConnectCallback = connect);
+
+    /// <summary>A connection to <paramref name="peer"/>, whatever the request's destination is.</summary>
+    private static async ValueTask<Stream> ConnectToAsync(StandInProxy peer, CancellationToken ct)
+    {
+        var socket = new Socket(SocketType.Stream, ProtocolType.Tcp);
+        await socket.ConnectAsync(IPAddress.Loopback, peer.Port, ct);
+        return new NetworkStream(socket, ownsSocket: true);
+    }
 
     /// <summary>
     /// Read a SOCKS5 greeting and request (RFC 1928 §3, §4) and answer the request with

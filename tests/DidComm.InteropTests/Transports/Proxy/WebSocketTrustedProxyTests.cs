@@ -146,6 +146,31 @@ public sealed class WebSocketTrustedProxyTests
     }
 
     [Fact]
+    public async Task Answering_the_proxys_challenge_is_part_of_the_first_attempt()
+    {
+        // With credentials to offer, the client answers a Basic challenge with a second CONNECT. The proxy
+        // refuses that one too. Two CONNECTs, one attempt: a reconnect would add a socket and two more.
+        var offered = new ConcurrentQueue<bool>();
+        await using var proxy = new StandInProxy(c =>
+        {
+            offered.Enqueue(c.OffersBasicCredentials);
+            return c.StatusAsync("407 Proxy Authentication Required", "Proxy-Authenticate: Basic realm=\"stand-in\"", "Connection: close");
+        });
+        var sockets = new StrongBox<int>();
+        var options = Through(proxy.Address(), 3, sockets);
+        options.TrustedProxy!.Credentials = new NetworkCredential("user", "not-accepted");
+        await using var transport = Transport(options);
+
+        var thrown = await SendFailsAsync(transport, Request(Public));
+
+        offered.Should().Equal(new[] { false, true }, "the client asks, then offers the credentials once");
+        sockets.Value.Should().Be(1, "no reconnect was attempted");
+        thrown.Should().BeOfType<TransportException>(Describe(thrown)).Which.Message.Should().Contain("the TrustedProxy refused the destination");
+        await proxy.WaitForAnswersAsync(2, HangGuard);
+        proxy.Requests.Should().HaveCount(2);
+    }
+
+    [Fact]
     public async Task After_the_proxy_refused_a_destination_the_next_send_asks_it_again()
     {
         var peer = new TunnelledWebSocketPeer();

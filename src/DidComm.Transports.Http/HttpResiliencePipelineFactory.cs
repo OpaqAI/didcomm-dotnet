@@ -80,13 +80,13 @@ internal static class HttpResiliencePipelineFactory
     /// <summary>
     /// Whether the destination was refused, so that another attempt gets the same answer: by the
     /// outbound endpoint check when the connection opened (FR-TRN-13), or by the host's proxy. The
-    /// check runs in the handler's connect callback, and the handler wraps what it throws. Nothing else
-    /// in that callback throws a <see cref="TransportException"/>: a failed lookup or a refused
-    /// connection is a <see cref="System.Net.Sockets.SocketException"/> and stays transient.
+    /// check runs in the handler's connect callback, the library's or a host's own, and the handler
+    /// wraps what the callback throws. The check marks its refusal, because the type is not enough: a
+    /// host's callback may throw a <see cref="TransportException"/> for a failure that passes.
     /// </summary>
     /// <param name="error">What the handler threw.</param>
     private static bool IsRefusal(HttpRequestException error) =>
-        error.InnerException is TransportException || TrustedProxyRoute.IsRefusal(error);
+        error.InnerException is TransportException { RefusedAtConnect: true } || TrustedProxyRoute.IsRefusal(error);
 
     private static bool IsTransient(HttpResponseMessage response)
     {

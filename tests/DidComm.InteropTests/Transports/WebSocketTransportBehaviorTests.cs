@@ -800,6 +800,38 @@ public sealed class WebSocketTransportBehaviorTests
             .Which.Message.Should().Contain("cannot be looked up");
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_transport_failure_of_the_hosts_own_Connect_uses_the_reconnect_budget(bool fromItsHandler)
+    {
+        // #129: only the check in the transport's own connect callback ends a send at once. A host's
+        // Connect may throw our public exception for a fault that passes, itself or from the callback of
+        // the handler it brings.
+        static TransportException RelayUnavailable() => new("Relay unavailable", httpStatusCode: 503, scheme: "ws");
+        using var invoker = new HttpMessageInvoker(new SocketsHttpHandler { UseProxy = false, ConnectCallback = (_, _) => throw RelayUnavailable() });
+        var connects = 0;
+        var options = Options.Create(new WebSocketTransportOptions
+        {
+            AllowedSchemes = new[] { "ws" },
+            MaxReconnectAttempts = 3,
+            ReconnectBaseDelay = TimeSpan.FromMilliseconds(1),
+            WebSocketFactory = () => new ClientWebSocket(),
+            Connect = (socket, uri, ct) =>
+            {
+                Interlocked.Increment(ref connects);
+                return fromItsHandler ? ((ClientWebSocket)socket).ConnectAsync(uri, invoker, ct) : Task.FromException(RelayUnavailable());
+            },
+        });
+        await using var transport = new WebSocketDidCommTransport(options);
+
+        var ex = (await ((Func<Task>)(() => transport.SendAsync(NewRequest(), default)))
+            .Should().ThrowAsync<TransportException>()).Which;
+
+        connects.Should().Be(4, "the first attempt and every reconnect");
+        FlattenMessages(ex).Should().Contain("exhausting the reconnect budget").And.Contain("Relay unavailable");
+    }
+
     [Fact]
     public async Task A_send_that_loses_the_race_to_dispose_surfaces_ObjectDisposedException_not_a_budget_error()
     {

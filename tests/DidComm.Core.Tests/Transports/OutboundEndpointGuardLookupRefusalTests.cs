@@ -60,14 +60,33 @@ public sealed class OutboundEndpointGuardLookupRefusalTests
     [Fact]
     public async Task ConnectAsync_refuses_a_name_the_lookup_cannot_take_like_Validate_does()
     {
-        // #129: the transports treat a TransportException from the connect-time check as a refusal
-        // that no retry can cure, so this must be one too. It knows a host and a port, not a scheme.
+        // #129: no retry can cure this, so it is a refusal and carries the mark that the HTTP transport
+        // looks for. It knows a host and a port, not a scheme.
         var guard = new OutboundEndpointGuard(new OutboundEndpointPolicy());
 
         var caught = await Record.ExceptionAsync(() => guard.ConnectAsync(new System.Net.DnsEndPoint(LongHost, 443), default).AsTask());
 
         AssertRefusal(caught, scheme: null, LongHost);
         caught!.InnerException.Should().BeAssignableTo<ArgumentException>();
+        ((TransportException)caught).RefusedAtConnect.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task Only_ConnectAsync_marks_its_refusals()
+    {
+        var guard = new OutboundEndpointGuard(new OutboundEndpointPolicy());
+
+        var beforeTheSend = new[]
+        {
+            Record.Exception(() => guard.Validate(LongEndpoint)),
+            Record.Exception(() => guard.Validate(new Uri("https://10.0.0.1/didcomm"))),
+            await Record.ExceptionAsync(() => guard.ValidateAsync(LongEndpoint, default).AsTask()),
+        };
+
+        beforeTheSend.Should().AllBeOfType<TransportException>()
+            .And.AllSatisfy(e => ((TransportException)e!).RefusedAtConnect.Should().BeFalse("it was refused before a connection was opened"));
+        new TransportException("Relay unavailable", httpStatusCode: 503, scheme: "https").RefusedAtConnect
+            .Should().BeFalse("a host that throws this type says nothing about a refusal");
     }
 
     [Fact]
