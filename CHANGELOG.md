@@ -6,6 +6,28 @@ All notable changes to didcomm-dotnet are documented here. Format follows
 
 ## [Unreleased]
 
+### Changed: a failed HTTP send is always a `TransportException` (#132)
+
+**Check your `catch` clauses.** A send over HTTP that failed without an answer used to throw whatever was
+underneath: Polly's `BrokenCircuitException` or `TimeoutRejectedException`, `HttpRequestException`, or
+`TaskCanceledException` for `HttpClient.Timeout`. It now throws the documented `TransportException`, with
+that exception as `InnerException` and no `HttpStatusCode`. Code that catches one of those types around a
+send still compiles but no longer matches: catch `TransportException` and look at `InnerException`. Your
+own cancellation is still an `OperationCanceledException`.
+
+- **The outbound guard's refusal of a connection** is the guard's own `TransportException`, as it already
+  was through a `TrustedProxy`. It used to be inside an `HttpRequestException`.
+- **A `307` whose relative `Location` gives no usable URI** (`//host:99999/`, for example) is a
+  `TransportException` with status 307. It used to be a `UriFormatException`.
+- **Logs and traces.** The "Send failed with ..." line and the trace's error type say
+  `TransportException` for these failures. The transport's own Debug line has the original type:
+  `HttpDidCommTransport POST over https failed: BrokenCircuitException`. A send that `HttpClient.Timeout`
+  ended is now logged as failed; it used to look like a cancellation.
+- **WebSocket sends.** When you cancel a send, it ends in an `OperationCanceledException` also when your
+  `Connect` delegate reports the cancellation as a `WebSocketException`, or when the peer fails the
+  connection at about the moment you cancel. Both used to be a `TransportException` that said the
+  reconnect budget was exhausted.
+
 ### Security — restore works again: NetCrypto 2.0.0 clears GHSA-jhxf-6qff-p2jg (#146)
 
 - **`Microsoft.Bcl.Cryptography` now resolves to 10.0.16, not 10.0.2.** Through NetCrypto 1.7.1 the
@@ -2180,6 +2202,7 @@ two mediator handlers' docs say a receive path of your own must run replay admis
 SSRF refusal) reach a caller of `ITransportRouter.SendAsync` as `HttpRequestException` rather than the
 documented `TransportException` (callers of `DidCommClient` are unaffected: the facade's guard runs
 first). A skipped test, `HttpTransportConnectFailureContractTests`, reproduces it for a follow-up.
+Changed since, in this same release: see "a failed HTTP send is always a `TransportException`" (#132).
 
 ### Fixed — CI: the nightly Live interop job runs again (#120, epic #88)
 

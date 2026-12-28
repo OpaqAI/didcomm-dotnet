@@ -553,7 +553,17 @@ mediator service section.
    a `TransportResult`. Both connect directly (FR-TRN-13): their `SocketsHttpHandler` has
    `UseProxy = false`, so no proxy from the environment is used, and its `ConnectCallback` runs
    `OutboundEndpointGuard.ConnectAsync` on every connection, pinning it to a vetted address. See
-   "Outbound connections and the trusted proxy" below.
+   "Outbound connections and the trusted proxy" below. A send that fails is a `TransportException`
+   over both (#132). When no HTTP answer came (the circuit breaker is open, no answer came in time,
+   the connection failed, a handler of the host threw), `HttpDidCommTransport` wraps what left its
+   resilience pipeline: no `HttpStatusCode`, a fixed message that names no endpoint, the original
+   exception inside, and one Debug line with the original's type. The wrap (`FailureForCaller`) sits
+   outside the pipeline, so what is retried and counted by the breaker is decided on the original.
+   The guard's refusal at connect time is handed on as the guard's own `TransportException`; it is
+   looked for only inside an `HttpRequestException`, because an open breaker carries its last
+   failure, which can be about another host. Once the caller's token is cancelled the send ends as an
+   `OperationCanceledException`, whatever type the failure had, over both transports (a WebSocket
+   transport that is disposed still says so first, with `ObjectDisposedException`).
 8. The facade surfaces it as `SendResult`; for a return-route send over HTTP it first turns the
    response body into `SendResult.Returned`, or a `TransportException` when the body was over the
    cap, late or unreadable. See "Return-route client side" below. `DidCommClient.SendPackedAsync`
@@ -2747,7 +2757,8 @@ default handler), a host that wraps the HTTP transport in its own decorator keep
 own connection path (residual 5). An answer that is not a `2xx` at the end of the chain is a
 `TransportException` with an HTTP status (logged at Debug with the status only): a `4xx` other
 than `408` and `429` is `DirectSendResult.Refused`, every other status `Failed`; any other fault
-propagates to the step, which counts it as an attempt that did not deliver. The framework's
+(a `TransportException` with no status when no answer came, #132) propagates to the step, which
+counts it as an attempt that did not deliver. The framework's
 `IHttpClientFactory` request logging (categories `System.Net.Http.HttpClient.didcomm.*`) sits in
 front of the innermost handler, so it no longer sees direct pushes; the host's own sends through
 the named client still write their addresses there.

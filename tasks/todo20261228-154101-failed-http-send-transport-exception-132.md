@@ -119,16 +119,16 @@ found defect without an issue is fixed in the PR. It stands alone and can be str
 
 ## Files
 
-- [ ] `src/DidComm.Transports.Http/HttpDidCommTransport.cs`: the design above; `<exception>` docs on
+- [x] `src/DidComm.Transports.Http/HttpDidCommTransport.cs`: the design above; `<exception>` docs on
       `SendAsync`; one sentence in the class remarks.
-- [ ] `src/DidComm.Transports.WebSocket/WebSocketDidCommTransport.cs`: the cancellation clause.
-- [ ] `src/DidComm.Core`, XML docs only: `IDidCommTransport.SendAsync` and `ITransportRouter.SendAsync` name
+- [x] `src/DidComm.Transports.WebSocket/WebSocketDidCommTransport.cs`: the cancellation clause.
+- [x] `src/DidComm.Core`, XML docs only: `IDidCommTransport.SendAsync` and `ITransportRouter.SendAsync` name
       connection failures, timeouts and an open breaker, and say cancellation is the caller's;
       `TransportException`'s list of failure paths.
-- [ ] `src/DidComm.Mediator/Pipeline/IDirectPushSender.cs`: the exception doc (a transport failure without a
+- [x] `src/DidComm.Mediator/Pipeline/IDirectPushSender.cs`: the exception doc (a transport failure without a
       status).
-- [ ] `samples/04-MediatorAgent/Program.cs`: the simpler catch and its comment.
-- [ ] Not `HttpResiliencePipelineFactory.cs`, and not the breaker options' docs (#129, #131).
+- [x] `samples/04-MediatorAgent/Program.cs`: the simpler catch and its comment.
+- [x] Not `HttpResiliencePipelineFactory.cs`, and not the breaker options' docs (#129, #131).
 
 ## Tests
 
@@ -158,21 +158,21 @@ open. The breaker's shortest open time is 500 ms of real time (Polly's floor).
 
 Changed, because they pin the raw type:
 
-- [ ] `HttpTransportConnectFailureContractTests`: both rows un-skipped, the "known gap" text removed.
-- [ ] `HttpTransportPolicyInheritanceTests` (3 methods), `HttpTransportTrustedProxyTests` (2),
+- [x] `HttpTransportConnectFailureContractTests`: both rows un-skipped, the "known gap" text removed.
+- [x] `HttpTransportPolicyInheritanceTests` (3 methods), `HttpTransportTrustedProxyTests` (2),
       `HttpTransportDirectHintTests` (2), `ProxiedLiteralProbes` (1), `DirectPushEgressTests.cs` (2),
       `DirectPushEndpointsQaTests` (1): expect `TransportException` and check the raw type, its
       `HttpRequestError` and the proxy hint on the inner exception, so no assertion is lost.
-- [ ] `InboxRelaySinkTests`: the refused connection is pinned as `TransportException`; its "today" comment goes.
-- [ ] `ClassificationAndLeakProbes`' skipped test stays skipped: it is about retries (#129).
+- [x] `InboxRelaySinkTests`: the refused connection is pinned as `TransportException`; its "today" comment goes.
+- [x] `ClassificationAndLeakProbes`' skipped test stays skipped: it is about retries (#129).
 
 ## Docs
 
-- [ ] PRD FR-TRN-08: a send that fails without an HTTP answer is a `TransportException` with no status and
+- [x] PRD FR-TRN-08: a send that fails without an HTTP answer is a `TransportException` with no status and
       the original inside; the tests that show it.
-- [ ] `docs/codebase-architecture.md`: step 7 of the send flow; the direct-push sentence at L2748. The
+- [x] `docs/codebase-architecture.md`: step 7 of the send flow; the direct-push sentence at L2748. The
       "Known limits" bullet at L616 is about retries and counting and stays with #129.
-- [ ] CHANGELOG, first under `[Unreleased]`:
+- [x] CHANGELOG, first under `[Unreleased]`:
 
   > ### Changed: a failed HTTP send is always a `TransportException` (#132)
   >
@@ -200,8 +200,8 @@ type is a visible behaviour change for users of the published `DidComm.Transport
 
 ## Steps after approval
 
-- [ ] Red first: the new tests fail on the branch base.
-- [ ] Implement, then the mutation runs in the table.
+- [x] Red first: the new tests fail on the branch base.
+- [x] Implement, then the mutation runs in the table.
 - [ ] One QA pass, one adversarial pass, fixes.
 - [ ] Local gate under the machine lock (build, test, pack), push, PR, CI.
 
