@@ -17,9 +17,9 @@
 
     When package X calls internals of package Y (Y's project lists X in an <InternalsVisibleTo>
     item), that call works only between builds of the same commit. NuGet writes a project
-    reference as a minimum version (">= 1.6.0"), so an app could restore X 1.6.0 with Y 1.7.0 and
+    reference as a minimum version (">= 2.0.0"), so an app could restore X 2.0.0 with Y 2.1.0 and
     fail at run time with MissingMethodException. These targets make X's packed dependency on Y
-    exact ("[1.6.0]"), so a mixed-version app gets a restore warning (NU1608) instead. The
+    exact ("[2.0.0]"), so a mixed-version app gets a restore warning (NU1608) instead. The
     <InternalsVisibleTo> items are the only source of truth: add a grant and the pin follows; there
     is no list to keep in sync. RELEASING.md describes the lockstep release this relies on.
 
@@ -94,7 +94,7 @@
     <ItemGroup>
       <!-- The package pack just wrote, as pack reports it (@(_OutputPackItems)). Not rebuilt from
            $(PackageVersion): NuGet names the file by the normalized version, which drops build
-           metadata ("1.6.0+abc" is written as ….1.6.0.nupkg). With SymbolPackageFormat=symbols.nupkg
+           metadata ("2.0.0+abc" is written as ….2.0.0.nupkg). With SymbolPackageFormat=symbols.nupkg
            a .symbols.nupkg is written beside it; that one is skipped. -->
       <_DidCommWrittenNupkg Include="@(_OutputPackItems)" Condition="'%(Extension)' == '.nupkg'" />
       <_DidCommWrittenNupkg>

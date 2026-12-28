@@ -59,7 +59,7 @@ public sealed record ProtocolContext(
     /// <remarks>
     /// Upgrader note: <see cref="ProtocolContext"/> is a positional record, so this member and
     /// <see cref="ReturnRoute"/> take part in value equality and <c>GetHashCode</c>. Two contexts
-    /// that were equal before 1.6.0 remain equal unless they differ in these members. Binary- and
+    /// that were equal before 2.0.0 remain equal unless they differ in these members. Binary- and
     /// source-compatible; only equality semantics changed.
     /// </remarks>
     public IReturnRouteSession? Session { get; init; }

@@ -617,7 +617,7 @@ present, the cells in about 2 minutes (M-2 alone about 45 s), and the observatio
 ### Releases (E-43)
 
 A `release: published` run uses the workflow file **at the released tag**. A release cut from a
-commit before this leg merged runs the python and jvm legs only, so 1.6.0 must be cut after this
+commit before this leg merged runs the python and jvm legs only, so 2.0.0 must be cut after this
 merges for its release run to include the mediator leg.
 
 ## Pinned versions

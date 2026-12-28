@@ -5,7 +5,7 @@
     <AssemblyName>DidComm.Core</AssemblyName>
     <PackageId>DidComm.Core</PackageId>
     <Version>$(DidCommVersion)</Version>
-    <Description>DIDComm Messaging v2.1 for .NET — message model, JWE/JWS envelopes, pack/unpack, routing, rotation. Phase 0: crypto substrate.</Description>
+    <Description>DIDComm Messaging v2.1 for .NET — message model, JWE/JWS envelopes, pack/unpack, routing, rotation, threading and the built-in protocols.</Description>
   </PropertyGroup>
 
   <ItemGroup>

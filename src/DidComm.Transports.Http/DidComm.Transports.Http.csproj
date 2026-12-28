@@ -5,7 +5,7 @@
     <AssemblyName>DidComm.Transports.Http</AssemblyName>
     <PackageId>DidComm.Transports.Http</PackageId>
     <Version>$(DidCommVersion)</Version>
-    <Description>HTTPS transport binding for didcomm-dotnet (PRD §9.2 / FR-TRN-04..06/08). Sender only; the ASP.NET Core receive endpoint lives in DidComm.AspNetCore.</Description>
+    <Description>HTTPS transport binding for didcomm-dotnet (PRD §9.2 / FR-TRN-04..06/08). Sends messages, and reads the reply when one is returned on the same request; the ASP.NET Core receive endpoint lives in DidComm.AspNetCore.</Description>
   </PropertyGroup>
 
   <ItemGroup>
