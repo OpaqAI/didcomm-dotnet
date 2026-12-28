@@ -214,7 +214,7 @@ Both methods (did:peer:4, did:peer:2 with 3) in every row where they can differ.
 - [x] `docs/codebase-architecture.md`: the same in the routing, coordination, pickup and client parts.
 - [x] XML docs: the interfaces of section 5, `QueuedMessage`, `RecipientPage`, `MessagePickupQueue`.
 - [x] CHANGELOG: one entry under `## [Unreleased]`.
-- [ ] Full local gate, one QA pass, one adversarial pass, then the PR.
+- [x] Full local gate, one QA pass, one adversarial pass, then the PR.
 
 Out of scope: resolving short spellings in the default resolver; `src/DidComm.Transports.*`; #127, #128.
 
@@ -232,7 +232,8 @@ isn't there.
 
 ## 10. Review
 
-The full gate, the QA pass, the adversarial pass and the PR are still open.
+The full local gate passes on the commit before this one, which differs from it only in this file: Release
+build with warnings as errors, the full test suite, and `dotnet pack` with package validation against 1.5.1.
 
 **Different from the plan**
 
@@ -253,3 +254,33 @@ The full gate, the QA pass, the adversarial pass and the PR are still open.
   (PRD FR-ROUTE-06) and pinned by a test. Closing it would mean re-wrapping for the registered spelling.
 
 **Mutations.** 35 mutations, 39 runs (four of them against two test projects), each red. They cover every row of section 8.
+
+**QA pass.** No functional defect. Five findings, all about what the docs tell a host, all fixed here:
+
+- Four texts told a host with its own recipient registry to ask the grant store, and not that it has to
+  convert the DID first. Without that the store finds nothing and the forward is dropped. The interface's
+  docs, two start-up errors and the coordination options now name `RecipientDids.Canonicalize`.
+- `Canonicalize`'s docs left out its length bound; the stores' docs left out when they throw; the PRD
+  said too much about what happens before a policy call; the CHANGELOG called NetCid 1.7.0 already present
+  without saying that the package now names it.
+
+**Adversarial pass.** Its two targets held: no two different DIDs got one canonical form (near misses of
+both spellings, changed character by character), and nobody could take, read, list or remove a DID that
+another wallet had registered. What it did find:
+
+- **A record that a host wrote itself was deleted at pickup** when its recipient DID was in the long
+  spelling: the check that a stored message still belongs to a registered DID looked it up as written.
+  Fixed; `A_stored_record_is_never_removed_for_the_spelling_of_its_did` fails without the fix.
+- **The hash alone is now enough to register a DID that nobody holds yet.** This follows from one recipient
+  for both spellings: before, the short one did not take the long one. Kept, because first come, first
+  served is the rule, and written down in the PRD (DD-14) and the policy docs. A policy that asks for proof
+  of control refuses the short spelling, since the default resolver can't resolve it. Pinned by
+  `Residual_the_hash_alone_is_enough_to_take_a_free_did_unless_the_policy_refuses_short_spellings`.
+- **A policy that reserves a DID for one peer and compares it as text** can now lock that peer out.
+  In the policy docs, with the conversion that avoids it.
+- **`remove` after `add` in one update, each with its own spelling,** leaves neither, as the order says. In
+  the CHANGELOG for wallet authors.
+- A host's `IRecipientRoutingKeyProvider` that compares as text finds no extra keys for the other spelling:
+  already in that interface's docs.
+
+**Not covered:** a real SQL store or a case-insensitive collation, and load over real sockets.
