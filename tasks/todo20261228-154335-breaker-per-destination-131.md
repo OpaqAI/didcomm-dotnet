@@ -97,19 +97,19 @@ Changed lines outside the new file: in the transport the field, one constructor 
 
 ## Steps
 
-- [ ] `src/DidComm.Transports.Http/HttpDestinationPipelines.cs` (new, internal): table, key, cap,
+- [x] `src/DidComm.Transports.Http/HttpDestinationPipelines.cs` (new, internal): table, key, cap,
       status-only copy.
-- [ ] `HttpDidCommTransport.cs`: use it per hop; class docs say the breaker is per destination.
-- [ ] `HttpResiliencePipelineFactory.cs`: return `Build`; correct "N consecutive failures". The
+- [x] `HttpDidCommTransport.cs`: use it per hop; class docs say the breaker is per destination.
+- [x] `HttpResiliencePipelineFactory.cs`: return `Build`; correct "N consecutive failures". The
       `ShouldHandle` predicates are not touched (#129).
-- [ ] `HttpTransportOptions.cs`, docs of two options:
+- [x] `HttpTransportOptions.cs`, docs of two options:
   - `CircuitBreakerFailureThreshold`: per destination; opens when at least this many attempts, retries
     included, were made within `CircuitBreakerOpenDuration` and all failed; one success in that time
     keeps it closed; slow timeouts one after another do not add up; values below 2 count as 2.
   - `CircuitBreakerOpenDuration`: how long sends to that destination fail without an attempt, after
     which one attempt decides; also the window above. At most 256 destinations are remembered.
-- [ ] New tests, existing tests, docs, CHANGELOG (below).
-- [ ] The status-only copy disposes the original answer inside the attempt, also when the copy fails; many
+- [x] New tests, existing tests, docs, CHANGELOG (below).
+- [x] The status-only copy disposes the original answer inside the attempt, also when the copy fails; many
       failed answers leave no connection open.
 - [ ] QA pass, adversarial pass, local gate, PR.
 
@@ -134,25 +134,26 @@ They assert attempts made and destinations reached, never the exception type of 
 
 ### Existing tests that rely on one shared breaker
 
-- [ ] `DirectPushEndpointsQaTests.Control_the_hosts_own_breaker_opens_on_its_own_failures_in_this_configuration`
+- [x] `DirectPushEndpointsQaTests.Control_the_hosts_own_breaker_opens_on_its_own_failures_in_this_configuration`
       asserts the defect (a send to another host is blocked). It will assert that a second send to the
       failing site makes no POST and that the other host is reached.
-- [ ] Three tests would pass without proving anything, because their last send goes to another host:
+- [x] Three tests would pass without proving anything, because their last send goes to another host:
       `DirectPushEndpointsQaTests.A_misbehaving_endpoint_…`, `DirectPushEgressTests.AD6_…` and
-      `HttpTransportTrustedProxyTests.Refusals_do_not_count_toward_the_shared_circuit_breaker`. Their
+      `HttpTransportTrustedProxyTests.Refusals_do_not_count_toward_the_shared_circuit_breaker` (now
+      `…_the_destinations_circuit_breaker`). Their
       last send will go to the destination that failed. Each is checked with a mutation.
 
 ### Docs
 
-- [ ] PRD FR-TRN-08: the breaker is per destination (scheme, host, port), bounded; acceptance row.
-- [ ] `docs/codebase-architecture.md`: a short passage on the table, key and bounds; "the shared
+- [x] PRD FR-TRN-08: the breaker is per destination (scheme, host, port), bounded; acceptance row.
+- [x] `docs/codebase-architecture.md`: a short passage on the table, key and bounds; "the shared
       breaker" in the known limits of the proxy section; the direct-push notes on why it has its own
       transport.
-- [ ] `DirectPushSender.cs` remarks: the host's breaker would now stop only that endpoint's server. The
+- [x] `DirectPushSender.cs` remarks: the host's breaker would now stop only that endpoint's server. The
       private transport stays: no retry, a breaker that never opens. Comments only.
-- [ ] Sample 04 (`InboxRelaySink.cs`, `README.md`; `Program.cs` if still untrue) and the two comments in
+- [x] Sample 04 (`InboxRelaySink.cs`, `README.md`; `Program.cs` if still untrue) and the two comments in
       cookbook section P.
-- [ ] CHANGELOG, first entry under `[Unreleased]`, and the "shared circuit breaker" wording in the
+- [x] CHANGELOG, first entry under `[Unreleased]`, and the "shared circuit breaker" wording in the
       unreleased `TrustedProxy` entry. Draft:
 
   > ### Fixed — one failing peer no longer blocks HTTP sends to every other destination (#131)
