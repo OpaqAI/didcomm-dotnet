@@ -30,7 +30,8 @@ namespace DidComm.InteropTests.Transports;
 /// </para>
 /// <para>
 /// Nothing leaves the machine: public destinations are TEST-NET-3 literals that only the stand-in
-/// answers for, and the name that does not resolve is played by a stub handler.
+/// answers for, and a name that does not resolve or a peer that never answers is played by
+/// a stub handler.
 /// </para>
 /// </remarks>
 public sealed class HttpTransportRefusalTests
@@ -272,14 +273,35 @@ public sealed class HttpTransportRefusalTests
     {
         // The exception .NET throws for a failed lookup, without asking a real resolver.
         var attempts = new AttemptCounter();
-        await using var sp = Transport(
-            attempts,
-            _ => { },
-            services => services.AddHttpClient(HttpDidCommTransport.HttpClientName)
-                .ConfigurePrimaryHttpMessageHandler(() => new FailingHandler(() => new HttpRequestException(
-                    HttpRequestError.NameResolutionError, "not known", new SocketException((int)SocketError.HostNotFound)))));
+        await using var sp = Transport(attempts, _ => { }, Handler(_ => throw new HttpRequestException(
+            HttpRequestError.NameResolutionError, "not known", new SocketException((int)SocketError.HostNotFound))));
 
         await AssertRetriedAndCountedAsync(sp.GetRequiredService<IDidCommTransport>(), "https://peer.example/inbox", attempts);
+    }
+
+    [Fact]
+    public async Task An_attempt_that_runs_out_of_time_is_retried_and_counted()
+    {
+        // The handler never answers, so each attempt ends when RequestTimeout does, however slow the machine.
+        var attempts = new AttemptCounter();
+        await using var sp = Transport(
+            attempts,
+            o => o.RequestTimeout = TimeSpan.FromMilliseconds(50),
+            Handler(ct => Task.Delay(Timeout.InfiniteTimeSpan, ct)));
+
+        await AssertRetriedAndCountedAsync(sp.GetRequiredService<IDidCommTransport>(), "https://peer.example/inbox", attempts);
+    }
+
+    [Fact]
+    public async Task An_attempt_the_client_itself_cancels_is_retried()
+    {
+        // What HttpClient throws when its own Timeout ends an attempt before RequestTimeout does.
+        var attempts = new AttemptCounter();
+        await using var sp = Transport(attempts, _ => { }, Handler(_ => throw new TaskCanceledException("the client's own timeout", new TimeoutException())));
+
+        var made = await AttemptsOfAFailedSendAsync(sp.GetRequiredService<IDidCommTransport>(), "https://peer.example/inbox", attempts);
+
+        made.Should().Be(AllAttempts, "the first attempt and every retry");
     }
 
     // ----- support ------------------------------------------------------------------------------
@@ -324,9 +346,16 @@ public sealed class HttpTransportRefusalTests
         return X509CertificateLoader.LoadPkcs12(created.Export(X509ContentType.Pfx), password: null);
     }
 
-    private sealed class FailingHandler(Func<Exception> failure) : HttpMessageHandler
+    /// <summary>Replace the client's own handler with one whose every request ends the way <paramref name="fail"/> does.</summary>
+    private static Action<IServiceCollection> Handler(Func<CancellationToken, Task> fail) =>
+        services => services.AddHttpClient(HttpDidCommTransport.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => new FailingHandler(fail));
+
+    private sealed class FailingHandler(Func<CancellationToken, Task> fail) : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromException<HttpResponseMessage>(failure());
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await fail(cancellationToken);
+            throw new InvalidOperationException("The stub has to fail.");
+        }
     }
 }
