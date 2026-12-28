@@ -83,12 +83,14 @@ internal sealed class ManualTimeProvider : TimeProvider
 
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
-        long sequence;
+        // Counted and scheduled in one step: a test that waits for the count and then moves the clock would
+        // otherwise pass a timer that is not scheduled yet, which is then due too late.
         lock (_gate)
-            sequence = ++_created;
-        var timer = new ManualTimer(this, callback, state, sequence);
-        timer.Change(dueTime, period);
-        return timer;
+        {
+            var timer = new ManualTimer(this, callback, state, ++_created);
+            timer.Change(dueTime, period);
+            return timer;
+        }
     }
 
     /// <summary>
