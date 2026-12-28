@@ -6,6 +6,17 @@ All notable changes to didcomm-dotnet are documented here. Format follows
 
 ## [Unreleased]
 
+### Changed — Transports: the HTTP and WebSocket transports keep no cookies (security hardening, tracked privately; epic #88)
+
+- **Before**, both transports kept the cookies that servers set and sent them on later requests, which is
+  .NET's default. DIDComm does not use cookies.
+- **Now** they neither keep nor send any (FR-TRN-15).
+- **If you need cookies over HTTP**, for example for a load balancer's sticky sessions, turn them on again
+  after `UseHttpTransport`:
+  `services.AddHttpClient("didcomm").UseSocketsHttpHandler((handler, _) => handler.UseCookies = true);`
+
+A WebSocket `Connect` delegate and an HTTP primary handler of your own are not changed.
+
 ### Fixed — Transports: a refused destination is tried once and does not trip the circuit breaker (#129)
 
 - **Before**, the HTTP transport treated a refused destination like a network failure. It retried it and

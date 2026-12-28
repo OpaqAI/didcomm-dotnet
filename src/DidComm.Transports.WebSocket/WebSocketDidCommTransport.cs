@@ -278,6 +278,8 @@ public sealed class WebSocketDidCommTransport : IDidCommTransport, IAsyncDisposa
             // the callback sees only the proxy, and the destination check covers the first request
             // only, so no redirect is followed.
             AllowAutoRedirect = route is null,
+            // FR-TRN-15: DIDComm uses no cookies, and all endpoints share this handler.
+            UseCookies = false,
             ConnectCallback = async (context, ct) =>
             {
                 if (route is not null && route.IsProxyConnection(context))

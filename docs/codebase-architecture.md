@@ -553,8 +553,9 @@ mediator service section.
    WebSocket message (FR-TRN-09, #98; a STOMP SEND frame under `UseStomp` is binary) — and returns
    a `TransportResult`. Both connect directly (FR-TRN-13): their `SocketsHttpHandler` has
    `UseProxy = false`, so no proxy from the environment is used, and its `ConnectCallback` runs
-   `OutboundEndpointGuard.ConnectAsync` on every connection, pinning it to a vetted address. See
-   "Outbound connections and the trusted proxy" below.
+   `OutboundEndpointGuard.ConnectAsync` on every connection, pinning it to a vetted address. It keeps
+   no cookies either (`UseCookies = false`, FR-TRN-15). See "Outbound connections and the trusted
+   proxy" below.
 8. The facade surfaces it as `SendResult`; for a return-route send over HTTP it first turns the
    response body into `SendResult.Returned`, or a `TransportException` when the body was over the
    cap, late or unreadable. See "Return-route client side" below. `DidCommClient.SendPackedAsync`
