@@ -112,7 +112,7 @@ internal sealed class PushFixture : IAsyncDisposable
         _ = grant;
         if (recipientDids.Length > 0)
         {
-            var outcomes = await Mediation.UpdateRecipientsAsync(peerDid, recipientDids.Select(d => new RecipientUpdate(d, RecipientUpdateAction.Add)).ToArray(), CancellationToken.None);
+            var outcomes = await Mediation.UpdateRecipientsAsync(peerDid, recipientDids.Select(d => new RecipientChange(d, RecipientUpdateAction.Add)).ToArray(), CancellationToken.None);
             if (outcomes.Any(o => o is not (RecipientStoreOutcome.Added or RecipientStoreOutcome.AlreadyRegistered)))
                 throw new InvalidOperationException("A recipient DID could not be registered.");
         }

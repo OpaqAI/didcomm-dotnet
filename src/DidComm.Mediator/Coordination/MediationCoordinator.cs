@@ -169,7 +169,7 @@ internal sealed class MediationCoordinator
         if (own is null)
             return Fill(results, updates, RecipientUpdateOutcome.ClientError);
 
-        var pending = new List<RecipientUpdate>(updates.Count);
+        var pending = new List<RecipientChange>(updates.Count);
         var pendingIndex = new List<int>(updates.Count);
         var policyFaults = 0;
         string? policyFaultType = null;
@@ -178,8 +178,8 @@ internal sealed class MediationCoordinator
             var update = updates[i];
 
             // A DID URL (or anything else that is not a bare DID) is refused, never normalized
-            // into its DID (FR-MED-05).
-            if (!BareDid.IsBareDid(update.RecipientDid))
+            // into its DID (FR-MED-05). So is a did:peer:4 long form with a wrong hash (#126).
+            if (RecipientChange.TryCreate(update) is not { } change)
             {
                 results[i] = Result(update, RecipientUpdateOutcome.ClientError);
                 continue;
@@ -188,7 +188,7 @@ internal sealed class MediationCoordinator
             if (update.Action == RecipientUpdateAction.Add)
             {
                 // The mediator's own DIDs are not recipients.
-                if (IsOneOf(own, update.RecipientDid))
+                if (IsOneOf(own, change.RecipientDid))
                 {
                     results[i] = Result(update, RecipientUpdateOutcome.ClientError);
                     continue;
@@ -214,7 +214,7 @@ internal sealed class MediationCoordinator
                 }
             }
 
-            pending.Add(update);
+            pending.Add(change);
             pendingIndex.Add(i);
         }
 
@@ -245,7 +245,7 @@ internal sealed class MediationCoordinator
         for (var j = 0; j < pending.Count; j++)
         {
             var outcome = outcomes is null ? RecipientUpdateOutcome.ServerError : ToWire(outcomes[j]);
-            results[pendingIndex[j]] = Result(pending[j], outcome);
+            results[pendingIndex[j]] = Result(updates[pendingIndex[j]], outcome);
         }
         return results;
     }
@@ -327,9 +327,12 @@ internal sealed class MediationCoordinator
     // grant) and the host's own identifiers. Nothing is caught here: this list is the input of a
     // refusal, so if any part of it cannot be read the caller's fault boundary answers
     // server_error and applies nothing. A list with a hole in it would let the missing DID through.
+    // Each is held in its canonical form, as the DID it is compared with is (#126). A value that has
+    // none leaves no hole: an update that names it is refused before this list is looked at.
     private List<string> OwnDids(string localDid, MediationGrant grant, DidCommOptions options)
     {
-        var own = new List<string> { localDid };
+        var own = new List<string>();
+        AddSubjects(own, new[] { localDid });
         AddSubjects(own, grant.RoutingDids);
         AddSubjects(own, _identity.RoutingDids);
         AddSubjects(own, options.OwnIdentifiers);
@@ -342,7 +345,7 @@ internal sealed class MediationCoordinator
             return;
         foreach (var value in values)
         {
-            var subject = DidSubject.DidSubjectOf(value);
+            var subject = CanonicalDid.Of(value);
             if (subject is not null)
                 own.Add(subject);
         }

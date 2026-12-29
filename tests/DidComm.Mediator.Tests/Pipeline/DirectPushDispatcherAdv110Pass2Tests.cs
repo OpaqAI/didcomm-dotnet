@@ -96,7 +96,7 @@ public sealed class DirectPushDispatcherAdv110Pass2Tests
         var fixture = direct.Fixture;
         var grant = await direct.GrantAsync("adv2b-mixed");
         var unregistered = grant.Recipient + "-second";
-        (await fixture.Mediation.UpdateRecipientsAsync(grant.Peer, new[] { new RecipientUpdate(unregistered, RecipientUpdateAction.Add) }, CancellationToken.None))
+        (await fixture.Mediation.UpdateRecipientsAsync(grant.Peer, new[] { new RecipientChange(unregistered, RecipientUpdateAction.Add) }, CancellationToken.None))
             .Should().Equal(RecipientStoreOutcome.Added);
         direct.Sends.Refuse(60);
         direct.Sends.Refuse(63);
@@ -108,7 +108,7 @@ public sealed class DirectPushDispatcherAdv110Pass2Tests
         var r64 = await fixture.StoreAsync(grant.Recipient, PushFixture.Payload(64, 64));
         await fixture.StoreAsync(grant.Recipient, PushFixture.Payload(64, 65));
         await fixture.StoreAsync(grant.Recipient, PushFixture.Payload(64, 66));
-        await fixture.Mediation.UpdateRecipientsAsync(grant.Peer, new[] { new RecipientUpdate(unregistered, RecipientUpdateAction.Remove) }, CancellationToken.None);
+        await fixture.Mediation.UpdateRecipientsAsync(grant.Peer, new[] { new RecipientChange(unregistered, RecipientUpdateAction.Remove) }, CancellationToken.None);
 
         fixture.Dispatcher.Wake(grant.Peer).Should().BeTrue();
         await fixture.WaitForPushOutcomesAsync(5, Wait);
@@ -492,7 +492,7 @@ public sealed class DirectPushDispatcherAdv110Pass2Tests
 
         public ValueTask<MediationGrant?> GrantAsync(MediationGrant grant, CancellationToken ct) => _inner.GrantAsync(grant, ct);
         public ValueTask<bool> RevokeAsync(string peerDid, CancellationToken ct) => _inner.RevokeAsync(peerDid, ct);
-        public ValueTask<IReadOnlyList<RecipientStoreOutcome>> UpdateRecipientsAsync(string peerDid, IReadOnlyList<RecipientUpdate> updates, CancellationToken ct) => _inner.UpdateRecipientsAsync(peerDid, updates, ct);
+        public ValueTask<IReadOnlyList<RecipientStoreOutcome>> UpdateRecipientsAsync(string peerDid, IReadOnlyList<RecipientChange> updates, CancellationToken ct) => _inner.UpdateRecipientsAsync(peerDid, updates, ct);
         public ValueTask<RecipientPage> ListRecipientsAsync(string peerDid, int offset, int limit, CancellationToken ct) => _inner.ListRecipientsAsync(peerDid, offset, limit, ct);
         public ValueTask<MediationGrant?> FindGrantByRecipientDidAsync(string recipientDid, CancellationToken ct) => _inner.FindGrantByRecipientDidAsync(recipientDid, ct);
     }

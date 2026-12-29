@@ -57,7 +57,7 @@ public static class TraceObserver
         string? rawUri = TryReadStringMember(headerElement, Trace.ReportUriField);
         if (string.IsNullOrEmpty(rawUri)) return false;
 
-        if (!Uri.TryCreate(rawUri, UriKind.Absolute, out var parsed)) return false;
+        if (!UntrustedUri.TryCreate(rawUri, out var parsed)) return false;
 
         // Scheme guard — `file://`, `javascript:`, `data:`, `gopher:` etc. all parse as absolute
         // but only http/https are valid trace-report transports per FR-PROTO-11.

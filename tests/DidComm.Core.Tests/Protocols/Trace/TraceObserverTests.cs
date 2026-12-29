@@ -47,6 +47,17 @@ public sealed class TraceObserverTests
         uri.Should().Be(new Uri("https://trace.example.com/report"));
     }
 
+    // .NET 10's parser throws on this one (UntrustedUri). The header rides in any message a peer sends.
+    [Fact]
+    public void Enabled_plus_a_uri_the_parser_throws_on_drops_silently()
+    {
+        var msg = WithTraceHeader("file://\u200F");
+        var options = new TraceOptions { Enabled = true };
+        options.AllowedReportingUris.Add("https://trace.example.com/report");
+        TraceObserver.ShouldReport(msg, options, out var uri).Should().BeFalse();
+        uri.Should().BeNull();
+    }
+
     [Fact]
     public void Enabled_plus_uri_not_on_allowlist_drops_silently()
     {

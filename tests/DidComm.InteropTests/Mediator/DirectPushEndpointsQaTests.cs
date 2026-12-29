@@ -1,8 +1,10 @@
 using System.Globalization;
 using System.Net;
 using AwesomeAssertions;
+using DidComm.Exceptions;
 using DidComm.Extensions.DependencyInjection;
 using DidComm.Facade;
+using DidComm.InteropTests.Transports;
 using DidComm.InteropTests.Transports.Proxy;
 using DidComm.Mediator;
 using DidComm.Mediator.Pipeline;
@@ -79,6 +81,7 @@ public sealed class DirectPushEndpointsQaTests
             h.MaxRetryAttempts = 2;
             h.RetryBaseDelay = TimeSpan.FromMilliseconds(1);
             h.CircuitBreakerFailureThreshold = 2;
+            h.CircuitBreakerOpenDuration = TimeSpan.FromMinutes(30);
         }), network: network);
         var (bob, b, _) = await world.EnrolAsync("bob");
         world.Endpoints.Set(bob.Did, site.At(path));
@@ -121,10 +124,17 @@ public sealed class DirectPushEndpointsQaTests
         else
             (await world.Mediator.FetchAsync(bob)).Should().HaveCount(4, "every message that was not delivered waits for pickup (OD-2)");
 
-        // After: the host's own send still goes out; no push touched its breaker.
-        var after = await Record.ExceptionAsync(() => HostEgress.SendAsync(world.Mediator, landing.At("/own")));
+        // After: the host's own send to the same address still goes out once the server recovered; no
+        // push touched the host's breaker for it.
+        site.Respond = context =>
+        {
+            context.Response.StatusCode = StatusCodes.Status202Accepted;
+            return Task.CompletedTask;
+        };
+        var pushed = site.Posts;
+        var after = await Record.ExceptionAsync(() => HostEgress.SendAsync(world.Mediator, site.At(path)));
         after.Should().BeNull("the host's own transport never saw the pushes");
-        landing.Requests.Count(r => r == "POST /own").Should().Be(1);
+        site.Posts.Should().Be(pushed + 1);
         HostEgress.OwnLines(world.Mediator).Should().NotContain(
             line => line.Contains(Site, StringComparison.OrdinalIgnoreCase)
                     || line.Contains(Elsewhere, StringComparison.Ordinal)
@@ -135,11 +145,102 @@ public sealed class DirectPushEndpointsQaTests
             "no line the library writes carries an endpoint or a Location");
         world.Mediator.LeakingLogLines(b.Did, c.Did).Should().BeEmpty();
 
-        int BobPosts() => site.Posts + elsewhere.Posts + landing.Requests.Count(r => r != "POST /own");
+        int BobPosts() => site.Posts + elsewhere.Posts + landing.Posts;
     }
 
-    // The control of the theory above: in the same configuration the host's own breaker is live, and
-    // the host's own 5xx failures open it for every one of its sends.
+    // The dispatcher goes on to the next message at once after a refusal, and pauses after any other
+    // failure. A 401 that the host's own primary handler throws is not the recipient's refusal.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_401_of_the_endpoint_goes_on_to_the_next_message_and_a_401_the_hosts_handler_throws_pauses(bool thrown)
+    {
+        var network = new MediatorNetwork();
+        await using var site = await ScriptedSite.StartAsync(network, Site);
+        site.Respond = Script;
+        var throws = 0;
+        await using var world = await DirectPushWorld.StartAsync(o => o.PostConfigureServices = s =>
+            s.AddHttpClient(HttpDidCommTransport.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => new TokenHandler(network.CreateHandler(), request =>
+            {
+                if (thrown && request.RequestUri!.Host == Site)
+                {
+                    Interlocked.Increment(ref throws);
+                    throw new TransportException("token service", 401, "https");
+                }
+            })), network: network);
+        var (bob, b, _) = await world.EnrolAsync("bob");
+        world.Endpoints.Set(bob.Did, site.At("/status/401"));
+        var alice = await world.Mediator.NewSenderAsync();
+        // Stored before the first wake-up, so that one run finds all three.
+        for (var i = 0; i < 3; i++)
+            await Qa.SendNoteAsync(world.Mediator, alice, b);
+
+        await world.OutcomesAsync(PushOutcomes.Failed, thrown ? 1 : 3);
+
+        site.Posts.Should().Be(thrown ? 0 : 3);
+        throws.Should().Be(thrown ? 1 : 0, "one attempt, then the recipient's direct pushes pause");
+        world.Mediator.PushOutcome(PushOutcomes.Failed).Should().Be(thrown ? 1 : 3);
+        world.Mediator.Logs.Records.Any(r => r.Text.StartsWith("Direct pushes to a recipient paused for", StringComparison.Ordinal)).Should().Be(thrown);
+        (await world.Mediator.FetchAsync(bob)).Should().HaveCount(3, "every message waits for pickup");
+    }
+
+    // The endpoint has the message and said so. Cleaning up its answer runs the host's own content, and
+    // what that throws must not leave the message in the mailbox to be delivered a second time.
+    [Theory]
+    [InlineData(nameof(IOException))]
+    [InlineData(nameof(TransportException))] // with a 401 on it, which would read as the endpoint's refusal
+    public async Task A_202_removes_the_message_when_disposing_the_answer_throws(string fault)
+    {
+        var network = new MediatorNetwork();
+        await using var site = await ScriptedSite.StartAsync(network, Site);
+        site.Respond = Script;
+        var cleanup = new HttpTransportAnswerStandsTests.BadCleanup(fault);
+        await using var world = await DirectPushWorld.StartAsync(o => o.PostConfigureServices = s =>
+            s.AddHttpClient(HttpDidCommTransport.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => new BadCleanupHandler(network.CreateHandler(), Site, cleanup)), network: network);
+        var (bob, b, _) = await world.EnrolAsync("bob");
+        world.Endpoints.Set(bob.Did, site.At("/status/202"));
+        var alice = await world.Mediator.NewSenderAsync();
+
+        await Qa.SendNoteAsync(world.Mediator, alice, b);
+        await MediatorTestServer.WaitUntilAsync(() => world.Mediator.PushOutcome(PushOutcomes.PushedDirect) + world.Mediator.PushOutcome(PushOutcomes.Failed) >= 1, "the push ended");
+        await world.Mediator.PushesIdleAsync();
+
+        site.Posts.Should().Be(1);
+        cleanup.Disposals.Should().Be(1, "precondition: the cleanup ran and threw");
+        world.Mediator.PushOutcome(PushOutcomes.PushedDirect).Should().Be(1);
+        (await world.StoredAsync(bob.Did)).Should().Be(0);
+        (await world.Mediator.FetchAsync(bob)).Should().BeEmpty("the endpoint has the message already");
+        world.Mediator.Logs.Entries.Should().NotContain(l => l.Contains("the endpoint answered", StringComparison.Ordinal));
+    }
+
+    /// <summary>A host's own primary handler: gives the answers of one endpoint host a content of its own.</summary>
+    private sealed class BadCleanupHandler(HttpMessageHandler network, string host, HttpContent content) : HttpMessageHandler
+    {
+        private readonly HttpMessageInvoker _network = new(network);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var answer = await _network.SendAsync(request, cancellationToken);
+            if (request.RequestUri!.Host == host)
+                answer.Content = content;
+            return answer;
+        }
+    }
+
+    /// <summary>A host's own primary handler: does something before each request, then sends it.</summary>
+    private sealed class TokenHandler(HttpMessageHandler network, Action<HttpRequestMessage> before) : HttpMessageHandler
+    {
+        private readonly HttpMessageInvoker _network = new(network);
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            before(request);
+            return _network.SendAsync(request, cancellationToken);
+        }
+    }
+
+    // The control of the theory above: in the same configuration the host's own breakers are live, and
+    // the host's own 5xx failures at an address open the one for that address, and only that one.
     [Fact]
     public async Task Control_the_hosts_own_breaker_opens_on_its_own_failures_in_this_configuration()
     {
@@ -152,14 +253,19 @@ public sealed class DirectPushEndpointsQaTests
             h.MaxRetryAttempts = 2;
             h.RetryBaseDelay = TimeSpan.FromMilliseconds(1);
             h.CircuitBreakerFailureThreshold = 2;
+            h.CircuitBreakerOpenDuration = TimeSpan.FromMinutes(30);
         }), network: network);
 
         var own = await Record.ExceptionAsync(() => HostEgress.SendAsync(world.Mediator, site.At("/status/503")));
-        var blocked = await Record.ExceptionAsync(() => HostEgress.SendAsync(world.Mediator, landing.At("/own")));
+        var blocked = await Record.ExceptionAsync(() => HostEgress.SendAsync(world.Mediator, site.At("/status/503")));
+        var elsewhere = await Record.ExceptionAsync(() => HostEgress.SendAsync(world.Mediator, landing.At("/own")));
 
         own.Should().NotBeNull();
-        blocked.Should().BeOfType<BrokenCircuitException>("the host's own breaker opens on the host's own failures");
-        landing.Posts.Should().Be(0);
+        blocked.Should().BeOfType<TransportException>()
+            .Which.InnerException.Should().BeOfType<BrokenCircuitException>("the host's own breaker opens on the host's own failures");
+        site.Requests.Should().Equal(["POST /status/503", "POST /status/503"], "the second send to the failing address makes no POST");
+        elsewhere.Should().BeNull("another address has a breaker of its own");
+        landing.Posts.Should().Be(1);
     }
 
     [Fact]

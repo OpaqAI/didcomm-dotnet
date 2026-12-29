@@ -136,7 +136,7 @@ public sealed class DirectPushDispatcherTests
         direct.Endpoints.Set(Peer, DirectWorld.EndpointFor("unregistered"));
         await direct.Fixture.StoreAsync(Gone, PushFixture.Payload(64, 41));
         await direct.Fixture.StoreAsync(Kept, PushFixture.Payload(64, 42));
-        (await direct.Fixture.Mediation.UpdateRecipientsAsync(Peer, new[] { new RecipientUpdate(Gone, RecipientUpdateAction.Remove) }, CancellationToken.None))
+        (await direct.Fixture.Mediation.UpdateRecipientsAsync(Peer, new[] { new RecipientChange(Gone, RecipientUpdateAction.Remove) }, CancellationToken.None))
             .Should().Equal(RecipientStoreOutcome.Removed);
 
         direct.Fixture.Dispatcher.Wake(Peer).Should().BeTrue();

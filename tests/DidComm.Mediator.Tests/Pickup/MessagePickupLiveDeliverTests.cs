@@ -200,7 +200,7 @@ public sealed class MessagePickupLiveDeliverTests
     [MemberData(nameof(UnregisteredValues))]
     public async Task A_value_that_is_not_a_registered_bare_did_is_NotRegistered_and_nothing_is_stored(string what)
     {
-        await using var fixture = PickupFixture.Create(fakeStore: true);
+        await using var fixture = PickupFixture.Create(fakeStore: true, fakeMediation: true);
         var (_, peer) = await fixture.EnrolledAsync();
         var value = what switch
         {
@@ -218,9 +218,9 @@ public sealed class MessagePickupLiveDeliverTests
         };
         if (what != "a DID nobody registered")
         {
-            // Even when a careless store holds the very value: a DID URL is not a recipient DID, and
-            // it is not normalised into one.
-            await fixture.Host.Store.UpdateRecipientsAsync(peer, new[] { new RecipientUpdate(value, RecipientUpdateAction.Add) }, CancellationToken.None);
+            // Even when a careless store finds the peer's grant by whatever it is asked: a DID URL is
+            // not a recipient DID, and it is not normalised into one.
+            fixture.FakeMediation!.OnFindGrantByRecipientDid = (_, ct) => fixture.FakeMediation.Inner.GetGrantAsync(peer, ct);
         }
 
         var result = await fixture.Queue.DeliverAsync(value, PickupFixture.Payload(20));
@@ -238,9 +238,9 @@ public sealed class MessagePickupLiveDeliverTests
         var (_, peer) = await fixture.EnrolledAsync();
         var longest = "did:example:" + new string('a', 2048 - "did:example:".Length);
         var tooLong = longest + "a";
-        // Both are in the store, so a lookup would find a grant for either.
-        await fixture.Host.Store.UpdateRecipientsAsync(peer, new[] { new RecipientUpdate(longest, RecipientUpdateAction.Add), new RecipientUpdate(tooLong, RecipientUpdateAction.Add) }, CancellationToken.None);
-        fixture.FakeMediation!.ResetCalls();
+        // A lookup would find a grant for either.
+        fixture.FakeMediation!.OnFindGrantByRecipientDid = (_, ct) => fixture.FakeMediation.Inner.GetGrantAsync(peer, ct);
+        fixture.FakeMediation.ResetCalls();
 
         (await fixture.Queue.DeliverAsync(longest, PickupFixture.Payload(20))).Outcome.Should().Be(Queued, "2048 characters is a DID (FR-API-09)");
         // The lookup, and the registration check after the store (#95, JC-6).
@@ -268,7 +268,7 @@ public sealed class MessagePickupLiveDeliverTests
         (await fixture.Queue.DeliverAsync(second, PickupFixture.Payload(100))).Outcome.Should().Be(Queued);
         (await fixture.Queue.DeliverAsync(peer, PickupFixture.Payload(100))).Outcome.Should().Be(PickupDeliveryOutcome.NotRegistered, "enrolled is not registered: the peer never added its own DID");
 
-        await fixture.Host.Store.UpdateRecipientsAsync(peer, new[] { new RecipientUpdate(first, RecipientUpdateAction.Remove) }, CancellationToken.None);
+        await fixture.Host.Store.UpdateRecipientsAsync(peer, new[] { new RecipientChange(first, RecipientUpdateAction.Remove) }, CancellationToken.None);
         (await fixture.Queue.DeliverAsync(first, PickupFixture.Payload(100))).Should().Be(new PickupDeliveryResult(PickupDeliveryOutcome.NotRegistered, null, null));
         (await fixture.Queue.DeliverAsync(second, PickupFixture.Payload(100))).Outcome.Should().Be(Queued, "the other DID of the grant is untouched");
 

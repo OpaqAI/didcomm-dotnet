@@ -62,7 +62,7 @@ public sealed partial class DidCommClient
             throw new InvalidOperationException(RoutedReturnRouteRefusal);
         if (QueueTransport.IsQueueTransport(primary.Uri))
             throw new TransportException(QueueTransport.RefusalMessage, httpStatusCode: null, scheme: "didcomm");
-        if (!Uri.TryCreate(primary.Uri, UriKind.Absolute, out var endpoint))
+        if (!UntrustedUri.TryCreate(primary.Uri, out var endpoint))
             throw new TransportException("The resolved service endpoint is not an absolute URI; it is not quoted (FR-ROUTE-03).");
 
         // The guard SendAsync applies to a resolved endpoint, applied to the URI the override will
@@ -338,8 +338,9 @@ public sealed partial class DidCommClient
     /// a mediator opens out of a forward addressed to itself (<c>ForwardProcessor.PeelAsync</c> over
     /// the restricted unpack, then <c>ForwardHandler</c>'s self-addressed test) — an anoncrypt
     /// envelope directly around a plaintext message (no signature, no envelope inside, no sender key),
-    /// without <c>from_prior</c>, with exactly one attachment, whose <c>next</c> has the DID subject
-    /// of the key that decrypted it. Every condition is evaluated (no early exit).
+    /// without <c>from_prior</c>, with exactly one attachment, whose <c>next</c> names the DID of the
+    /// key that decrypted it, in either spelling of a did:peer DID (<see cref="CanonicalDid"/>). Every
+    /// condition is evaluated (no early exit).
     /// </summary>
     /// <param name="layer">The unpack result of the forward.</param>
     /// <param name="next">Its <c>next</c>.</param>
@@ -355,8 +356,8 @@ public sealed partial class DidCommClient
         var anonymous = layer.Encrypted & layer.AnonymousSender & !layer.Authenticated & !layer.NonRepudiation
             & string.IsNullOrEmpty(layer.SenderKid) & string.IsNullOrEmpty(layer.SignerKid);
         var noFromPrior = layer.FromPrior is null & layer.Message.FromPrior is null;
-        var nextSubject = DidSubject.DidSubjectOf(next);
-        var decryptedBy = DidSubject.DidSubjectOf(layer.RecipientKid);
+        var nextSubject = CanonicalDid.Of(next);
+        var decryptedBy = CanonicalDid.Of(layer.RecipientKid);
         var selfAddressed = nextSubject is not null & decryptedBy is not null
             & string.Equals(nextSubject, decryptedBy, StringComparison.Ordinal);
         return anoncryptOfPlaintext & anonymous & noFromPrior & attachments.Count == 1 & selfAddressed;

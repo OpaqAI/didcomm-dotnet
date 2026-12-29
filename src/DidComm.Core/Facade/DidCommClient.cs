@@ -40,7 +40,7 @@ public sealed partial class DidCommClient
     private readonly JoseCryptoProvider _cryptoProvider;
     // Structured diagnostics (NFR-04). Defaults to NullLogger so every pre-existing construction
     // path keeps compiling and behaving identically; AddDidComm wires the host's logger in DI.
-    private readonly ILogger<DidCommClient> _logger;
+    private readonly ILogger _logger;
     // Resolves a kid to an opaque-or-extractable JWS signer / ECDH handle (FR-SEC-06). The opaque
     // path is selected when the registered ISecretsResolver also implements IOpaqueKeyResolver (or
     // one is registered separately), so non-extractable (HSM/KMS/keystore) keys never surface 'd'.
@@ -134,7 +134,8 @@ public sealed partial class DidCommClient
         _transportRouter = transportRouter;
         _options = options;
         _cryptoProvider = cryptoProvider;
-        _logger = logger ?? NullLogger<DidCommClient>.Instance;
+        // Quiet: a line about a failed send must not replace the failure when a logging provider throws.
+        _logger = logger is null ? NullLogger.Instance : new QuietLogger(logger);
         // Prefer an explicitly-registered IOpaqueKeyResolver; otherwise auto-detect when the secrets
         // resolver itself implements it (the common case — e.g. a keystore-backed resolver). Either
         // way the extractable path is preserved when no opaque capability is present (FR-SEC-06).
@@ -676,7 +677,7 @@ public sealed partial class DidCommClient
                 throw new InvalidOperationException(
                     $"Recipient '{options.Recipients[0]}' has no resolvable DIDCommMessaging service endpoint and no ServiceEndpointOverride was supplied. Configure a routing service on the recipient's DID document, or pass SendOptions.ServiceEndpointOverride (FR-ROUTE-03).");
             }
-            if (!Uri.TryCreate(packed.ServiceEndpoint, UriKind.Absolute, out endpointUri))
+            if (!UntrustedUri.TryCreate(packed.ServiceEndpoint, out endpointUri))
             {
                 throw new TransportException(
                     $"Resolved service endpoint is not an absolute URI: '{packed.ServiceEndpoint}' (FR-ROUTE-03).");
@@ -798,6 +799,11 @@ public sealed partial class DidCommClient
         try
         {
             unpacked = await UnpackAsync(Encoding.UTF8.GetString(payload.Span), ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ct.IsCancellationRequested && ex is not OperationCanceledException)
+        {
+            // Decided by the token: a host's resolver may report the cancellation as a failure of its own.
+            throw new OperationCanceledException("The send was cancelled while the returned message was unpacked.", ex, ct);
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
         {

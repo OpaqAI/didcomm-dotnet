@@ -306,7 +306,7 @@ app.MapDidCommWebSocket("/ws/didcomm",  async (unpacked, ct) => { /* host dispat
 | Sample | What it shows |
 |---|---|
 | [`samples/01-Quickstart`](samples/01-Quickstart/) | The quickstart above: two identities, authcrypt round-trip, unpack metadata |
-| [`samples/02-Cookbook`](samples/02-Cookbook/) | One narrated section per API task (all 34 PRD §14.2 letters, A–HH) — run `dotnet run --project samples/02-Cookbook` |
+| [`samples/02-Cookbook`](samples/02-Cookbook/) | One narrated section per API task (all 35 PRD §14.2 letters, A–II) — run `dotnet run --project samples/02-Cookbook` |
 | [`samples/03-EnvelopesAndMessages`](samples/03-EnvelopesAndMessages/) | Every envelope composition and content-encryption alg, multi-recipient, attachments, threading + ACKs, DID rotation |
 | [`samples/04-MediatorAgent`](samples/04-MediatorAgent/) | Routing relay: `AddRoutingMediator()` + a host `IForwardSink` relaying to Bob's own inbox; Alice→Mediator→Bob over HTTP with DID-published routingKeys; then `AddMediator()` with `DirectPush` doing that push itself |
 | [`samples/05-WebSocketChat`](samples/05-WebSocketChat/) | Two agents over WebSocket: trust-ping, discover-features, chat, reconnect after drop |

@@ -14,6 +14,10 @@
          to NetCrypto in 2.0.0; didcomm no longer reaches NetDid for crypto. -->
     <PackageReference Include="NetDid.Core" />
 
+    <!-- The multihash text did:peer hashes are written in (Consistency/CanonicalDid.cs, #126). Every
+         consumer already has it through NetDid.Core. -->
+    <PackageReference Include="NetCid" />
+
     <!-- JOSE composition + crypto substrate. DataProofsDotnet.Jose owns the JWE/JWS envelope
          build/parse (multi-recipient ECDH-ES / ECDH-1PU, A256CBC-HS512/A256GCM/XC20P) and brings
          NetCrypto transitively, so didcomm carries no crypto of its own. -->

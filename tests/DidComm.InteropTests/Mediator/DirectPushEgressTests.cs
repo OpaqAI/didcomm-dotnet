@@ -55,6 +55,27 @@ public sealed class DirectPushEgressTests
         host.AssertNoWireValuesLogged(endpoint, Failing);
     }
 
+    // Only the recipient's endpoint can refuse a message. A primary handler of the host's own may throw
+    // a 401 too (its token service's), and then no recipient answered.
+    [Fact]
+    public async Task A_401_the_endpoint_answers_is_Refused_and_a_401_the_hosts_handler_throws_is_not()
+    {
+        var fault = new TransportException("token service", 401, "https");
+        await using var answering = DirectPushHost.Build(primary: new ScriptedEndpoints(_ => ScriptedEndpoints.Answer(401)));
+        await using var throwing = DirectPushHost.Build(primary: new ScriptedEndpoints(_ => throw fault));
+        var endpoint = new Uri($"https://{Failing}/inbox");
+
+        var answered = await answering.PushResultAsync(endpoint);
+        var thrown = await Record.ExceptionAsync(() => throwing.PushResultAsync(endpoint));
+
+        answered.Should().Be(DirectSendResult.Refused);
+        answering.SenderLines.Should().ContainSingle().Which.Should().Contain("the endpoint answered 401");
+        var failure = thrown.Should().BeOfType<TransportException>().Which;
+        failure.HttpStatusCode.Should().BeNull("no endpoint answered");
+        failure.InnerException.Should().BeSameAs(fault);
+        throwing.SenderLines.Should().BeEmpty();
+    }
+
     [Theory]
     [InlineData("connection")]
     [InlineData("timeout")]
@@ -83,10 +104,13 @@ public sealed class DirectPushEgressTests
 
         var caught = await Record.ExceptionAsync(() => host.PushAsync(endpoint));
 
+        // No status: nothing the sender could read as an answer of the recipient's endpoint.
+        var failure = caught.Should().BeOfType<TransportException>().Which;
+        failure.HttpStatusCode.Should().BeNull();
         if (fault == "connection")
-            caught.Should().BeOfType<HttpRequestException>();
+            failure.InnerException.Should().BeOfType<HttpRequestException>();
         else
-            caught.Should().BeOfType<TimeoutRejectedException>();
+            failure.InnerException.Should().BeOfType<TimeoutRejectedException>();
         endpoints.Posts.Should().ContainSingle("one attempt, never retried");
         host.AssertNoWireValuesLogged([endpoint, Failing, .. DirectPushHost.Messages(caught!)]);
     }
@@ -96,8 +120,9 @@ public sealed class DirectPushEgressTests
     [InlineData(3)]
     public async Task AD6_A_failing_endpoint_never_opens_a_breaker_for_other_recipients_or_for_the_hosts_own_sends(int hostRetries)
     {
-        var endpoints = new ScriptedEndpoints(request => ScriptedEndpoints.Answer(request.RequestUri!.Host == Failing ? 503 : 202));
-        // The host's breaker opens after 5 failures in a row.
+        var status = 503;
+        var endpoints = new ScriptedEndpoints(request => ScriptedEndpoints.Answer(request.RequestUri!.Host == Failing ? status : 202));
+        // The host's breaker for an address opens after 5 attempts there that all failed.
         await using var host = DirectPushHost.Build(
             http: o =>
             {
@@ -116,16 +141,16 @@ public sealed class DirectPushEgressTests
 
         var other = await host.PushAsync($"https://{Healthy}/inbox");
         var again = await host.PushAsync(failing);
+        status = 202; // It recovers. Only a breaker could stop the host's own send to it now.
         var own = await host.Services.GetRequiredService<DidCommClient>()
-            .SendPackedAsync(DirectPushHost.Payload, new Uri($"https://{HostsOwn}/inbox"), MediaTypes.Encrypted)
+            .SendPackedAsync(DirectPushHost.Payload, new Uri(failing), MediaTypes.Encrypted)
             .WaitAsync(DirectPushHost.HangGuard);
 
         other.Should().BeTrue("another recipient's push is not stopped by the failing one");
         endpoints.PostsTo(Healthy).Should().Be(1);
         again.Should().BeFalse();
-        endpoints.PostsTo(Failing).Should().Be(26, "the failing endpoint is still tried once per push");
-        own.Accepted.Should().BeTrue("the host's own transport never saw the pushes, so its breaker is closed");
-        endpoints.PostsTo(HostsOwn).Should().Be(1);
+        endpoints.PostsTo(Failing).Should().Be(27, "the failing endpoint is still tried once per push, and the host's own send reached it");
+        own.Accepted.Should().BeTrue("the host's own transport never saw the pushes, so its breaker for that address is closed");
         host.AssertNoWireValuesLogged(failing, Failing, Healthy);
     }
 
@@ -270,7 +295,7 @@ public sealed class DirectPushEgressTests
         var caught = await Record.ExceptionAsync(() => host.PushAsync(endpoint));
 
         caught.Should().NotBeNull("the push fails: the redirect's target is refused at connect time");
-        DirectPushHost.Chain(caught!).OfType<TransportException>().Should().ContainSingle()
+        DirectPushHost.Chain(caught!).Last().Should().BeOfType<TransportException>()
             .Which.Message.Should().Contain("private or reserved");
         first.Posts.Should().Be(1, "the first hop was posted once, never retried");
         trap.Accepted.Should().Be(0, "no connection reached the guarded address");
@@ -490,7 +515,7 @@ public sealed class DirectPushProcessProxyTests
         // The push has finished, so no later connection can come: the count is final.
         standIn.Accepted.Should().Be(0, "the {0} process proxy must not carry the push (it recorded: [{1}])", source, string.Join("; ", standIn.Requests));
         caught.Should().NotBeNull();
-        DirectPushHost.Chain(caught!).OfType<TransportException>().Should().ContainSingle()
+        DirectPushHost.Chain(caught!).Last().Should().BeOfType<TransportException>()
             .Which.Message.Should().Contain("private or reserved", "the connect-time guard refused 10.0.0.1 itself");
         host.AssertNoWireValuesLogged([Endpoint, .. DirectPushHost.Messages(caught!)]);
     }
@@ -551,7 +576,8 @@ public sealed class DirectPushHandlerLifetimeTests
 
         var caught = await Record.ExceptionAsync(() => host.PushAsync("https://203.0.113.11/inbox"));
 
-        caught.Should().BeAssignableTo<OperationCanceledException>("the client's 200 ms timeout ended the stall")
+        caught.Should().BeOfType<TransportException>()
+            .Which.InnerException.Should().BeAssignableTo<OperationCanceledException>("the client's 200 ms timeout ended the stall")
             .Which.InnerException.Should().BeOfType<TimeoutException>();
         stalled.Posts.Should().ContainSingle();
     }

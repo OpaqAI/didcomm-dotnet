@@ -555,7 +555,7 @@ internal sealed class TestPeer : IAsyncDisposable
     /// <summary>The peer's own container (did:peer resolution, its secrets).</summary>
     public IServiceProvider Services => _services;
 
-    public static TestPeer Create(PeerIdentity identity)
+    public static TestPeer Create(PeerIdentity identity, Action<IServiceCollection>? configure = null)
     {
         var secrets = new InMemorySecretsResolver();
         foreach (var jwk in identity.Privates)
@@ -566,6 +566,7 @@ internal sealed class TestPeer : IAsyncDisposable
             b.UseNetDidResolver();
             b.UseSecretsResolver(secrets);
         });
+        configure?.Invoke(services);
         return new TestPeer(identity, secrets, services.BuildServiceProvider());
     }
 

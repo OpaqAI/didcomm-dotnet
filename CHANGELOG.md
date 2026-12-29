@@ -123,6 +123,130 @@ nearer the top describes what ships.
 [2.0-refusal]: #fixed--transports-a-refused-destination-is-tried-once-and-does-not-trip-the-circuit-breaker-129
 [2.0-fixes]: #fixed--found-by-the-95-qa-and-adversarial-passes-present-before-95-95
 
+### Fixed — the mediator treats the two spellings of one `did:peer` DID as one recipient (#126; epic #88)
+
+A `did:peer` DID can be written in two ways: a `did:peer:2` and the `did:peer:3` computed from it, or
+the long and the short form of a `did:peer:4`. Anyone who knows the long one can compute the short
+one. This concerns the mediator service, which first ships in 2.0.0. Nothing changes in what 1.5.1
+published, except that `DidComm.Core` now names NetCid 1.7.0 as a direct dependency; it is the version
+that NetDid.Core 5.0.0 brings in anyway.
+
+- **Before:** the mediator compared the DIDs that wallets register, a forward's `next` and a pickup
+  filter as plain text. Another wallet could register the other spelling of your DID and get the
+  messages that senders addressed to it. When nobody had, those messages were dropped, and asking for
+  your own messages by the other spelling counted none.
+- **Now:** both spellings are one recipient. Registering the second one is `no_change` for you and
+  `client_error` for anyone else; either one removes it; a message to either waits in your mailbox;
+  the mediator refuses both spellings of its own DIDs. A long `did:peer:4` whose hash does not match
+  its document is refused. Replies and listings keep the spelling that was sent. A message that a sender
+  encrypted once to each spelling reaches the wallet's application once. One case still drops
+  the message: a mediator that re-wraps (`RewrapMode.ReanoncryptToNext`) has to resolve `next`, and the
+  default resolver cannot resolve a `did:peer:3` or a short `did:peer:4`.
+- **If you write your own `IMediationStore`:** `UpdateRecipientsAsync` gets a list of
+  `RecipientChange`. Make `RecipientDid` the unique column and keep `SentAs` for listing. For a
+  `did:peer:2` recipient the store holds its `did:peer:3`, also in `QueuedMessage.RecipientDid`.
+- **If you compare recipient DIDs yourself** (a list in an `IMediationPolicy`, a table in an
+  `IForwardSink` or an `IForwardRecipientRegistry`): these still get the DID as it was sent. Convert
+  both sides with the new `RecipientDids.Canonicalize`, or a deny-list misses the other spelling.
+  Cookbook section II shows a policy and a store.
+- **If you write a wallet:** keep signing in with the DID you enrolled with. The mediator compares
+  that one exactly: its other spelling is refused, or, when the mediator can resolve it, is another
+  wallet with an empty mailbox. To have a DID listed in its other spelling, remove it first and then
+  add it; the other way round leaves you with neither.
+
+### Changed: a failed HTTP send is always a `TransportException` (#132)
+
+**Check your `catch` clauses.** A send over HTTP that failed without an answer used to throw whatever was
+underneath: Polly's `BrokenCircuitException` or `TimeoutRejectedException`, `HttpRequestException`, or
+`TaskCanceledException` for `HttpClient.Timeout`. It now throws the documented `TransportException`, with
+that exception as `InnerException` and no `HttpStatusCode`. Code that catches one of those types around a
+send still compiles but no longer matches: catch `TransportException` and look at `InnerException`. Your
+own cancellation is still an `OperationCanceledException`, and a send that needs the service container
+after it is disposed is still an `ObjectDisposedException` (a new one, with the original inside).
+
+**If you retry on `TransportException`:** while the breaker of an address is open, every send to that address
+fails at once, so a loop without a delay of its own spins until it closes. Wait between tries; `RetryAfter` on the `BrokenCircuitException` inside,
+when it is set, says how long. And a failure without a status does not mean the message was not delivered: the endpoint may
+have received it before the time ran out or the connection dropped, so send it again with the same `id`.
+
+- **The outbound guard's refusal of a connection** is inside too: a `TransportException` with the
+  `HttpRequestException` inside, and in that the guard's own `TransportException`, whose message names the
+  refused host and port. What the guard refuses before anything is sent (the
+  facade's check of a resolved address, and every check through a `TrustedProxy`) is still thrown as it is.
+- **A `307` whose relative `Location` gives no usable URI** (`//host:99999/`, for example) is a
+  `TransportException` with status 307. It used to be a `UriFormatException`.
+- **A handler factory that throws.** `IHttpClientFactory` builds the `"didcomm"` client's handler again
+  every two minutes by default, so your own `ConfigurePrimaryHttpMessageHandler` code can fail in the
+  middle of a running host. That is a failed send too, with your exception inside.
+- **A `TransportException` or an `ObjectDisposedException` from your own handler** is inside the transport's
+  `TransportException` as well. It used to reach the caller as it was, so a status on it read as the
+  endpoint's answer: the mediator's direct push took a 401 that a host's handler had thrown about its own
+  token server for the recipient's endpoint refusing the message. `HttpStatusCode` is now only ever what
+  the endpoint answered.
+- **The endpoint's answer stands.** What your own response content throws while the transport disposes it no
+  longer replaces a `202`, a `401` or your cancellation. After a `202` that was a failed send, so a message
+  the mediator had pushed directly stayed in the mailbox and could be fetched again. A returned body
+  that was read in full is also kept when closing its stream fails, and one whose length cannot be read is an
+  unreadable body, as when the read itself fails.
+- **A reply that is not complete within `RequestTimeout` is discarded**, also when the response stream says
+  nothing about the time: it ends quietly, or hands over the last bytes too late. A return-route send then
+  is the `TransportException` with status 200 that it already was when the stream threw. It could return a
+  reply that came too late, or report success with no reply.
+- **A logging provider that throws** at one of `DidCommClient`'s log lines no longer changes the outcome of
+  the call. The exception of the "Send failed with ..." line replaced the failure, so a loop that catches
+  `TransportException` ended.
+- **Your cancellation wins in more places.** A send you cancel while the body of a return-route answer is
+  read is an `OperationCanceledException` also when the stream reports it as another type, or as the end of
+  the body, or still completes it. It could come back as accepted, with its response discarded or cut short. The same holds for a
+  send you cancel while the returned message is unpacked, and for a cancelled send through a `TrustedProxy`
+  to a destination the outbound guard refuses.
+- **Logs and traces.** The "Send failed with ..." line, the other lines that name the type of a failed
+  send, and the trace's error type say `TransportException` for these failures. The transport's own
+  Debug line has the original type:
+  `HttpDidCommTransport POST over https failed: BrokenCircuitException`. A send that `HttpClient.Timeout`
+  ended is now logged as failed; it used to look like a cancellation.
+- **When your own handler's send fails while it handles a message received over HTTP**, the log is always
+  the Error "inbound processing failed". If that send had ended in a `TransportException` before (an error
+  status, a refused destination, a failed WebSocket send), it was the Warning that says the peer's
+  envelope was rejected. The peer's answer is the same as before.
+- **WebSocket sends.** When you cancel a send, it ends in an `OperationCanceledException` also when your
+  `Connect` delegate reports the cancellation as a `WebSocketException`, or when the peer fails the
+  connection at about the moment you cancel. Both used to be a `TransportException` that said the
+  reconnect budget was exhausted. And an `ObjectDisposedException` from your own code under one send is now
+  inside a `TransportException`; it is thrown as it is only when the transport itself is disposed.
+
+### Fixed: some addresses made .NET 10's parser throw out of this library (#132)
+
+For a few texts, .NET 10's `Uri.TryCreate` throws an `IndexOutOfRangeException` instead of answering:
+`file://` followed by only a bidirectional control character (U+200F, for one) is the simplest. This is
+[dotnet/runtime#1487](https://github.com/dotnet/runtime/issues/1487). .NET 11 has the fix; .NET 10.0.16, the
+newest .NET 10 we ran, does not. Somebody else can write such an address, and it came out of this library
+as that exception. It is now treated like any other address that cannot be used:
+
+- a send to a peer whose DID document names it as the service endpoint is a `TransportException`;
+- a `307` that names it as its `Location` is a `TransportException` with status 307;
+- `OutOfBand.ReadWebRedirect` returns `null`, and `TraceObserver.ShouldReport` returns `false`.
+
+Versions 1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.4.1, 1.5.0 and 1.5.1 were each run on .NET 10.0.16, and all
+four calls throw in every one of them. On .NET 11.0.1 the new tests pass too.
+
+### Fixed — one failing peer no longer blocks HTTP sends to every other destination (#131)
+
+The HTTP transport had one circuit breaker for all destinations: two failed sends to one peer could
+make every send fail for 30 seconds, also to your own mediator. Each endpoint address (scheme, host,
+port, path and query) now has its own.
+
+- No code change is needed, and no option changed.
+- A failing peer's breaker now opens on busy hosts too: a success elsewhere no longer keeps it closed.
+- Each address uses up its own retries before its breaker opens. So when a server with many addresses
+  is down, or your `TrustedProxy` is, or your network is down but names still resolve, sends take
+  longer to fail than before.
+- Everyone who uses exactly the same endpoint address shares its breaker. A stranger who names another
+  address on your mediator's server can't block your sends to yours.
+- The transport remembers 256 addresses. The least recently used is forgotten first, and its breaker
+  starts closed again. An address whose path and query are longer than 2,048 characters has no
+  breaker: every send to it is tried.
+
 ### Fixed — Transports: a refused destination is tried once and does not trip the circuit breaker (#129)
 
 - **Before**, the HTTP transport treated a refused destination like a network failure. It retried it and
@@ -2319,6 +2443,7 @@ two mediator handlers' docs say a receive path of your own must run replay admis
 SSRF refusal) reach a caller of `ITransportRouter.SendAsync` as `HttpRequestException` rather than the
 documented `TransportException` (callers of `DidCommClient` are unaffected: the facade's guard runs
 first). A skipped test, `HttpTransportConnectFailureContractTests`, reproduces it for a follow-up.
+Changed since, in this same release: see "a failed HTTP send is always a `TransportException`" (#132).
 
 ### Fixed — CI: the nightly Live interop job runs again (#120, epic #88)
 

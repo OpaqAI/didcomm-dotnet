@@ -1720,6 +1720,21 @@ Format per entry:
   status can change after the 202 was sent, and found five more lost messages. A server has modes: run each,
   or name the one that was run.
 
+## L-099 — When two values become equal, every key built from one of them changes too.
+
+- **Lesson:** the first review of PR #156 found that one message could reach the application twice. The PR
+  made the two spellings of a did:peer DID one recipient, and the pickup client's filter accepted either.
+  The client's duplicate filter still hashed the DID as written, so the two copies of one message got two
+  keys. Under a filter, the second copy had been refused before the PR.
+- **Why:** the plan's table listed the class `DuplicateFilter` once, as staying exact, "can't differ with the
+  default resolver". The class has two keys. The reason fits one of them, the wallet's own DID. The other,
+  the DID that opened the message, was not looked at. And the reason names the default resolver, while the
+  same PR tested its filter with a resolver that knows both spellings.
+- **How to apply:** list fields, not classes: for every dictionary, set, hash, cache and limit, each value
+  that goes into the key, on both sides of the wire, with why it changes or stays. A reason that holds only
+  for a default is not a reason where the host can replace the default. Then send one thing under both
+  values: it must count once. See [[L-093]], [[L-101]].
+
 ## L-100 — A type that others can throw is not a mark: whoever makes the refusal says so on it.
 
 - **Lesson:** the first review of PR #152 found that a host's own connect callback lost its retries. The
@@ -1737,3 +1752,51 @@ Format per entry:
   had returned as an answer. I had proved it with a responder that was missing and one that threw, not with one
   that returned without writing. A test about an answer checks the answer: what was written, recorded after
   the write, and what the client got. Its mutation is to delete that write. See [[L-098]].
+
+## L-101 — A test of "X does not happen" must run where X would happen.
+
+- **Lesson:** the first review of PR #155 found that an address "without a circuit breaker" had one. Each send
+  got a new, complete pipeline, and its breaker could open within that send. Our test said "every send is
+  tried and retried", and set the breaker's threshold above all the attempts one send makes. No breaker
+  could have opened there, so the test was green for the wrong reason.
+- **Why:** I wrote the test from the design ("nothing is kept from one send to the next") and not from the
+  sentence in the docs ("it has no breaker"). The mutation I ran was "store it", which is the design's
+  opposite. The mutation the sentence asks for is "give it a breaker".
+- **How to apply:** for a claim of absence, first name the smallest setting in which the thing would show
+  (here: a threshold below the attempts of one send), and use it. Take the mutation from the documented
+  sentence, not from the code. See [[L-045]], [[L-095]].
+- **And in the same round, about identity:** "the same request" was checked by where the client connects and
+  what it sends, with proxies switched off. The route is part of it, and a proxy's bypass list reads the
+  host as written, not the ASCII form that is connected to. When two inputs are merged under one key, list
+  every reader of that input and compare what each one reads.
+
+## L-102 — A test that throws the exception a state would cause pins the guess, not the state.
+
+- **Lesson:** the first review of PR #153 found that one passing `ObjectDisposedException` under one HTTP
+  send ended a host's polling loop, the very defect the PR fixes. The rule let that type through because "it
+  says the container is gone". The test for it had a handler that threw the type, with the container alive.
+  So the test showed the wrong behaviour and called it right.
+- **Why:** I had taken the meaning from the type and never disposed a container. Doing so took a few lines
+  and showed that the assumption was wrong twice: sends go on working after disposal while the handler is
+  already built, and the type comes from other places too. The same test let a host's `TransportException`
+  through "as it is", and its 401 was then read as the endpoint's refusal.
+- **How to apply:** when a rule is about a state (disposed, cancelled, refused, open), let the test bring
+  about that state for real, and add the twin where the same exception comes without the state. If the two
+  give the same result, the rule goes by the type: ask the state, or have the place that decides leave a
+  mark. When the state can't be asked, choose the side on which the caller can go on, and say so in the
+  docs. See [[L-077]], [[L-100]].
+- **And in the second review of the same PR, one step further: an exception that is truly ours can still be about
+  something else.** I had replaced the type by the guard's mark, and handed the marked refusal on to the caller.
+  A host's handler had asked its token service through the same client, and the guard had refused that address. The
+  mark was genuine and the POST had never gone out. Handing a caught object on also made its stack trace grow with
+  every send, because the client factory keeps a failed build's exception and throws it again. The answer was
+  not a third way to recognise "ours" but to stop handing anything on: always a new exception, with the original
+  inside. When a rule about what may pass breaks twice, take the passing away.
+- **The same review: host code runs after the answer too.** Disposing a response, asking a content for its length and
+  writing a log line about a failure each threw, and each replaced a `202` or the failure itself. Go through
+  everything that runs after the outcome is known and ask what it throws. See [[L-077]].
+- **And in the third review, two smaller ones.** A test of mine opened its own `HttpClient` and passed only because no
+  proxy was set on my machine: a client that a test builds itself gets `UseProxy = false`, and new network tests are
+  run once with `HTTPS_PROXY` set to a dead address. And I had asked the caller's token after a quiet end of the
+  body, but not the time limit, and only on one of two read paths. When a check is added for one signal, list the
+  other signals that arrive the same way and the other places that read them.

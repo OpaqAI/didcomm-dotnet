@@ -341,7 +341,7 @@ public sealed class CoordinateMediation20DiTests
             return _inner.RevokeAsync(peerDid, ct);
         }
 
-        public ValueTask<IReadOnlyList<RecipientStoreOutcome>> UpdateRecipientsAsync(string peerDid, IReadOnlyList<RecipientUpdate> updates, CancellationToken ct)
+        public ValueTask<IReadOnlyList<RecipientStoreOutcome>> UpdateRecipientsAsync(string peerDid, IReadOnlyList<RecipientChange> updates, CancellationToken ct)
         {
             Calls.Enqueue(nameof(UpdateRecipientsAsync));
             return _inner.UpdateRecipientsAsync(peerDid, updates, ct);

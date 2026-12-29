@@ -70,7 +70,7 @@ public sealed class RevokeAndRecheckQaTests
 
         var delivery = fixture.Queue.DeliverAsync(Recipient, PushFixture.Payload(31)).AsTask();
         await gate.Arrived.WaitAsync(Wait);
-        await mediation.UpdateRecipientsAsync(Peer, new[] { new RecipientUpdate(Recipient, RecipientUpdateAction.Remove) }, CancellationToken.None);
+        await mediation.UpdateRecipientsAsync(Peer, new[] { new RecipientChange(Recipient, RecipientUpdateAction.Remove) }, CancellationToken.None);
         gate.Release();
         var result = await delivery.WaitAsync(Wait);
 
@@ -87,8 +87,8 @@ public sealed class RevokeAndRecheckQaTests
 
         var delivery = fixture.Queue.DeliverAsync(Recipient, PushFixture.Payload(30)).AsTask();
         await gate.Arrived.WaitAsync(Wait);
-        await mediation.UpdateRecipientsAsync(Peer, new[] { new RecipientUpdate(Recipient, RecipientUpdateAction.Remove) }, CancellationToken.None);
-        await mediation.UpdateRecipientsAsync(Peer, new[] { new RecipientUpdate(Recipient, RecipientUpdateAction.Add) }, CancellationToken.None);
+        await mediation.UpdateRecipientsAsync(Peer, new[] { new RecipientChange(Recipient, RecipientUpdateAction.Remove) }, CancellationToken.None);
+        await mediation.UpdateRecipientsAsync(Peer, new[] { new RecipientChange(Recipient, RecipientUpdateAction.Add) }, CancellationToken.None);
         gate.Release();
         var result = await delivery.WaitAsync(Wait);
 
@@ -283,7 +283,7 @@ public sealed class RevokeAndRecheckQaTests
             CancelAfterRevoke?.Cancel();
             return revoked;
         }
-        public ValueTask<IReadOnlyList<RecipientStoreOutcome>> UpdateRecipientsAsync(string peerDid, IReadOnlyList<RecipientUpdate> updates, CancellationToken ct) => _inner.UpdateRecipientsAsync(peerDid, updates, ct);
+        public ValueTask<IReadOnlyList<RecipientStoreOutcome>> UpdateRecipientsAsync(string peerDid, IReadOnlyList<RecipientChange> updates, CancellationToken ct) => _inner.UpdateRecipientsAsync(peerDid, updates, ct);
         public ValueTask<RecipientPage> ListRecipientsAsync(string peerDid, int offset, int limit, CancellationToken ct) => _inner.ListRecipientsAsync(peerDid, offset, limit, ct);
         public ValueTask<MediationGrant?> FindGrantByRecipientDidAsync(string recipientDid, CancellationToken ct) => _inner.FindGrantByRecipientDidAsync(recipientDid, ct);
     }

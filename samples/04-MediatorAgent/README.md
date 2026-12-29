@@ -31,7 +31,8 @@ HTTP and live delivery over a WebSocket, see [`samples/11-MediatedAgent`](../11-
   (already complete: the 202 went out first), re-checks expiry with
   `ForwardProcessingResult.IsExpired`, reads `NotBefore`, looks the recipient up in a bounded host
   directory (DID → inbox URL, at most 16 entries, filled only by the operator — never from a
-  peer's message or a DID document) and relays the onward bytes, unchanged, with
+  peer's message or a DID document; looked up by `RecipientDids.Canonicalize`, so a forward that
+  writes the recipient's `did:peer` DID in its other spelling finds the same inbox) and relays the onward bytes, unchanged, with
   `DidCommClient.SendPackedAsync` — which applies the mediator's SSRF policy to the inbox URL and
   never reads a response body. It sends them under the media type of their own envelope
   (`RelayMediaType.cs`: encrypted, signed or plaintext, by the structural rule receivers use): a
@@ -47,11 +48,10 @@ HTTP and live delivery over a WebSocket, see [`samples/11-MediatedAgent`](../11-
   limit: this sample relays one forward at a time, so a slow inbox still delays every forward
   queued behind it by up to that bound each. A production relay hands each forward to a bounded
   queue per recipient, served by its own workers, so a slow recipient only delays its own
-  messages. That protects other recipients from a slow one, not from a failing one: the HTTP
-  transport has one circuit breaker for every destination, so repeated failed attempts at one
-  inbox (retries included) can open it, and while it is open every recipient's relay fails.
-  (The library's own push in section 9 avoids this: it sends through its own copy of the
-  transport, with no retry and a circuit breaker that never opens.)
+  messages. A failing inbox does not block the others either: the HTTP transport has one circuit
+  breaker per endpoint address, so repeated failed attempts at one inbox (retries included) stop
+  only the relays to that inbox. (The library's own push in section 9 sends through its own copy of
+  the transport, with no retry and a circuit breaker that never opens.)
 - **A registered recipient with no inbox** — Carol is registered but the host knows no inbox for
   her, so the relay hands her forward to the library's `NullForwardSink`, which drops it and logs
   the message id.

@@ -60,14 +60,15 @@ public sealed class CookbookMediatorHost : IAsyncDisposable
     /// port if a different program takes the first one.
     /// </summary>
     /// <param name="ctx">The cookbook context; its DID tools mint the mediator's DID.</param>
+    /// <param name="ownServices">Registers a policy or a store of the section's own (section II). It runs before <c>AddMediator()</c>, which adds its defaults only where nothing is registered.</param>
     /// <returns>The running mediator.</returns>
-    public static Task<CookbookMediatorHost> StartAsync(CookbookContext ctx)
+    public static Task<CookbookMediatorHost> StartAsync(CookbookContext ctx, Action<IServiceCollection>? ownServices = null)
     {
         ArgumentNullException.ThrowIfNull(ctx);
-        return LoopbackPort.StartAsync(port => StartOnPortAsync(ctx, port));
+        return LoopbackPort.StartAsync(port => StartOnPortAsync(ctx, port, ownServices));
     }
 
-    private static async Task<CookbookMediatorHost> StartOnPortAsync(CookbookContext ctx, int port)
+    private static async Task<CookbookMediatorHost> StartOnPortAsync(CookbookContext ctx, int port, Action<IServiceCollection>? ownServices)
     {
         var endpoint = new Uri($"http://127.0.0.1:{port}{Pattern}");
 
@@ -85,6 +86,7 @@ public sealed class CookbookMediatorHost : IAsyncDisposable
         var builder = WebApplication.CreateBuilder();
         builder.Logging.ClearProviders(); // keep the cookbook's output to the narration
         builder.WebHost.UseUrls($"http://127.0.0.1:{port}");
+        ownServices?.Invoke(builder.Services);
         builder.Services.AddDidComm(b => b
             .UseNetDidResolver()
             .UseSecretsResolver(secrets)

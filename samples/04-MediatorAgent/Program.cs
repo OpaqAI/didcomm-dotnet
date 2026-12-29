@@ -334,15 +334,15 @@ public static class Program
                             CancellationToken.None);
                         narrator.Note("UNEXPECTED: the transport connected to a loopback address under the default policy.");
                     }
-                    catch (Exception ex) when (ex is TransportException || ex.InnerException is TransportException)
+                    catch (TransportException ex)
                     {
-                        // The HTTP client reports a refused connection as HttpRequestException,
-                        // with the guard's TransportException inside.
-                        var refusal = ex as TransportException ?? (TransportException)ex.InnerException!;
+                        // The same type as above: a send that fails is a TransportException, whatever
+                        // stopped it. This one failed inside the HTTP client, so the guard's own refusal
+                        // is the innermost exception.
                         narrator.Step("The transport's own connection check refused it too:");
                         // As above: the message names the host and port, so a production log
                         // records the exception type only.
-                        narrator.Note(refusal.Message);
+                        narrator.Note(ex.GetBaseException().Message);
                     }
                 }
 
@@ -768,7 +768,7 @@ public static class Program
         // store is add-then-read only.
         foreach (var key in account.Privates.Concat(publicDid.Privates)) secrets.Add(key);
         var registered = await grants.UpdateRecipientsAsync(
-            account.Did, new[] { new RecipientUpdate(publicDid.Did, RecipientUpdateAction.Add) }, CancellationToken.None);
+            account.Did, new[] { new RecipientChange(publicDid.Did, RecipientUpdateAction.Add) }, CancellationToken.None);
         narrator.Value($"[operator] {name} enrolled; the DID {name} gives to senders is registered", registered[0]);
         return (account, publicDid);
     }

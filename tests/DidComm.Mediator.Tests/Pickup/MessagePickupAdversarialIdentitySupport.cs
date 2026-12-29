@@ -169,7 +169,7 @@ internal sealed class MessagePickupAdversarialIdentityMediationStore : IMediatio
 
     public ValueTask<bool> RevokeAsync(string peerDid, CancellationToken ct) => Inner.RevokeAsync(peerDid, ct);
 
-    public ValueTask<IReadOnlyList<RecipientStoreOutcome>> UpdateRecipientsAsync(string peerDid, IReadOnlyList<RecipientUpdate> updates, CancellationToken ct)
+    public ValueTask<IReadOnlyList<RecipientStoreOutcome>> UpdateRecipientsAsync(string peerDid, IReadOnlyList<RecipientChange> updates, CancellationToken ct)
         => Inner.UpdateRecipientsAsync(peerDid, updates, ct);
 
     public ValueTask<RecipientPage> ListRecipientsAsync(string peerDid, int offset, int limit, CancellationToken ct)

@@ -166,7 +166,7 @@ public static class CoordinateMediationBuilderExtensions
                 "An IForwardRecipientRegistry was registered after AddCoordinateMediation() and replaces the mediation store as the forward " +
                 "recipient directory, so forwards for recipients enrolled through Coordinate Mediation would be dropped. Remove that " +
                 "registration; or, to keep your own directory, set CoordinateMediationOptions.UseAsForwardRecipientRegistry = false on every " +
-                "AddCoordinateMediation() call and have it consult IMediationStore.FindGrantByRecipientDidAsync.");
+                "AddCoordinateMediation() call and have it consult IMediationStore.FindGrantByRecipientDidAsync with the DID converted by RecipientDids.Canonicalize.");
         }
     }
 
@@ -191,6 +191,7 @@ public static class CoordinateMediationBuilderExtensions
         throw new InvalidOperationException(
             "An IForwardRecipientRegistry is already registered, so forwards for recipients enrolled through Coordinate Mediation " +
             "would be dropped. Call AddCoordinateMediation() before AddRoutingMediator(); or, to keep your own directory, set " +
-            "CoordinateMediationOptions.UseAsForwardRecipientRegistry = false and have it consult IMediationStore.FindGrantByRecipientDidAsync.");
+            "CoordinateMediationOptions.UseAsForwardRecipientRegistry = false and have it consult IMediationStore.FindGrantByRecipientDidAsync " +
+            "with the DID converted by RecipientDids.Canonicalize.");
     }
 }

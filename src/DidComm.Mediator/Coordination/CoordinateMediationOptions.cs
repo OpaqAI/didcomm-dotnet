@@ -100,7 +100,9 @@ public sealed class CoordinateMediationOptions
     /// is relayed exactly when its <c>next</c> is a registered recipient DID. Default <c>true</c>.
     /// Read when <c>AddCoordinateMediation()</c> runs, not later. Set it to <c>false</c> when the
     /// host registers its own directory; that directory then has to consult
-    /// <see cref="IMediationStore.FindGrantByRecipientDidAsync"/> itself.
+    /// <see cref="IMediationStore.FindGrantByRecipientDidAsync"/> itself, with the DID it is asked about
+    /// converted by <see cref="RecipientDids.Canonicalize"/>: it gets the spelling the sender used, and
+    /// the store holds the canonical form.
     /// </summary>
     public bool UseAsForwardRecipientRegistry { get; set; } = true;
 

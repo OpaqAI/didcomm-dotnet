@@ -286,7 +286,7 @@ public static class OutOfBand
     private static bool IsSafeRedirectUrl(string url, out string canonical)
     {
         canonical = url;
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var parsed))
+        if (!UntrustedUri.TryCreate(url, out var parsed))
             return false;
         if (parsed.Scheme is not ("http" or "https"))
             return false;

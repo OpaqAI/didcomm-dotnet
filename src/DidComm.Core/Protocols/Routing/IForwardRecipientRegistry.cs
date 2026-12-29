@@ -7,8 +7,16 @@ namespace DidComm.Protocols.Routing;
 /// <remarks>
 /// <para>
 /// Keys are DID subjects (PRD §4.3 <c>DidSubjectOf</c>): the handler reduces <c>next</c> — which
-/// may be a DID URL naming a routing key — to its bare DID before calling, so implementations
-/// compare bare DIDs and need no parsing of their own.
+/// may be a DID URL naming a routing key — to its bare DID before calling, so implementations need
+/// no parsing of their own.
+/// </para>
+/// <para>
+/// The DID is spelled as the sender spelled it, and did:peer gives one recipient two spellings: a
+/// did:peer:2 and its did:peer:3, the long and the short form of a did:peer:4. An implementation
+/// compares canonical forms (PRD §4.3), not strings: otherwise a forward that uses the other spelling
+/// is dropped, or goes to whoever registered that one. <see cref="InMemoryForwardRecipientRegistry"/>
+/// does; a table of your own converts both sides with <c>RecipientDids.Canonicalize</c> of the
+/// <c>DidComm.Mediator</c> package.
 /// </para>
 /// <para>
 /// The default is <see cref="InMemoryForwardRecipientRegistry"/>, a host-filled directory. A
@@ -21,7 +29,7 @@ namespace DidComm.Protocols.Routing;
 public interface IForwardRecipientRegistry
 {
     /// <summary>Whether this mediator relays forwards addressed to <paramref name="recipientDid"/>.</summary>
-    /// <param name="recipientDid">A bare DID — the DID subject of the forward's <c>body.next</c>.</param>
+    /// <param name="recipientDid">A bare DID — the DID subject of the forward's <c>body.next</c>, spelled as the sender spelled it.</param>
     /// <param name="ct">Cancellation token.</param>
     ValueTask<bool> IsRegisteredAsync(string recipientDid, CancellationToken ct);
 }
