@@ -22,6 +22,11 @@
 # (when set), and exits 1 on any FAIL. Exits 2, before running anything, if PYTHON is outside
 # the CPython 3.9-3.12 window the pinned stack imports on.
 #
+# One more inbound cell must be REFUSED: a real didcomm-python message whose epk lacks its leading
+# zero bytes. The cell fails if didcomm-dotnet accepts it, or refuses it for another reason. In
+# every other cell didcomm-python packs again until the epk has its full width (see README.md,
+# "Shortened EC keys from didcomm-python").
+#
 # N-A cells are declared, not skipped silently — each carries an evidence-backed reason
 # (see README.md, "Known counterpart deviations").
 #
@@ -30,6 +35,8 @@
 #   INTEROP_WORK      scratch dir (default: mktemp -d; kept for debugging)
 #   INTEROP_SUMMARY_DIR  where to also write the summary table markdown (optional)
 #   INTEROP_CLI       prebuilt InteropCli binary (default: build Release from source)
+#   INTEROP_FORCE_SHORT_EPK  1 = in every cell with an EC epk, didcomm-python's first try is a
+#                     short one; the cells must still pass, on a later try (optional)
 
 set -euo pipefail
 
@@ -196,6 +203,12 @@ na_reason() { # $1=direction $2=mode $3=ids → reason or empty
 }
 
 # ── per-cell execution ────────────────────────────────────────────────────────────────────
+# What didcomm-python's pack says in a cell's log about its epk: the width of x and y, and how many
+# tries that took. Empty when the envelope has no EC epk.
+epk_tries() { # $1=log
+    awk 'sub(/^pack: /, "") { printf "%s%s", sep, $0; sep = "; " }' "$1"
+}
+
 run_cell() { # $1=direction $2=mode $3=enc $4=needs_from $5=ids $6=sig_alg $7=route $8=keys
     local direction="$1" mode="$2" enc="$3" needs_from="$4" ids="$5" sig_alg="$6" route="$7" keys="$8"
     local enc_arg="$enc"
@@ -203,6 +216,7 @@ run_cell() { # $1=direction $2=mode $3=enc $4=needs_from $5=ids $6=sig_alg $7=ro
     local tag="$direction-$mode-$enc_arg-$ids${route:+-r$route}${keys:+-${keys/:/}}"
     local msg="$WORK/$tag.msg.json" env="$WORK/$tag.env.json" un="$WORK/$tag.unpacked.json"
     local log="$WORK/$tag.log"
+    : >"$log"
 
     local dotnet_id python_id
     dotnet_id="$(id dotnet "$ids")"
@@ -311,6 +325,8 @@ run_cell() { # $1=direction $2=mode $3=enc $4=needs_from $5=ids $6=sig_alg $7=ro
     fi
     [ "$wire_result" = 0 ] || result=1
 
+    CELL_EPK_TRIES="$(epk_tries "$log")"
+
     if [ "$result" = 0 ]; then
         CELL_RESULT="PASS"
     else
@@ -378,11 +394,14 @@ SUMMARY="$WORK/python-leg.md"
 
 FAILURES=0
 EXECUTED=0
+REFUSED=0
 NA_COUNT=0
 NOTES=()
+EPK_NOTES=()
 for cell in "${CELLS[@]}"; do
     IFS=';' read -r label mode enc needs_from ids sig_alg route keys <<< "$cell"
     row=()
+    cell_epk_note=""
     for direction in outbound inbound; do
         reason="$(na_reason "$direction" "$mode" "$ids")"
         if [ -n "$reason" ]; then
@@ -394,6 +413,7 @@ for cell in "${CELLS[@]}"; do
             row+=("$CELL_RESULT")
             EXECUTED=$((EXECUTED + 1))
             [ "$CELL_RESULT" = "FAIL" ] && FAILURES=$((FAILURES + 1))
+            [ -n "$CELL_EPK_TRIES" ] && cell_epk_note="$CELL_EPK_TRIES"
         fi
     done
     routing_label="direct"
@@ -402,6 +422,10 @@ for cell in "${CELLS[@]}"; do
         "$label" "$enc" "$routing_label" "${row[0]}" "${row[1]}" >> "$SUMMARY"
     printf '%-28s %-14s %-14s outbound=%-5s inbound=%s\n' \
         "$label" "$enc" "$routing_label" "${row[0]}" "${row[1]}"
+    if [ -n "$cell_epk_note" ]; then
+        echo "    didcomm-python packed: $cell_epk_note"
+        EPK_NOTES+=("$label, $enc: $cell_epk_note")
+    fi
 done
 
 # ── through a running didcomm-dotnet mediator (#95; inbound only) ─────────────────────────
@@ -438,6 +462,60 @@ printf '| %s | %s | %s | %s | %s |\n' \
 printf '%-28s %-14s %-14s outbound=%-5s inbound=%s\n' \
     "authcrypt via dotnet mediator" "A256CBC-HS512" "running (pickup)" "—" "$CELL_RESULT"
 
+# ── a shortened epk is refused (RFC 7518 §6.2.1.2; inbound only) ──────────────────────────
+# didcomm-python 0.3.2 (through Authlib) drops the leading zero bytes of an EC epk. didcomm-dotnet
+# refuses such a message on purpose since 2.0.0; 1.5.1 accepted it. This cell packs with the real
+# library until the epk is short, checks that nothing else is wrong with the message (didcomm-python
+# opens it with the same recipient's keys), and then requires didcomm-dotnet to refuse it with a
+# CryptoException that names the epk. Accepting it is a FAIL, and so is any other refusal.
+run_shortened_epk_cell() {
+    local tag="inbound-anoncrypt-p256ka-shortened-epk"
+    local msg="$WORK/$tag.msg.json" env="$WORK/$tag.env.json" un="$WORK/$tag.unpacked.json"
+    local control="$WORK/$tag.control.json" refusal="$WORK/$tag.refusal.txt"
+    local log="$WORK/$tag.log"
+    : >"$log"
+    CELL_RESULT="FAIL"
+    if "${PEER[@]}" gen-message --to "$(id dotnet p256ka)" --out "$msg" 2>>"$log" &&
+        "${PEER[@]}" pack --identity "$(id python p256ka)" --to "$(id dotnet p256ka)" --mode anoncrypt \
+            --enc A256CBC-HS512 --epk short --message "$msg" --out "$env" 2>>"$log" &&
+        "${PEER[@]}" unpack --identity "$(id dotnet p256ka)" --in "$env" --out "$control" 2>>"$log" &&
+        "${PEER[@]}" assert --mode anoncrypt --enc A256CBC-HS512 \
+            --expected "$msg" --unpacked "$control" 2>>"$log"; then
+        if "$INTEROP_CLI" unpack --identity "$(id dotnet p256ka)" --in "$env" --out "$un" 2>"$refusal"; then
+            echo "didcomm-dotnet ACCEPTED a message whose epk is short" >>"$log"
+        elif grep -q "^InteropCli: CryptoException: .*epk" "$refusal"; then
+            CELL_RESULT="REFUSED"
+        else
+            echo "didcomm-dotnet refused the message for another reason than its epk:" >>"$log"
+        fi
+        cat "$refusal" >>"$log"
+    fi
+    CELL_EPK_TRIES="$(epk_tries "$log")"
+    if [ "$CELL_RESULT" = "FAIL" ]; then
+        echo "--- $tag failed; log: ---" >&2
+        cat "$log" >&2 || true
+    fi
+}
+run_shortened_epk_cell
+EXECUTED=$((EXECUTED + 1))
+if [ "$CELL_RESULT" = "REFUSED" ]; then REFUSED=$((REFUSED + 1)); else FAILURES=$((FAILURES + 1)); fi
+printf '| %s | %s | %s | %s | %s |\n' \
+    "anoncrypt P-256, shortened epk (must be refused)" "A256CBC-HS512" "direct" "—" "$CELL_RESULT" >> "$SUMMARY"
+printf '%-28s %-14s %-14s outbound=%-5s inbound=%s\n' \
+    "anoncrypt P-256, short epk" "A256CBC-HS512" "direct" "—" "$CELL_RESULT"
+if [ -n "$CELL_EPK_TRIES" ]; then
+    echo "    didcomm-python packed: $CELL_EPK_TRIES"
+    EPK_NOTES+=("anoncrypt P-256, shortened epk: $CELL_EPK_TRIES")
+fi
+if [ "${#EPK_NOTES[@]}" -gt 0 ]; then
+    {
+        echo
+        echo "Width of the \`epk\` didcomm-python packed with, and the tries it took:"
+        echo
+        for note in "${EPK_NOTES[@]}"; do echo "- $note"; done
+    } >> "$SUMMARY"
+fi
+
 # ── run the published-vector verification (FR-IX-06) ──────────────────────────────────────
 echo
 echo "FR-IX-06: verifying published didcomm-dotnet vectors with didcomm-python"
@@ -456,10 +534,11 @@ for row in "${VECTOR_ROWS[@]+"${VECTOR_ROWS[@]}"}"; do
 done
 FAILURES=$((FAILURES + VECTOR_FAILURES))
 EXECUTED=$((EXECUTED + ${#VECTOR_ROWS[@]}))
+PASSED=$((EXECUTED - FAILURES - REFUSED))
 
 {
     echo
-    echo "**Totals** — executed: $EXECUTED · passed: $((EXECUTED - FAILURES)) · failed: $FAILURES · declared n/a: $NA_COUNT"
+    echo "**Totals** — executed: $EXECUTED · passed: $PASSED · refused as expected: $REFUSED · failed: $FAILURES · declared n/a: $NA_COUNT"
 } >> "$SUMMARY"
 
 if [ "${#NOTES[@]}" -gt 0 ]; then
@@ -477,9 +556,9 @@ if [ -n "${INTEROP_SUMMARY_DIR:-}" ]; then
 fi
 
 echo
-echo "python leg — executed: $EXECUTED · passed: $((EXECUTED - FAILURES)) · failed: $FAILURES · declared n/a: $NA_COUNT"
+echo "python leg — executed: $EXECUTED · passed: $PASSED · refused as expected: $REFUSED · failed: $FAILURES · declared n/a: $NA_COUNT"
 if [ "$FAILURES" -gt 0 ]; then
     echo "python leg: $FAILURES cell(s) FAILED (details above; work dir kept at $WORK)" >&2
     exit 1
 fi
-echo "python leg: all runnable cells passed (summary: $SUMMARY)"
+echo "python leg: every runnable cell passed or was refused as expected (summary: $SUMMARY)"
