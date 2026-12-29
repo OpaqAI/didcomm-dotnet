@@ -6,6 +6,8 @@ All notable changes to didcomm-dotnet are documented here. Format follows
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-29
+
 > Three new packages ship for the first time (#88). `DidComm.Mediator` and
 > `DidComm.Mediator.AspNetCore` run a mediator: a service that keeps messages for recipients that
 > can't always be reached. `DidComm.Mediator.Client` is what a wallet uses to receive its messages
@@ -7519,7 +7521,8 @@ Release` with TRX + cobertura coverage upload (NFR-08 scaffold).
   IEEE P1363 format), #63 (off-curve EC point rejection — invalid-curve
   defense), #64 (Concat KDF).
 
-[Unreleased]: https://github.com/OpaqAI/didcomm-dotnet/compare/v1.5.1...HEAD
+[Unreleased]: https://github.com/OpaqAI/didcomm-dotnet/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/OpaqAI/didcomm-dotnet/compare/v1.5.1...v2.0.0
 [1.5.1]: https://github.com/OpaqAI/didcomm-dotnet/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/OpaqAI/didcomm-dotnet/compare/v1.4.1...v1.5.0
 [1.4.1]: https://github.com/OpaqAI/didcomm-dotnet/compare/v1.4.0...v1.4.1
