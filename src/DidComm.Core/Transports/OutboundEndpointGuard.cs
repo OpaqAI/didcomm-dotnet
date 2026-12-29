@@ -152,7 +152,9 @@ public sealed class OutboundEndpointGuard
     /// Refuse an <c>http</c>, <c>https</c>, <c>ws</c> or <c>wss</c> address that names no host: RFC 9110
     /// §4.2.1 says it is invalid and must be rejected. An address of another scheme, a custom
     /// transport's, may have none. This is about the address, not about where it leads, so the library's
-    /// transports ask it before every request they send, whatever the policy says.
+    /// transports ask it before every request they send, whatever the policy says. A redirect of a direct
+    /// WebSocket handshake is .NET's request, not theirs: its handler rejects such an address itself, and
+    /// the transport treats that as a failed connect.
     /// </summary>
     /// <param name="endpoint">The endpoint.</param>
     /// <exception cref="TransportException">The address names no host.</exception>

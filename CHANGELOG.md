@@ -163,9 +163,12 @@ A WebSocket `Connect` delegate and an HTTP primary handler of your own are not c
 be rejected.
 
 - **Sending:** the HTTP and WebSocket transports refuse it with a `TransportException` before anything is
-  sent, also after a 307 and with `BlockPrivateNetworks = false`. `OutboundEndpointGuard` refuses it too,
-  unless that setting is `false`. An address of a custom transport's scheme, such as `memq:///inbox`, may
-  still have no host.
+  sent, also with `BlockPrivateNetworks = false`; the HTTP transport also when a 307 names it.
+  `OutboundEndpointGuard` refuses it too, unless that setting is `false`. An address of a custom
+  transport's scheme, such as `memq:///inbox`, may still have no host.
+- **A WebSocket handshake redirected to such an address** fails like any other connect: .NET rejects the
+  address, and the transport asks the original server again, up to `MaxReconnectAttempts` times. No
+  message is sent.
 - **`OutOfBand.ReadWebRedirect`** returns `null` for it. It now also reads the host in the form a client
   connects to before it looks for a private or reserved IP address, as the outbound check does. It still
   doesn't look up DNS names, so check where the URL leads before you navigate there.
