@@ -4,7 +4,6 @@ using DidComm.Exceptions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
-using Polly;
 using Polly.CircuitBreaker;
 using Polly.Timeout;
 
@@ -15,7 +14,7 @@ namespace DidComm.Transports.Http;
 /// envelope per <c>HTTP POST</c>; treats any 2xx as success (FR-TRN-05); follows 307 redirects
 /// only (FR-TRN-06) and refuses 301/308 + non-2xx with <see cref="TransportException"/>; and
 /// retries, breaks the circuit and times out each attempt through its own Polly resilience
-/// pipeline (FR-TRN-08), built from <see cref="HttpTransportOptions"/>.
+/// pipelines (FR-TRN-08), one per endpoint address, built from <see cref="HttpTransportOptions"/>.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -40,8 +39,9 @@ namespace DidComm.Transports.Http;
 /// response body is never read.
 /// </para>
 /// <para>
-/// A send that fails without an HTTP answer (the circuit breaker is open, no answer came in time, the
-/// connection failed, the host's own handler or its factory threw) is a <see cref="TransportException"/> too, with no
+/// A send that fails without an HTTP answer (the circuit breaker of the address is open, no answer came
+/// in time, the connection failed, the host's own handler or its factory threw) is a
+/// <see cref="TransportException"/> too, with no
 /// <see cref="TransportException.HttpStatusCode"/> and the original exception as its
 /// <see cref="Exception.InnerException"/>.
 /// </para>
@@ -65,7 +65,7 @@ public sealed class HttpDidCommTransport : IDidCommTransport
 
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly HttpTransportOptions _options;
-    private readonly ResiliencePipeline<HttpResponseMessage> _pipeline;
+    private readonly HttpDestinationPipelines _pipelines;
     private readonly ILogger<HttpDidCommTransport> _logger;
 
     // Only ever asked whether it is disposed; null for a transport built by hand.
@@ -125,7 +125,9 @@ public sealed class HttpDidCommTransport : IDidCommTransport
         _destinationCheck = route is null ? null : new OutboundEndpointGuard(policy);
         _container = container;
         _logger = logger ?? NullLogger<HttpDidCommTransport>.Instance;
-        _pipeline = HttpResiliencePipelineFactory.Create(_options);
+        _pipelines = new HttpDestinationPipelines(
+            HttpResiliencePipelineFactory.Create(_options),
+            withoutBreaker: HttpResiliencePipelineFactory.Create(_options, circuitBreaker: false)());
     }
 
     /// <inheritdoc />
@@ -149,13 +151,13 @@ public sealed class HttpDidCommTransport : IDidCommTransport
     /// and not with a 2xx (a redirect that is not followed included). Without one: the endpoint's scheme
     /// is not allowed; through a <see cref="HttpTransportOptions.TrustedProxy"/>, the outbound guard
     /// refused the destination before the request went out; or the request got no answer, because the
-    /// circuit breaker is open, no answer came in time, the outbound guard refused the address as the
-    /// connection opened, the connection failed, or a handler of the host, or the factory that builds
-    /// it, threw. In that last case the exception is always one of this transport's own, with the
+    /// circuit breaker of the address is open, no answer came in time, the outbound guard refused the
+    /// address as the connection opened, the connection failed, or a handler of the host, or the factory
+    /// that builds it, threw. In that last case the exception is always one of this transport's own, with the
     /// original, of whatever type, as its <see cref="Exception.InnerException"/>: a
     /// <see cref="TransportException"/> from inside a handler or from the guard is in there too, so a
     /// status is only ever what the endpoint answered. The endpoint may have received the message all
-    /// the same. An open breaker fails at once, so wait before the next try:
+    /// the same. An open breaker fails at once, so wait before the next try at that address:
     /// <see cref="BrokenCircuitException.RetryAfter"/> on the exception inside, when set, says how long.
     /// </exception>
     /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the endpoint answered, or while a returned body was read. Whatever else the send failed with at that point is the <see cref="Exception.InnerException"/>.</exception>
@@ -218,11 +220,11 @@ public sealed class HttpDidCommTransport : IDidCommTransport
                 // Host code can run and fail here on any send, not only the first: IHttpClientFactory
                 // rebuilds the handler when its lifetime ends.
                 var client = httpClient ??= _httpClientFactory.CreateClient(HttpClientName);
-                response = await _pipeline
+                response = await _pipelines.For(currentUri)
                     .ExecuteAsync(async token =>
                     {
                         var httpRequest = BuildRequest(uriForCallback, request);
-                        return await client.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+                        return HttpDestinationPipelines.StatusOnly(await client.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false));
                     }, ct)
                     .ConfigureAwait(false);
             }

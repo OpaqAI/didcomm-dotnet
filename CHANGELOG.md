@@ -16,8 +16,8 @@ send still compiles but no longer matches: catch `TransportException` and look a
 own cancellation is still an `OperationCanceledException`, and a send that needs the service container
 after it is disposed is still an `ObjectDisposedException` (a new one, with the original inside).
 
-**If you retry on `TransportException`:** an open breaker fails at once, so a loop without a delay of its
-own spins until the breaker closes. Wait between tries; `RetryAfter` on the `BrokenCircuitException` inside,
+**If you retry on `TransportException`:** while the breaker of an address is open, every send to that address
+fails at once, so a loop without a delay of its own spins until it closes. Wait between tries; `RetryAfter` on the `BrokenCircuitException` inside,
 when it is set, says how long. And a failure without a status does not mean the message was not delivered: the endpoint may
 have received it before the time ran out or the connection dropped, so send it again with the same `id`.
 
@@ -77,6 +77,23 @@ as that exception. It is now treated like any other address that cannot be used:
 
 Versions 1.0.0, 1.1.0, 1.2.0, 1.3.0, 1.4.0, 1.4.1, 1.5.0 and 1.5.1 were each run on .NET 10.0.16, and all
 four calls throw in every one of them. On .NET 11.0.1 the new tests pass too.
+
+### Fixed — one failing peer no longer blocks HTTP sends to every other destination (#131)
+
+The HTTP transport had one circuit breaker for all destinations: two failed sends to one peer could
+make every send fail for 30 seconds, also to your own mediator. Each endpoint address (scheme, host,
+port, path and query) now has its own.
+
+- No code change is needed, and no option changed.
+- A failing peer's breaker now opens on busy hosts too: a success elsewhere no longer keeps it closed.
+- Each address uses up its own retries before its breaker opens. So when a server with many addresses
+  is down, or your `TrustedProxy` is, or your network is down but names still resolve, sends take
+  longer to fail than before.
+- Everyone who uses exactly the same endpoint address shares its breaker. A stranger who names another
+  address on your mediator's server can't block your sends to yours.
+- The transport remembers 256 addresses. The least recently used is forgotten first, and its breaker
+  starts closed again. An address whose path and query are longer than 2,048 characters has no
+  breaker: every send to it is tried.
 
 ### Fixed — Transports: a refused destination is tried once and does not trip the circuit breaker (#129)
 

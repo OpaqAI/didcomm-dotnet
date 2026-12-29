@@ -59,6 +59,36 @@ public sealed class HttpTransportSendFailureTests
         peer.Posts.Should().Be(2, "the breaker opens at the second failure and lets no further request out");
     }
 
+    // One breaker per endpoint address (#131), and one exception type for its refusal: a host that catches
+    // TransportException for the failing address goes on, and can go on to another address of that host.
+    [Theory]
+    [InlineData("/inbox/failing")]
+    [InlineData("/moved")] // a healthy address that redirects to the failing one
+    public async Task The_open_breaker_of_one_address_is_a_TransportException_and_another_address_of_the_host_is_sent_to(string path)
+    {
+        const string host = "https://agents.example";
+        var peer = new Peer((request, _) => request.RequestUri!.AbsolutePath switch
+        {
+            "/inbox/failing" => Answer(HttpStatusCode.ServiceUnavailable),
+            "/moved" => Redirect(host + "/inbox/failing"),
+            _ => Answer(HttpStatusCode.Accepted),
+        });
+        await using var sp = BuildWith(peer, o =>
+        {
+            o.CircuitBreakerFailureThreshold = 2;
+            o.CircuitBreakerOpenDuration = TimeSpan.FromMinutes(30); // open for longer than the test takes
+        });
+        for (var i = 0; i < 2; i++)
+            (await FailureAsync(sp, host + "/inbox/failing")).Should().BeOfType<TransportException>().Which.HttpStatusCode.Should().Be(503);
+
+        var thrown = await FailureAsync(sp, host + path);
+        var elsewhere = await sp.GetRequiredService<IDidCommTransport>().SendAsync(Request(host + "/inbox/healthy"), CancellationToken.None);
+
+        ShouldWrap(thrown).Should().BeOfType<BrokenCircuitException>();
+        elsewhere.Accepted.Should().BeTrue("the healthy address has a breaker of its own");
+        peer.Posts.Should().Be(path == "/moved" ? 4 : 3, "no request reached the failing address after its breaker opened");
+    }
+
     [Theory]
     [InlineData(nameof(HttpTransportOptions.RequestTimeout))]
     [InlineData(nameof(HttpClient.Timeout))]

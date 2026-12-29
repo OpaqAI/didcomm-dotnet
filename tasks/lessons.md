@@ -1738,6 +1738,23 @@ Format per entry:
   that returned without writing. A test about an answer checks the answer: what was written, recorded after
   the write, and what the client got. Its mutation is to delete that write. See [[L-098]].
 
+## L-101 — A test of "X does not happen" must run where X would happen.
+
+- **Lesson:** the first review of PR #155 found that an address "without a circuit breaker" had one. Each send
+  got a new, complete pipeline, and its breaker could open within that send. Our test said "every send is
+  tried and retried", and set the breaker's threshold above all the attempts one send makes. No breaker
+  could have opened there, so the test was green for the wrong reason.
+- **Why:** I wrote the test from the design ("nothing is kept from one send to the next") and not from the
+  sentence in the docs ("it has no breaker"). The mutation I ran was "store it", which is the design's
+  opposite. The mutation the sentence asks for is "give it a breaker".
+- **How to apply:** for a claim of absence, first name the smallest setting in which the thing would show
+  (here: a threshold below the attempts of one send), and use it. Take the mutation from the documented
+  sentence, not from the code. See [[L-045]], [[L-095]].
+- **And in the same round, about identity:** "the same request" was checked by where the client connects and
+  what it sends, with proxies switched off. The route is part of it, and a proxy's bypass list reads the
+  host as written, not the ASCII form that is connected to. When two inputs are merged under one key, list
+  every reader of that input and compare what each one reads.
+
 ## L-102 — A test that throws the exception a state would cause pins the guess, not the state.
 
 - **Lesson:** the first review of PR #153 found that one passing `ObjectDisposedException` under one HTTP
