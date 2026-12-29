@@ -185,7 +185,7 @@ public sealed class DirectPushStepTests
         const string Recipient = "did:example:direct-push-alice-inbox";
         var peer = await world.GrantAsync("alice", Recipient);
         await world.QueueAsync(Recipient, seed: 1);
-        await world.Mediation.UpdateRecipientsAsync(peer, new[] { new DidComm.Mediator.Coordination.RecipientUpdate(Recipient, DidComm.Mediator.Coordination.RecipientUpdateAction.Remove) }, None);
+        await world.Mediation.UpdateRecipientsAsync(peer, new[] { new DidComm.Mediator.Coordination.RecipientChange(Recipient, DidComm.Mediator.Coordination.RecipientUpdateAction.Remove) }, None);
         world.Store.Reset();
 
         (await world.PushAsync(peer)).Should().Be(DirectStep.Removed);

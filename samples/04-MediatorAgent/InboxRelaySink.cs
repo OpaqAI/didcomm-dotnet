@@ -1,5 +1,6 @@
 using System.Threading.Channels;
 using DidComm.Facade;
+using DidComm.Mediator.Coordination;
 using DidComm.Protocols;
 using DidComm.Protocols.Routing;
 using Microsoft.Extensions.Logging;
@@ -67,9 +68,11 @@ public sealed record RelayRecord(
 /// them itself.
 /// </para>
 /// <para>
-/// The directory is bounded (<see cref="MaxInboxes"/> entries) and keyed by DID subject — the DID
-/// without any <c>#fragment</c>, <c>?query</c> or <c>/path</c> — because a forward's <c>next</c> may
-/// name one of the recipient's keys rather than the bare DID (PRD §4.3). Only the host's operator
+/// The directory is bounded (<see cref="MaxInboxes"/> entries) and keyed by the one form in which the
+/// library compares recipient DIDs (<see cref="RecipientDids.Canonicalize"/>): a forward's
+/// <c>next</c> may name one of the recipient's keys rather than the bare DID, or write a
+/// <c>did:peer</c> DID in its other spelling, and is relayed to the same inbox (PRD §4.3; cookbook
+/// section II explains the two spellings). Only the host's operator
 /// fills it (<see cref="TryAddInbox"/>), never from a peer's message or a DID document: otherwise a
 /// stranger could point the relay at an address of its choosing.
 /// </para>
@@ -147,15 +150,14 @@ public sealed class InboxRelaySink : IForwardSink
     public bool TryAddInbox(string didOrDidUrl, Uri inbox)
     {
         ArgumentNullException.ThrowIfNull(inbox);
-        var subject = DidSubjectOf(didOrDidUrl);
-        if (subject is null || !inbox.IsAbsoluteUri)
+        if (RecipientDids.Canonicalize(didOrDidUrl) is not { } recipient || !inbox.IsAbsoluteUri)
             return false;
 
         lock (_gate)
         {
-            if (_inboxes.Count >= MaxInboxes && !_inboxes.ContainsKey(subject))
+            if (_inboxes.Count >= MaxInboxes && !_inboxes.ContainsKey(recipient))
                 return false;
-            _inboxes[subject] = inbox;
+            _inboxes[recipient] = inbox;
             return true;
         }
     }
@@ -186,9 +188,12 @@ public sealed class InboxRelaySink : IForwardSink
         // when it becomes due, capped by ForwardProcessorOptions.MaxDelay. This relay keeps no
         // delay queue, so it relays at once. A mediator that honours the hold stores the message
         // with its NotBefore instead (AddMediator()'s pickup queue does).
-        Uri? inbox;
-        lock (_gate)
-            _inboxes.TryGetValue(nextHop, out inbox);
+        Uri? inbox = null;
+        if (RecipientDids.Canonicalize(result.NextHop) is { } recipient)
+        {
+            lock (_gate)
+                _inboxes.TryGetValue(recipient, out inbox);
+        }
 
         if (inbox is null)
         {

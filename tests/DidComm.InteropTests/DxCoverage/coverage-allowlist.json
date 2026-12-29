@@ -62,10 +62,6 @@
       "reason": "Library-constructed result record: IReturnRouteSessionRegistry.Register returns it (sample 11 reads every property); only a complete custom session registry would build one. Owner decision 2026-11-17 (#97): library-produced results are allowlisted, not faked."
     },
     {
-      "member": "DidComm.Mediator!DidComm.Mediator.Coordination.RecipientPage::.ctor(System.Collections.Generic.IReadOnlyList`1<System.String>,System.Int32)",
-      "reason": "Library-constructed result record: IMediationStore.ListRecipientsAsync returns it (sample 11 reads Dids/Total); only a complete custom mediation store would build one. Owner decision 2026-11-17 (#97): library-produced results are allowlisted, not faked."
-    },
-    {
       "member": "DidComm.Mediator!DidComm.Mediator.Pickup.GrantRevocation::.ctor(System.Boolean,System.Int32)",
       "reason": "Library-constructed result: MessagePickupQueue.RevokeAndPurgeAsync is the only producer (sample 11 reads Revoked/Purged). Public only because it is the record struct's primary constructor. Owner decision 2026-11-17 (#97): library-produced results are allowlisted, not faked."
     },

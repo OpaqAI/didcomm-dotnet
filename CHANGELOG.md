@@ -6,6 +6,37 @@ All notable changes to didcomm-dotnet are documented here. Format follows
 
 ## [Unreleased]
 
+### Fixed — the mediator treats the two spellings of one `did:peer` DID as one recipient (#126; epic #88)
+
+A `did:peer` DID can be written in two ways: a `did:peer:2` and the `did:peer:3` computed from it, or
+the long and the short form of a `did:peer:4`. Anyone who knows the long one can compute the short
+one. This concerns the mediator service, which first ships in 2.0.0. Nothing changes in what 1.5.1
+published, except that `DidComm.Core` now names NetCid 1.7.0 as a direct dependency; it is the version
+that NetDid.Core 5.0.0 brings in anyway.
+
+- **Before:** the mediator compared the DIDs that wallets register, a forward's `next` and a pickup
+  filter as plain text. Another wallet could register the other spelling of your DID and get the
+  messages that senders addressed to it. When nobody had, those messages were dropped, and asking for
+  your own messages by the other spelling counted none.
+- **Now:** both spellings are one recipient. Registering the second one is `no_change` for you and
+  `client_error` for anyone else; either one removes it; a message to either waits in your mailbox;
+  the mediator refuses both spellings of its own DIDs. A long `did:peer:4` whose hash does not match
+  its document is refused. Replies and listings keep the spelling that was sent. A message that a sender
+  encrypted once to each spelling reaches the wallet's application once. One case still drops
+  the message: a mediator that re-wraps (`RewrapMode.ReanoncryptToNext`) has to resolve `next`, and the
+  default resolver cannot resolve a `did:peer:3` or a short `did:peer:4`.
+- **If you write your own `IMediationStore`:** `UpdateRecipientsAsync` gets a list of
+  `RecipientChange`. Make `RecipientDid` the unique column and keep `SentAs` for listing. For a
+  `did:peer:2` recipient the store holds its `did:peer:3`, also in `QueuedMessage.RecipientDid`.
+- **If you compare recipient DIDs yourself** (a list in an `IMediationPolicy`, a table in an
+  `IForwardSink` or an `IForwardRecipientRegistry`): these still get the DID as it was sent. Convert
+  both sides with the new `RecipientDids.Canonicalize`, or a deny-list misses the other spelling.
+  Cookbook section II shows a policy and a store.
+- **If you write a wallet:** keep signing in with the DID you enrolled with. The mediator compares
+  that one exactly: its other spelling is refused, or, when the mediator can resolve it, is another
+  wallet with an empty mailbox. To have a DID listed in its other spelling, remove it first and then
+  add it; the other way round leaves you with neither.
+
 ### Changed: a failed HTTP send is always a `TransportException` (#132)
 
 **Check your `catch` clauses.** A send over HTTP that failed without an answer used to throw whatever was

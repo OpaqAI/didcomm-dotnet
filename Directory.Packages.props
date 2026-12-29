@@ -22,6 +22,9 @@
     <PackageVersion Include="NetDid.Method.Peer" Version="5.0.0" />
     <PackageVersion Include="NetDid.Method.WebVh" Version="5.0.0" />
     <PackageVersion Include="NetDid.Extensions.DependencyInjection" Version="5.0.0" />
+    <!-- NetCid: writes the did:peer hashes by which DidComm.Core compares recipient DIDs (#126). The
+         version NetDid.Core 5.0.0 requires, so no consumer gets a new package. -->
+    <PackageVersion Include="NetCid" Version="1.7.0" />
     <!-- NetCrypto: the crypto substrate (it also arrives through DataProofsDotnet.Jose). didcomm
          references it directly for two types: ISigner, through which DataProofs' JWS layer signs
          (JwsSignerFactory wraps a private signer JWK in one), and ICapableKeyStore, which

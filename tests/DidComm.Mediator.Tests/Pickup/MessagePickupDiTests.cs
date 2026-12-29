@@ -53,7 +53,7 @@ public sealed class MessagePickupDiTests
     {
         var mediation = sp.GetRequiredService<IMediationStore>();
         (await mediation.GrantAsync(new MediationGrant(Alice, new[] { "did:example:mediator" }), CancellationToken.None)).Should().NotBeNull();
-        (await mediation.UpdateRecipientsAsync(Alice, new[] { new RecipientUpdate(Alice, RecipientUpdateAction.Add) }, CancellationToken.None))
+        (await mediation.UpdateRecipientsAsync(Alice, new[] { new RecipientChange(Alice, RecipientUpdateAction.Add) }, CancellationToken.None))
             .Should().Equal(RecipientStoreOutcome.Added);
     }
 
@@ -209,7 +209,7 @@ public sealed class MessagePickupDiTests
         var mediation = sp.GetRequiredService<IMediationStore>();
         mediation.Should().BeOfType<InMemoryMediationStore>();
         await mediation.GrantAsync(new MediationGrant(alice.Did, new[] { mediator.Did }), CancellationToken.None);
-        await mediation.UpdateRecipientsAsync(alice.Did, new[] { new RecipientUpdate(alice.Did, RecipientUpdateAction.Add) }, CancellationToken.None);
+        await mediation.UpdateRecipientsAsync(alice.Did, new[] { new RecipientChange(alice.Did, RecipientUpdateAction.Add) }, CancellationToken.None);
 
         // In: the queue as a delivery pipeline resolves it. Out: the handler the dispatcher reaches.
         var delivered = await sp.GetRequiredService<MessagePickupQueue>().DeliverAsync(alice.Did, PickupFixture.Payload(30));

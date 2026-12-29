@@ -136,7 +136,7 @@ public sealed class DirectPushWiringTests
         dispatcher.PushesWithoutLiveSession.Should().BeTrue("the sender is built at the first push, not with the workers");
         var mediation = services.GetRequiredService<IMediationStore>();
         await mediation.GrantAsync(new MediationGrant(Peer, new[] { mediator.Did }), CancellationToken.None);
-        await mediation.UpdateRecipientsAsync(Peer, new[] { new RecipientUpdate(Recipient, RecipientUpdateAction.Add) }, CancellationToken.None);
+        await mediation.UpdateRecipientsAsync(Peer, new[] { new RecipientChange(Recipient, RecipientUpdateAction.Add) }, CancellationToken.None);
         var stored = await services.GetRequiredService<MessagePickupQueue>().DeliverAsync(Recipient, PushFixture.Payload(64), new PickupDeliveryOptions(AllowLive: false));
 
         for (var wake = 0; wake < 2; wake++)
@@ -428,7 +428,7 @@ internal sealed class WiringHost : IDisposable
     {
         var mediation = Services.GetRequiredService<IMediationStore>();
         _ = await mediation.GrantAsync(new MediationGrant(peerDid, Services.GetRequiredService<IMediatorIdentity>().RoutingDids), CancellationToken.None);
-        await mediation.UpdateRecipientsAsync(peerDid, new[] { new RecipientUpdate(recipientDid, RecipientUpdateAction.Add) }, CancellationToken.None);
+        await mediation.UpdateRecipientsAsync(peerDid, new[] { new RecipientChange(recipientDid, RecipientUpdateAction.Add) }, CancellationToken.None);
     }
 
     /// <summary>What the forward pump does with a relayed forward: hand it to the mediator's sink.</summary>

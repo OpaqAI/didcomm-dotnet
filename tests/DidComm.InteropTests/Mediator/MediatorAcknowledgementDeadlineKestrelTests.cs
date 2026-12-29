@@ -404,7 +404,7 @@ internal sealed class DeadlineKestrelMediator : IAsyncDisposable
         _owned.Add(bob);
         var mediation = App.Services.GetRequiredService<IMediationStore>();
         (await mediation.GrantAsync(new MediationGrant(bob.Did, new[] { Did }), CancellationToken.None)).Should().NotBeNull();
-        (await mediation.UpdateRecipientsAsync(bob.Did, new[] { new RecipientUpdate(bob.Did, RecipientUpdateAction.Add) }, CancellationToken.None))
+        (await mediation.UpdateRecipientsAsync(bob.Did, new[] { new RecipientChange(bob.Did, RecipientUpdateAction.Add) }, CancellationToken.None))
             .Should().Equal(RecipientStoreOutcome.Added);
         return bob;
     }

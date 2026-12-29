@@ -57,7 +57,7 @@ public sealed class D1NoResolverBeforeCapTests(ITestOutputHelper output)
         var bob = await mediator.NewPeerAsync();
         var held = await mediator.NewRecipientAsync();
         (await mediator.Mediation.GrantAsync(new MediationGrant(bob.Did, new[] { mediator.Did }), default)).Should().NotBeNull();
-        (await mediator.Mediation.UpdateRecipientsAsync(bob.Did, new[] { new RecipientUpdate(held.Did, RecipientUpdateAction.Add) }, default))
+        (await mediator.Mediation.UpdateRecipientsAsync(bob.Did, new[] { new RecipientChange(held.Did, RecipientUpdateAction.Add) }, default))
             .Should().Equal(RecipientStoreOutcome.Added);
         var queued = await mediator.Queue.DeliverAsync(held.Did, Encoding.UTF8.GetBytes("{\"protected\":\"x\",\"ciphertext\":\"x\"}"));
         queued.MessageId.Should().NotBeNull();

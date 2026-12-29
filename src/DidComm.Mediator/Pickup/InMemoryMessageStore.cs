@@ -1,3 +1,5 @@
+using DidComm.Consistency;
+
 namespace DidComm.Mediator.Pickup;
 
 /// <summary>
@@ -24,6 +26,14 @@ namespace DidComm.Mediator.Pickup;
 /// <strong>Concurrency.</strong> One lock guards everything, so the bound check and the insert, and
 /// the selection and the lease mark, are each a single step. No operation waits, calls out or hands
 /// anything out to lock on.
+/// </para>
+/// <para>
+/// <strong>Spellings.</strong> A recipient DID given to a method directly may be in either spelling
+/// of a did:peer DID: this store converts it to its canonical form itself
+/// (<see cref="Coordination.RecipientDids.Canonicalize"/>), so a record it hands out names the
+/// canonical form, and throws <see cref="ArgumentException"/> for a value that has none: a did:peer:4
+/// long form whose hash does not match its document, or more than 4096 characters. Grant peer DIDs are
+/// compared as they are.
 /// </para>
 /// <para>
 /// <strong>Expiry</strong> is applied when a grant is next touched (enqueue, lease, status), when the
@@ -101,7 +111,7 @@ public sealed class InMemoryMessageStore : IMessageStore
         ArgumentNullException.ThrowIfNull(message);
         ArgumentNullException.ThrowIfNull(message.Id);
         ArgumentNullException.ThrowIfNull(message.GrantPeerDid);
-        ArgumentNullException.ThrowIfNull(message.RecipientDid);
+        message = message with { RecipientDid = CanonicalDid.Require(message.RecipientDid, nameof(message)) };
         ct.ThrowIfCancellationRequested();
 
         long size = message.Payload.Length;
@@ -164,6 +174,8 @@ public sealed class InMemoryMessageStore : IMessageStore
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(request.GrantPeerDid);
         ArgumentNullException.ThrowIfNull(request.Lease);
+        if (request.RecipientDid is not null)
+            request = request with { RecipientDid = CanonicalDid.Require(request.RecipientDid, nameof(request)) };
         ct.ThrowIfCancellationRequested();
 
         if (request.MaxMessages <= 0)
@@ -356,6 +368,8 @@ public sealed class InMemoryMessageStore : IMessageStore
     public ValueTask<QueueStatus> GetStatusAsync(string grantPeerDid, string? recipientDid, DateTimeOffset now, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(grantPeerDid);
+        if (recipientDid is not null)
+            recipientDid = CanonicalDid.Require(recipientDid, nameof(recipientDid));
         ct.ThrowIfCancellationRequested();
 
         lock (_gate)
@@ -391,7 +405,7 @@ public sealed class InMemoryMessageStore : IMessageStore
     public ValueTask<int> PurgeRecipientAsync(string grantPeerDid, string recipientDid, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(grantPeerDid);
-        ArgumentNullException.ThrowIfNull(recipientDid);
+        recipientDid = CanonicalDid.Require(recipientDid, nameof(recipientDid));
         ct.ThrowIfCancellationRequested();
 
         lock (_gate)

@@ -740,7 +740,7 @@ public sealed class CoordinateMediationAdversarialTests
                         break;
                     default:
                         var batch = Enumerable.Range(0, random.Next(1, 6))
-                            .Select(_ => new RecipientUpdate(pool[random.Next(pool.Length)], random.Next(3) == 0 ? RecipientUpdateAction.Remove : RecipientUpdateAction.Add))
+                            .Select(_ => new RecipientChange(pool[random.Next(pool.Length)], random.Next(3) == 0 ? RecipientUpdateAction.Remove : RecipientUpdateAction.Add))
                             .ToArray();
                         await store.UpdateRecipientsAsync(peer, batch, default);
                         break;

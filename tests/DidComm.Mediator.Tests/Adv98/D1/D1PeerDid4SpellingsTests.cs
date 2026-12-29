@@ -29,8 +29,8 @@ public sealed class D1PeerDid4SpellingsTests(ITestOutputHelper output)
     /// Mallory goes first with two long forms that carry Bob's hash: (1) post-sign tampering, Bob's
     /// real long form with one character of the encoded document changed; (2) a self-consistent
     /// forgery, Bob's hash followed by Mallory's own encoded document. Neither is Bob's DID, so
-    /// neither may take Bob's long or short form from him. Any change that treats the two spellings
-    /// as one registration must check the hash before it maps a long form onto its short form.
+    /// neither may take Bob's long or short form from him. The two spellings are one registration
+    /// (#126), so the hash must be checked before a long form is mapped onto its short form.
     /// </summary>
     [Fact]
     public async Task A_long_form_whose_hash_does_not_match_its_document_never_takes_bobs_did()
@@ -67,6 +67,7 @@ public sealed class D1PeerDid4SpellingsTests(ITestOutputHelper output)
         bobs[0].Result.Should().Be(Success, "nothing Mallory registered is Bob's DID");
         longOwner!.PeerDid.Should().Be(bob.Did);
         shortOwner?.PeerDid.Should().NotBe(mallory.Did);
+        shortOwner!.PeerDid.Should().Be(bob.Did, "the short form is Bob's DID too (#126)");
     }
 
     /// <summary>

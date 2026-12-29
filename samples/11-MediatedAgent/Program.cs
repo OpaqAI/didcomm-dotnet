@@ -251,7 +251,8 @@ public static class Program
         IMediationStore store = mediator.MediationStore;
         var grant = await store.GetGrantAsync(bob, CancellationToken.None).ConfigureAwait(false);
         narrator.Step($"[operator] Bob's grant: routing DIDs = {grant?.RoutingDids.Count}");
-        var owner = await store.FindGrantByRecipientDidAsync(bobPublic, CancellationToken.None).ConfigureAwait(false);
+        // A store holds recipient DIDs in one form (cookbook section II), so ask for it in that form.
+        var owner = await store.FindGrantByRecipientDidAsync(RecipientDids.Canonicalize(bobPublic)!, CancellationToken.None).ConfigureAwait(false);
         narrator.Value("[operator] Bob's public DID belongs to Bob's grant", string.Equals(owner?.PeerDid, bob, StringComparison.Ordinal));
         var page = await store.ListRecipientsAsync(bob, offset: 0, limit: 10, CancellationToken.None).ConfigureAwait(false);
         narrator.Value("[operator] Bob's registered DIDs", $"{page.Dids.Count} of {page.Total}");
@@ -260,7 +261,7 @@ public static class Program
         // Bob closes his shop. Alice wrote to it while he was offline; the operator unregisters the
         // DID and drops what was waiting for it.
         await SendAndWaitUntilStoredAsync(narrator, mediator, alice, bobShop, "Is the shop open?", show: false).ConfigureAwait(false);
-        var removal = new RecipientUpdate(bobShop, RecipientUpdateAction.Remove);
+        var removal = new RecipientChange(bobShop, RecipientUpdateAction.Remove);
         var outcomes = await store.UpdateRecipientsAsync(bob, new[] { removal }, CancellationToken.None).ConfigureAwait(false);
         narrator.Step($"[operator] {removal.Action} Bob's shop DID: {outcomes[0]}");
         var purged = await mediator.MessageStore.PurgeRecipientAsync(bob, removal.RecipientDid, CancellationToken.None).ConfigureAwait(false);

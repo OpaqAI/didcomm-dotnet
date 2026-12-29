@@ -8,7 +8,7 @@ namespace DidComm.InteropTests.Samples;
 /// <summary>
 /// FR-DX-02/04 build+run gate for the <c>02-Cookbook</c> sample. Invokes
 /// <see cref="Program.RunAsync"/> directly (no process spawn), capturing console output, and
-/// asserts every §14.2 task letter (A–HH) produced its section banner — the cookbook is the
+/// asserts every §14.2 task letter (A–II) produced its section banner — the cookbook is the
 /// backbone of API coverage, so a section silently dropping out must fail CI.
 /// </summary>
 public sealed class CookbookSmokeTests
@@ -57,6 +57,7 @@ public sealed class CookbookSmokeTests
         transcript.Should().Contain("Section FF — Run a minimal mediator in 20 lines");
         transcript.Should().Contain("Section GG — Send through a proxy you trust");
         transcript.Should().Contain("Section HH — Limit how long a WebSocket message may take");
+        transcript.Should().Contain("Section II — Compare recipient DIDs in your own policy and store");
 
         // Distinctive per-section outcomes, so a section that banners but silently degrades
         // still fails the gate.
@@ -141,5 +142,14 @@ public sealed class CookbookSmokeTests
         transcript.Should().Contain("CloseStatus = 1008 (PolicyViolation)");                   // HH: silent and unfinished closed
         transcript.Should().Contain("Bob received = Section HH: the next message, after an idle wait longer than the limit."); // HH: idle is untimed
         transcript.Should().Contain("The unfinished message reached Bob = False");            // HH: the partial message is dropped
+        transcript.Should().Contain("Canonicalize of a did:peer:4 with a wrong hash = <null>"); // II: names nobody
+        transcript.Should().Contain("[bob] add its other spelling (allowed, and already his) = NoChange"); // II: the allow-list and the unique column take either spelling
+        transcript.Should().Contain("[bob] add the lost phone's DID in the spelling the deny-list does not use = ClientError"); // II: the deny-list too
+        transcript.Should().Contain("[bob] add a DID that is on neither list = ClientError"); // II: the allow-list still refuses
+        transcript.Should().Contain("[alice] add the other spelling of Bob's DID (the lists allow it, the unique column does not) = ClientError"); // II: the store
+        transcript.Should().Contain("Row: RecipientDid (unique) = did:peer:3zQm");             // II: what the unique column holds
+        transcript.Should().Contain("[bob] his list shows the DID as he sent it = True");     // II: what is listed
+        transcript.Should().Contain("The mediator relays for the other spelling = True");     // II: the lookup of a forward
+        transcript.Should().Contain("Rows left = 0");                                         // II: removed by the other spelling
     }
 }

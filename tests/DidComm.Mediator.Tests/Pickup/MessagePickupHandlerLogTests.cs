@@ -81,7 +81,7 @@ public sealed class MessagePickupHandlerLogTests
         await h.QueueAsync(gone, 300, 5);
         await h.QueueAsync(alice, 400, 6);
         await h.QueueAsync(bob, 50, 7);
-        await h.Mediation.Inner.UpdateRecipientsAsync(alice, new[] { new RecipientUpdate(gone, RecipientUpdateAction.Remove) }, default);
+        await h.Mediation.Inner.UpdateRecipientsAsync(alice, new[] { new RecipientChange(gone, RecipientUpdateAction.Remove) }, default);
         h.Clock.Advance(TimeSpan.FromSeconds(42));
         var http = h.Http(alice);
         var socket = h.Live(alice);

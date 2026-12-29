@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using AwesomeAssertions;
 using DidComm.Json;
+using DidComm.Mediator.Coordination;
 using DidComm.Mediator.Pickup;
 using DidComm.Mediator.Tests.Coordination;
 using DidComm.Messages;
@@ -384,6 +385,7 @@ public sealed class MessagePickupHandlerDecisionTableTests
         await using var h = await MessagePickupHandlerHarness.CreateAsync();
         var second = await h.NewDidAsync();
         var third = await h.NewDidAsync();
+        var secondsKey = RecipientDids.Canonicalize(second)!; // what the stores get (#126); the wire repeats what was sent
         await h.EnrolAsync(h.Alice, h.Alice, second, third);
         var t0 = h.Start.ToUnixTimeSeconds();
         var own1 = await h.QueueAsync(h.Alice, 100, 1);
@@ -400,8 +402,8 @@ public sealed class MessagePickupHandlerDecisionTableTests
         h.ResetTraces();
         var status = h.StatusRequest(h.Alice, second);
         (await h.SendAsync(status, session)).ShouldBeStatus(status, h.Mediator, h.Alice, 2, 600, live: false, recipientDid: second, times: new MessagePickupHandlerTimes(15, t0 + 15, t0 + 5));
-        h.Mediation.Reads.Should().Equal(("FindGrantByRecipientDidAsync", second));
-        h.Store.StatusRequests.Should().Equal((h.Alice, second));
+        h.Mediation.Reads.Should().Equal(("FindGrantByRecipientDidAsync", secondsKey));
+        h.Store.StatusRequests.Should().Equal((h.Alice, secondsKey));
         h.StoreTrace.Should().Equal("GetStatusAsync");
 
         // A registered DID with nothing queued: the echo, the count and nothing else.
@@ -418,8 +420,8 @@ public sealed class MessagePickupHandlerDecisionTableTests
         session.Sent.Should().ContainSingle().Which.ShouldBeDelivery(fetch, h.Mediator, h.Alice, second, new[] { second1, second2 });
         var lease = h.Store.LeaseRequests.Should().ContainSingle().Subject;
         lease.GrantPeerDid.Should().Be(h.Alice);
-        lease.RecipientDid.Should().Be(second);
-        h.Mediation.Reads.Should().Equal(new[] { ("FindGrantByRecipientDidAsync", second) }, "a filtered request is authorised once, before the store is touched");
+        lease.RecipientDid.Should().Be(secondsKey);
+        h.Mediation.Reads.Should().Equal(new[] { ("FindGrantByRecipientDidAsync", secondsKey) }, "a filtered request is authorised once, before the store is touched");
 
         // The other DID's messages were not touched by any of it.
         (await h.DeliverableAsync(h.Alice)).Should().Equal(own1, own2);
@@ -444,9 +446,9 @@ public sealed class MessagePickupHandlerDecisionTableTests
         session.Sent.Should().ContainSingle().Which.ShouldBeDelivery(request, h.Mediator, h.Alice, null, ids);
         h.Mediation.Reads.Should().Equal(
             ("GetGrantAsync", h.Alice),
-            ("FindGrantByRecipientDidAsync", h.Alice),
-            ("FindGrantByRecipientDidAsync", second),
-            ("FindGrantByRecipientDidAsync", third));
+            ("FindGrantByRecipientDidAsync", RecipientDids.Canonicalize(h.Alice)!),
+            ("FindGrantByRecipientDidAsync", RecipientDids.Canonicalize(second)!),
+            ("FindGrantByRecipientDidAsync", RecipientDids.Canonicalize(third)!));
         h.StoreTrace.Should().Equal("LeaseAsync");
         h.Store.PurgedRecipients.Should().BeEmpty();
     }

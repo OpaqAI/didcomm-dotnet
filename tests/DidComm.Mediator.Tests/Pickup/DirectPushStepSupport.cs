@@ -319,7 +319,7 @@ internal sealed class DirectPushWorld : IDisposable
     {
         var peer = $"did:example:direct-push-{label}";
         (await Mediation.GrantAsync(new MediationGrant(peer, new[] { MediatorDid }), CancellationToken.None)).Should().NotBeNull();
-        var outcomes = await Mediation.UpdateRecipientsAsync(peer, new[] { new RecipientUpdate(recipient ?? peer, RecipientUpdateAction.Add) }, CancellationToken.None);
+        var outcomes = await Mediation.UpdateRecipientsAsync(peer, new[] { new RecipientChange(recipient ?? peer, RecipientUpdateAction.Add) }, CancellationToken.None);
         outcomes.Should().OnlyContain(o => o == RecipientStoreOutcome.Added || o == RecipientStoreOutcome.AlreadyRegistered);
         return peer;
     }

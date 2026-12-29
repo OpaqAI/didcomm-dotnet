@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using DidComm.Consistency;
 
 namespace DidComm.Mediator.Coordination;
 
@@ -10,9 +11,10 @@ namespace DidComm.Mediator.Coordination;
 /// <para>
 /// <strong>Bounds.</strong> At most <see cref="CoordinateMediationOptions.MaxGrants"/> grants, at
 /// most <see cref="CoordinateMediationOptions.MaxRecipientsPerGrant"/> DIDs under one grant and at
-/// most <see cref="CoordinateMediationOptions.MaxRecipients"/> DIDs in all. Each key is at most
-/// 2048 characters (FR-API-09), so the worst case is about 4 KiB per grant and per registration:
-/// about 45 MB of keys at the default bounds (1 000 grants, 10 000 DIDs).
+/// most <see cref="CoordinateMediationOptions.MaxRecipients"/> DIDs in all. Each DID is at most
+/// 2048 characters (FR-API-09), and the canonical form kept next to a did:peer DID is short, so the
+/// worst case is about 4 KiB per grant and per registration: about 45 MB of DIDs at the default
+/// bounds (1 000 grants, 10 000 DIDs).
 /// Grants do not expire: with a policy that grants anyone, self-made DIDs can fill the store, after
 /// which new peers are denied and new registrations fail while existing ones keep working. A
 /// mediator open to the public should put an allow-list or a rate limit in its
@@ -26,13 +28,20 @@ namespace DidComm.Mediator.Coordination;
 /// takes no lock: it is one probe of a concurrent index whose cost does not depend on whether the
 /// DID is registered.
 /// </para>
+/// <para>
+/// <strong>Spellings.</strong> A recipient DID given to a method directly may be in either spelling
+/// of a did:peer DID: this store converts it to its canonical form itself
+/// (<see cref="RecipientDids.Canonicalize"/>), and throws <see cref="ArgumentException"/> for a value
+/// that has none: a did:peer:4 long form whose hash does not match its document, or more than 4096
+/// characters. Peer DIDs are compared as they are.
+/// </para>
 /// </remarks>
 public sealed class InMemoryMediationStore : IMediationStore
 {
     private readonly Lock _gate = new();
     private readonly Dictionary<string, GrantEntry> _grants = new(StringComparer.Ordinal);
 
-    // recipient DID → the grant that holds it. Written only under _gate; read without it.
+    // canonical recipient DID → the grant that holds it. Written only under _gate; read without it.
     private readonly ConcurrentDictionary<string, GrantEntry> _owners = new(StringComparer.Ordinal);
 
     private readonly int _maxGrants;
@@ -106,7 +115,8 @@ public sealed class InMemoryMediationStore : IMediationStore
         {
             if (!_grants.Remove(peerDid, out var entry))
                 return new ValueTask<bool>(false);
-            foreach (var did in entry.Order)
+            // By canonical form, as they were registered; the listed spelling can be another.
+            foreach (var did in entry.Nodes.Keys)
                 _owners.TryRemove(did, out _);
             _recipientCount -= entry.Order.Count;
             entry.Clear();
@@ -115,7 +125,7 @@ public sealed class InMemoryMediationStore : IMediationStore
     }
 
     /// <inheritdoc />
-    public ValueTask<IReadOnlyList<RecipientStoreOutcome>> UpdateRecipientsAsync(string peerDid, IReadOnlyList<RecipientUpdate> updates, CancellationToken ct)
+    public ValueTask<IReadOnlyList<RecipientStoreOutcome>> UpdateRecipientsAsync(string peerDid, IReadOnlyList<RecipientChange> updates, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(peerDid);
         ArgumentNullException.ThrowIfNull(updates);
@@ -127,7 +137,6 @@ public sealed class InMemoryMediationStore : IMediationStore
         for (var i = 0; i < updates.Count; i++)
         {
             ArgumentNullException.ThrowIfNull(updates[i], nameof(updates));
-            ArgumentNullException.ThrowIfNull(updates[i].RecipientDid, nameof(updates));
         }
 
         lock (_gate)
@@ -143,7 +152,7 @@ public sealed class InMemoryMediationStore : IMediationStore
                 var update = updates[i];
                 outcomes[i] = update.Action == RecipientUpdateAction.Remove
                     ? Remove(entry, update.RecipientDid)
-                    : Add(entry, update.RecipientDid);
+                    : Add(entry, update.RecipientDid, update.SentAs);
             }
         }
         return new ValueTask<IReadOnlyList<RecipientStoreOutcome>>(outcomes);
@@ -181,14 +190,14 @@ public sealed class InMemoryMediationStore : IMediationStore
     /// <inheritdoc />
     public ValueTask<MediationGrant?> FindGrantByRecipientDidAsync(string recipientDid, CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(recipientDid);
+        var did = CanonicalDid.Require(recipientDid, nameof(recipientDid));
         // One probe, hit or miss; nothing further is looked up for a hit (FR-MED-08, FR-ROUTE-11).
-        _owners.TryGetValue(recipientDid, out var entry);
+        _owners.TryGetValue(did, out var entry);
         return new ValueTask<MediationGrant?>(entry?.Grant);
     }
 
     // Callers hold _gate.
-    private RecipientStoreOutcome Add(GrantEntry entry, string did)
+    private RecipientStoreOutcome Add(GrantEntry entry, string did, string sentAs)
     {
         if (_owners.TryGetValue(did, out var owner))
             return ReferenceEquals(owner, entry) ? RecipientStoreOutcome.AlreadyRegistered : RecipientStoreOutcome.OwnedByAnotherGrant;
@@ -197,7 +206,7 @@ public sealed class InMemoryMediationStore : IMediationStore
         if (_recipientCount >= _maxRecipients)
             return RecipientStoreOutcome.StoreLimitReached;
 
-        entry.Nodes.Add(did, entry.Order.AddLast(did));
+        entry.Nodes.Add(did, entry.Order.AddLast(sentAs));
         _owners[did] = entry;
         _recipientCount++;
         return RecipientStoreOutcome.Added;
@@ -215,8 +224,9 @@ public sealed class InMemoryMediationStore : IMediationStore
         return RecipientStoreOutcome.Removed;
     }
 
-    // Registration order is kept in a linked list (O(1) add and remove, stable paging); the
-    // dictionary finds a DID's node. Both are touched only under the store's lock.
+    // Registration order is kept in a linked list (O(1) add and remove, stable paging) of the DIDs
+    // as they were sent, which is what a listing shows; the dictionary finds a DID's node by its
+    // canonical form. Both are touched only under the store's lock.
     private sealed class GrantEntry(MediationGrant grant)
     {
         public MediationGrant Grant { get; } = grant;

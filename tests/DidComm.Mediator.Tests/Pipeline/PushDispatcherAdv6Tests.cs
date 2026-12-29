@@ -264,7 +264,7 @@ public sealed class PushDispatcherAdv6Tests
         };
         await fixture.StoreAsync(Other, PushFixture.Payload(64, 1));
         var next = await fixture.StoreAsync(Recipient, PushFixture.Payload(64, 2));
-        (await fixture.Mediation.UpdateRecipientsAsync(peer.Did, new[] { new RecipientUpdate(Other, RecipientUpdateAction.Remove) }, CancellationToken.None))
+        (await fixture.Mediation.UpdateRecipientsAsync(peer.Did, new[] { new RecipientChange(Other, RecipientUpdateAction.Remove) }, CancellationToken.None))
             .Should().Equal(RecipientStoreOutcome.Removed);
 
         fixture.Dispatcher.Wake(peer.Did).Should().BeTrue();

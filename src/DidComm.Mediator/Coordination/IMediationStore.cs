@@ -12,7 +12,8 @@ namespace DidComm.Mediator.Coordination;
 /// MUST be thread-safe. The contract it has to keep:
 /// </para>
 /// <list type="bullet">
-/// <item><description><strong>Keys are bare DIDs.</strong> Callers pass DID subjects (PRD §4.3) of at most 2048 characters: a peer DID taken from an authenticated sender key, and recipient DIDs the handler has checked. The store compares them ordinally and parses nothing.</description></item>
+/// <item><description><strong>Keys are bare DIDs.</strong> Callers pass DID subjects (PRD §4.3) of at most 2048 characters: a peer DID taken from an authenticated sender key, exactly as that key names it, and recipient DIDs the handler has checked, in their canonical form. The store compares them ordinally and parses nothing.</description></item>
+/// <item><description><strong>A recipient DID is stored twice.</strong> A did:peer DID has two spellings (a did:peer:2 and its did:peer:3, the long and the short form of a did:peer:4), and a <see cref="RecipientChange"/> carries both what the store compares and what the peer wrote. <see cref="RecipientChange.RecipientDid"/>, the canonical form, is the key: the unique column of a database, and the only one a lookup or a removal uses. <see cref="RecipientChange.SentAs"/> is kept next to it, only to be listed. A row your own code writes or looks up is converted with <see cref="RecipientDids.Canonicalize"/> first.</description></item>
 /// <item><description><strong>One grant per peer; one grant per recipient DID.</strong> A recipient DID belongs to the first grant that registers it, and the check and the insert are one atomic step: two peers adding the same DID at once must not both succeed.</description></item>
 /// <item><description><strong><see cref="UpdateRecipientsAsync"/> decides "no grant" itself</strong>, atomically with respect to <see cref="RevokeAsync"/>, and reports one outcome per update in input order. It applies updates in order and does not throw after applying some of them: a fault it cannot recover from is thrown before anything changed, or the outcomes it returns are the truth.</description></item>
 /// <item><description><strong><see cref="GrantAsync"/> is get-or-add.</strong> It returns the existing grant unchanged when the peer already holds one, also when the store is full.</description></item>
@@ -56,16 +57,20 @@ public interface IMediationStore
     /// <summary>
     /// Apply <paramref name="updates"/> to the grant <paramref name="peerDid"/> holds, in order, and
     /// report what happened to each: the result has exactly one entry per update, in the same order.
-    /// When the peer holds no grant every entry is <see cref="RecipientStoreOutcome.NoGrant"/>.
+    /// When the peer holds no grant every entry is <see cref="RecipientStoreOutcome.NoGrant"/>. An add
+    /// of a DID the grant already holds under its other spelling is
+    /// <see cref="RecipientStoreOutcome.AlreadyRegistered"/> and leaves the listed spelling as it is; a
+    /// remove by either spelling removes it.
     /// </summary>
     /// <param name="peerDid">The recipient's DID subject.</param>
-    /// <param name="updates">The updates to apply. Every <see cref="RecipientUpdate.RecipientDid"/> is a bare DID.</param>
+    /// <param name="updates">The updates to apply. Compare and store by <see cref="RecipientChange.RecipientDid"/>, a bare DID in its canonical form.</param>
     /// <param name="ct">Cancellation token.</param>
-    ValueTask<IReadOnlyList<RecipientStoreOutcome>> UpdateRecipientsAsync(string peerDid, IReadOnlyList<RecipientUpdate> updates, CancellationToken ct);
+    ValueTask<IReadOnlyList<RecipientStoreOutcome>> UpdateRecipientsAsync(string peerDid, IReadOnlyList<RecipientChange> updates, CancellationToken ct);
 
     /// <summary>
-    /// One page of the DIDs registered under the grant <paramref name="peerDid"/> holds, in
-    /// registration order, with the total. An offset at or past the end, a limit of zero, or a peer
+    /// One page of the DIDs registered under the grant <paramref name="peerDid"/> holds, each as it was
+    /// sent when it was added (<see cref="RecipientChange.SentAs"/>), in registration order, with the
+    /// total. An offset at or past the end, a limit of zero, or a peer
     /// without a grant gives an empty page (the total is still reported; zero without a grant).
     /// </summary>
     /// <param name="peerDid">The recipient's DID subject.</param>
@@ -78,7 +83,7 @@ public interface IMediationStore
     /// The grant <paramref name="recipientDid"/> is registered under, or <c>null</c> when no grant
     /// holds it. Used for every forward (FR-ROUTE-11), so it must cost the same either way.
     /// </summary>
-    /// <param name="recipientDid">A bare DID: the DID subject of a forward's <c>next</c>.</param>
+    /// <param name="recipientDid">A bare DID in its canonical form: that of the DID subject of a forward's <c>next</c>, of a pickup filter, or of a queued message's recipient.</param>
     /// <param name="ct">Cancellation token.</param>
     ValueTask<MediationGrant?> FindGrantByRecipientDidAsync(string recipientDid, CancellationToken ct);
 }

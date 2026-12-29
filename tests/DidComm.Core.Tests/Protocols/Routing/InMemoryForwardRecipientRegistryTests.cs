@@ -1,5 +1,6 @@
 using DidComm.Protocols.Routing;
 using AwesomeAssertions;
+using DidComm.TestSupport;
 using Xunit;
 
 namespace DidComm.Tests.Protocols.Routing;
@@ -154,6 +155,45 @@ public sealed class InMemoryForwardRecipientRegistryTests
         (await registry.IsRegisteredAsync("did:example:Bob", CancellationToken.None)).Should().BeFalse();
         (await registry.IsRegisteredAsync("DID:example:bob", CancellationToken.None)).Should().BeFalse();
         (await registry.IsRegisteredAsync(Bob, CancellationToken.None)).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(4)]
+    public async Task Both_spellings_of_a_did_peer_did_register_find_and_remove_one_recipient(int numalgo)
+    {
+        // #126: anyone who knows the long spelling can compute the short one, so the two are one recipient.
+        var bob = await TwoSpellings.MintAsync(numalgo);
+        foreach (var (first, second) in new[] { (bob.Long, bob.Short), (bob.Short, bob.Long) })
+        {
+            var registry = new InMemoryForwardRecipientRegistry();
+
+            registry.Register(first);
+            registry.Register(second + "#key-1");
+
+            registry.Count.Should().Be(1);
+            (await registry.IsRegisteredAsync(first, CancellationToken.None)).Should().BeTrue();
+            (await registry.IsRegisteredAsync(second, CancellationToken.None)).Should().BeTrue();
+            registry.Unregister(second).Should().BeTrue();
+            (await registry.IsRegisteredAsync(first, CancellationToken.None)).Should().BeFalse();
+        }
+    }
+
+    [Fact]
+    public async Task A_did_peer_4_long_form_with_the_wrong_hash_is_refused_and_never_found()
+    {
+        var bob = await TwoSpellings.MintAsync(4);
+        var mallory = await TwoSpellings.MintAsync(4);
+        var forged = bob.Short + mallory.Long[mallory.Short.Length..]; // Bob's hash, Mallory's document
+        var registry = new InMemoryForwardRecipientRegistry();
+        registry.Register(bob.Long);
+
+        var act = () => registry.Register(forged);
+
+        act.Should().Throw<ArgumentException>().WithParameterName("didOrDidUrl").Which.Message.Should().NotContain(bob.Short);
+        (await registry.IsRegisteredAsync(forged, CancellationToken.None)).Should().BeFalse();
+        registry.Unregister(forged).Should().BeFalse("nothing under that value is Bob's registration");
+        (await registry.IsRegisteredAsync(bob.Short, CancellationToken.None)).Should().BeTrue();
     }
 
     [Fact]
