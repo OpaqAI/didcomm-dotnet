@@ -310,6 +310,7 @@ public sealed class HttpTransportSendFailureTests
             var guard = new OutboundEndpointGuard(new OutboundEndpointPolicy());
             using var client = new HttpClient(new SocketsHttpHandler
             {
+                UseProxy = false, // or the callback gets the address of the process's proxy, if one is set
                 ConnectCallback = async (context, ct) => new NetworkStream(await guard.ConnectAsync(context.DnsEndPoint, ct), ownsSocket: true),
             });
             client.GetStringAsync(settings).GetAwaiter().GetResult();
