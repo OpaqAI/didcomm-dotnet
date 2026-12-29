@@ -92,8 +92,8 @@ If you only pack and unpack messages, only the first two points concern you.
   `MapDidCommWebSocket(pattern)`) drop two kinds of authcrypted message if they have no current
   `created_time` or are a repeat: those with `return_route: all` or `thread`, and those of Coordinate
   Mediation and Message Pickup. In 2.0.0, `DidCommClient.SendAsync` adds the time to these if they have
-  none. Over HTTP, a message with `return_route: all` can be answered `200` with your handler's reply as the body, instead
-  of `202`. ([details][2.0-return-route])
+  none. Over HTTP, a message with `return_route: all` can be answered `200` with your handler's reply as
+  the body, instead of `202`. ([details][2.0-return-route])
 - **A WebSocket peer has 60 seconds to deliver each message,** and a new connection has 60 seconds for
   its first one. After that it is closed with status 1008. A connection that has delivered a message
   may then stay idle. `MessageReceiveTimeout` changes the limit. ([details][2.0-receive-limit])

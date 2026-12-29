@@ -139,9 +139,10 @@ public sealed class PickupV4LiveQa2Tests
             if (byMediator)
                 s.AddOptions<ReturnRouteSessionOptions>().Configure(x => x.MaxSessionsPerPeer = 1);
         });
+        var clientTime = new QaManualTimeProvider();
         var harness = await PickupV4E2E.HarnessAsync(mediator, MessagePickupVersion.V4, webSocket: true, o =>
         {
-            o.Time = new QaManualTimeProvider();
+            o.Time = clientTime;
             o.Client = c => c.LivePollInterval = Day;
         });
         var disposed = false;
@@ -157,7 +158,9 @@ public sealed class PickupV4LiveQa2Tests
             using var cts = new CancellationTokenSource();
             var stream = harness.Pickup.ReceiveLiveAsync(mediator.Did, bob.Did, harness.WebSocketEndpoint, cts.Token).GetAsyncEnumerator();
             var first = PickupE2E.MoveNext(stream);
-            await MediatorTestServer.WaitUntilAsync(() => harness.Channel.PendingCount == 0 && registry.Find(bob.Did).Count == 1, "the stream is live and drained");
+            // Nothing is pending between live-on's answer and the drain's request either, and a note sent there
+            // is the drain's, not a push. The next cycle's timer starts only once the drain has ended.
+            await MediatorTestServer.WaitUntilAsync(() => harness.Channel.PendingCount == 0 && clientTime.HasOnlyTimerDueIn(Day) && registry.Find(bob.Did).Count == 1, "the stream is live and drained");
             await mediator.PushesIdleAsync(); // the wake-up of live-on was served, so the park below is Alice's push
 
             var park = before ? store.ParkNextLiveLease() : null;
