@@ -1,0 +1,42 @@
+# Transport hardening before 2.0.0 (epic #88)
+
+Branch `fix/transports-no-cookies`. Opened after #153, #155 and #156 have merged.
+
+## Plan
+
+1. **The transports keep no cookies (FR-TRN-15).** Security hardening, tracked privately. DIDComm does not
+   use cookies; .NET keeps and sends them by default. `UseCookies = false` on the handlers that the HTTP
+   and WebSocket transports build. A host can turn them on again on the named HTTP client.
+2. **An `http(s)` or `ws(s)` address without a host is refused (FR-TRN-13, FR-OOB-05).** RFC 9110 §4.2.1:
+   such an address is invalid and must be rejected. In `OutboundEndpointGuard` and in
+   `OutOfBand.ReadWebRedirect`. Addresses of other schemes may have no host (custom transports).
+3. **Two tests no longer depend on the speed of the machine.** Both failed once on CI, neither because of
+   the library.
+4. **Wording asked for in the review of #155:** remembered addresses have a pipeline each, over-long ones
+   share one without a breaker.
+
+Approval: the owner approved 1 ("approved, turn cookies off in 2.0.0") and 2 ("approved, refuse
+empty-host addresses in the cookie PR"). 3 and 4 are ours.
+
+## Choices of ours
+
+- The check of 2 stays off when `BlockPrivateNetworks` is `false`: that switch is documented to turn the
+  whole check off.
+- Any scheme but `http`, `https`, `ws` and `wss` may have no host, because the check also sees the
+  addresses of custom transports.
+- One pull request for the four parts: each is small, and they touch the same files.
+
+## Steps
+
+- [x] 1: code, `TransportCookieTests`, PRD, architecture map, CHANGELOG
+- [x] 2: code, tests in `OutboundEndpointGuardTests`, `OutOfBandTests` and `HostlessAddressTests`, PRD, architecture map, CHANGELOG
+- [x] 3: `PickupV4*` tests and the drain test of `WebSocketTransportBehaviorTests`
+- [x] 4: `docs/codebase-architecture.md`, `HttpResiliencePipelineFactory`
+- [x] Mutations: each part's change taken out turns its tests red
+- [ ] Merge `main` once #153 and #156 are in
+- [ ] Full gate (Release build with warnings as errors, all tests, pack)
+- [ ] Pull request, CI, external review
+
+## Review
+
+To be filled in after the gate.
