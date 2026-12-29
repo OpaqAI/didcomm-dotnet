@@ -320,11 +320,11 @@ app.MapDidCommWebSocket("/ws/didcomm",  async (unpacked, ct) => { /* host dispat
 Every sample builds and runs in CI via an in-process smoke test, and the FR-DX-01 coverage gate
 (`tests/DidComm.InteropTests/DxCoverage/`) fails the build if a public member of the shipped
 packages is not demonstrated. The gate measures **execution, not mention**: it instruments the
-nine shipped assemblies and re-runs all eleven samples plus the 34 cookbook sections in-process,
+nine shipped assemblies and re-runs all eleven samples plus the 35 cookbook sections in-process,
 then intersects real execution hits with the public surface. **Every public member that has executable
 code is proven to execute**; the others (enums, const holders, static readonly fields) have none and
 are itemized in the test output. The execution gate has no allowlist entries.
-A cheaper metadata-reference gate runs alongside it as a first check and carries 19 justified
+A cheaper metadata-reference gate runs alongside it as a first check and carries 18 justified
 entries for members no sample can reference honestly (const holders, and constructors of results
 only the library produces). A companion test fails if a packable `src/` project is missing from the
 gate's assembly list.
@@ -391,7 +391,7 @@ didcomm-dotnet/
 ├── samples/
 │   ├── _shared/                                   # Narrator + PeerIdentityFactory (did:peer:2 via NetDid)
 │   ├── 01-Quickstart/                             # the README quickstart, compiled and CI-verified
-│   ├── 02-Cookbook/                               # one narrated section per PRD §14.2 API task (A–HH)
+│   ├── 02-Cookbook/                               # one narrated section per PRD §14.2 API task (A–II)
 │   └── 03…11                                      # the §14.3 sample applications (see the Samples table)
 ├── tools/
 │   ├── FixtureGen/                                # emits the published `source: didcomm-dotnet` vectors (FR-IX-06)

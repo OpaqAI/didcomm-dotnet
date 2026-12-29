@@ -18,46 +18,59 @@ All notable changes to didcomm-dotnet are documented here. Format follows
 
 **What to do when you upgrade from 1.5.1**
 
+Steps 1 to 3 are for everyone. Each of the others starts with the case it is for.
+
 1. **Move every `DidComm.*` package to 2.0.0 together.** Packages that call each other's internals now
    require each other at exactly the same version, so mixing 2.0.0 with a later version gives `NU1608`
    or `NU1107` at restore. A 1.5.x package left behind restores without a warning, and can fail at run
    time. ([details][2.0-pins])
-2. **Raise the dependencies you reference yourself** to at least NetDid 5.0.0, NetCrypto 2.0.0,
-   DataProofsDotnet 3.0.0, Microsoft.Extensions 10.0.16 and Polly 8.9.1. A lower direct reference
+2. **Raise the dependencies you reference yourself** to at least NetDid 5.0.0, NetCid 1.7.0, NetCrypto
+   2.0.0, DataProofsDotnet 3.0.0, Microsoft.Extensions 10.0.16 and Polly 8.9.1. A lower direct reference
    fails restore with `NU1605`. ([details][2.0-dependencies])
-3. **If you use `DidComm.Adapters.NetDid`, change the key store you pass in.** This is the breaking API
+3. **Run on .NET 10.0.16 or later, or 11.0.1 or later on .NET 11.** In earlier runtimes, crafted JSON
+   can make `System.Text.Json` use excessive CPU, and only a runtime update fixes that.
+   ([details][2.0-restore])
+4. **If you use `DidComm.Adapters.NetDid`, change the key store you pass in.** This is the breaking API
    change: `NetDidKeyStoreSecretsResolver` takes NetCrypto's `ICapableKeyStore`, because NetCrypto
    2.0.0 removed `IKeyStore`. ([details][2.0-dependencies])
-4. **If your host reaches other agents through a proxy, set `TrustedProxy`** on both the HTTP and the
+5. **If you send over HTTP, check your `catch` clauses.** A send that gets no answer now throws
+   `TransportException`, with the original exception as its `InnerException` and no `HttpStatusCode`. It
+   used to throw the original itself: `HttpRequestException`, Polly's `BrokenCircuitException` or
+   `TimeoutRejectedException`, or `TaskCanceledException` when `HttpClient.Timeout` ran out. A `catch` for
+   one of those still compiles but no longer matches. Your own cancellation is still an
+   `OperationCanceledException`. If you retry on `TransportException`, wait between tries: an open circuit
+   breaker now throws it too, at once. ([details][2.0-send-failures])
+6. **If your host reaches other agents through a proxy, set `TrustedProxy`** on both the HTTP and the
    WebSocket transport. They now connect directly and ignore `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`
    and the system's proxy settings, so until you name the proxy, sends fail or go around it. The proxy
    must refuse internal destinations itself, because the library can't see where a connection goes
    after it. ([details][2.0-proxy])
-5. **If you set `AllowSameSocketReplies`, the sender must now ask for replies on its connection.** The
+7. **If you need cookies over HTTP, turn them on again,** for example for a load balancer's sticky
+   sessions. The HTTP and WebSocket transports no longer keep or send any. After `UseHttpTransport`, add
+   `services.AddHttpClient("didcomm").UseSocketsHttpHandler((handler, _) => handler.UseCookies = true);`
+   ([details][2.0-cookies])
+8. **If you set `AllowSameSocketReplies`, the sender must now ask for replies on its connection.** The
    first message on the connection must be authcrypted and carry `return_route: all` and a current
    `created_time`. (`SendOptions.ReturnRoute`, new in 2.0.0, sets both headers.) Otherwise your handler
    still runs, but its reply is not sent. ([details][2.0-return-route])
-6. **If you wrote your own `IThreadStateStore`, compare ids ignoring letter case,** as the spec
+9. **If you wrote your own `IThreadStateStore`, compare ids ignoring letter case,** as the spec
    requires and the library now does. Otherwise a peer that changes the letter case of an id starts a
    new thread. ([details][2.0-id-case])
-7. **If you decrypt a forward and then pass it as plaintext to `ForwardProcessor.ProcessAsync(string)`,
-   pass the `UnpackResult` instead.** The string overload now refuses a forward that is not encrypted
-   to a key you hold, with a `ConsistencyException`. ([details][2.0-forward])
-8. *To be completed when #132 merges: what to change if you catch the exceptions of a failed send.*
-9. **Run on .NET 10.0.16 or later, or 11.0.1 or later on .NET 11.** In earlier runtimes, crafted JSON
-   can make `System.Text.Json` use excessive CPU, and only a runtime update fixes that.
-   ([details][2.0-restore])
+10. **If you decrypt a forward and then pass it as plaintext to `ForwardProcessor.ProcessAsync(string)`,
+    pass the `UnpackResult` instead.** The string overload now refuses a forward that is not encrypted
+    to a key you hold, with a `ConsistencyException`. ([details][2.0-forward])
 
 **What else behaves differently**
 
-If you only pack and unpack messages, only the points on refused input and on `UnpackAsync` concern you.
+If you only pack and unpack messages, only the first two points concern you.
 
 - **More input is refused:** a message whose `id`, `thid` or `pthid` is longer than 512 characters, both
   when you pack it and when you unpack it ([details][2.0-id-length]); a P-256, P-384, P-521 or secp256k1
   key in a JWK without its leading zero bytes, and a did:key or did:peer that is not in its standard form
   ([details][2.0-dependencies]); an HTTP request or a STOMP frame whose content type is not the one of
-  the envelope in it, with `415` over HTTP ([details, in the entry on direct push][2.0-endpoints]); and,
-  in `ForwardProcessor`, a forward whose attachment is not a DIDComm message ([details][2.0-frames]).
+  the envelope in it, with `415` over HTTP ([details, in the entry on direct push][2.0-endpoints]); in
+  `ForwardProcessor`, a forward whose attachment is not a DIDComm message ([details][2.0-frames]); and an
+  `http(s)` or `ws(s)` address without a host ([details][2.0-no-host]).
 
   **The rule on leading zero bytes affects you if a peer runs didcomm-python 0.3.2 and writes to a
   P-256, P-384 or P-521 key of yours.** That library leaves out such bytes, which RFC 7518 requires, in a
@@ -65,43 +78,48 @@ If you only pack and unpack messages, only the points on refused input and on `U
   a `CryptoException`. That happens to about 3 messages in 4 with P-521, and to fewer than 1 in 100 with
   P-256 or P-384. X25519 is not affected, so give the DIDs that Python peers write to only X25519 keys in
   `keyAgreement`. To send you authcrypt, those peers then need an X25519 key of their own.
-- **A WebSocket peer has 60 seconds to deliver each message,** and a new connection has 60 seconds for
-  its first one. After that it is closed with status 1008. A connection that has delivered a message
-  may then stay idle. `MessageReceiveTimeout` changes the limit. ([details][2.0-receive-limit])
+- **`UnpackAsync` throws `OperationCanceledException` only when you cancel it.** If a timeout inside
+  your key store or DID resolver makes the unpack fail, you now get a `DidCommException` with the timeout
+  as its inner exception. ([details][2.0-unpack])
 - **The endpoints that call your registered handlers** (`MapDidCommEndpoint(pattern)` and
   `MapDidCommWebSocket(pattern)`) drop two kinds of authcrypted message if they have no current
   `created_time` or are a repeat: those with `return_route: all` or `thread`, and those of Coordinate
   Mediation and Message Pickup. `DidCommClient.SendAsync` adds the time itself in 2.0.0. Over HTTP, a
   message with `return_route: all` can be answered `200` with your handler's reply as the body, instead
   of `202`. ([details][2.0-return-route])
+- **A WebSocket peer has 60 seconds to deliver each message,** and a new connection has 60 seconds for
+  its first one. After that it is closed with status 1008. A connection that has delivered a message
+  may then stay idle. `MessageReceiveTimeout` changes the limit. ([details][2.0-receive-limit])
 - **A message inside a forward addressed to you is read.** Some mediators wrap a message once more, for
   its recipient. Your endpoint used to answer such a forward `202` and never read the message inside; it
   now passes that message to your code. ([details, in the entry on direct push][2.0-endpoints])
-- **WebSocket messages go out as text frames,** not binary ones; STOMP frames stay binary. 1.5.x peers
-  accept both. ([details][2.0-frames])
 - **Trust Ping and Discover Features answer in the thread that the request names** with `thid`. They
   used to answer on the request's `id`. ([details][2.0-threads])
-- **`UnpackAsync` throws `OperationCanceledException` only when you cancel it.** If a timeout inside
-  your key store or DID resolver makes the unpack fail, you now get a `DidCommException` with the timeout
-  as its inner exception. ([details][2.0-unpack])
-- **Disposing the WebSocket transport can take up to `WebSocketTransportOptions.SendTimeout`** (30
-  seconds by default), because it waits for its peers to answer the close.
-  ([details, in the entry on Message Pickup 4.0][2.0-dispose])
-- *To be completed when #131 merges: the circuit breaker of the HTTP transport.*
+- **WebSocket messages go out as text frames,** not binary ones; STOMP frames stay binary. 1.5.x peers
+  accept both. ([details][2.0-frames])
+- **Each endpoint address has its own circuit breaker in the HTTP transport,** instead of one for all
+  destinations, so a peer that keeps failing no longer blocks your other sends. The defaults are the same
+  but count per address: when at least 5 attempts at an address within 30 seconds, retries included, have
+  all failed, its breaker opens for 30 seconds. If your network or your proxy is down, each address uses
+  up its own retries first, so sends take longer to fail. ([details][2.0-breaker])
 - **A refused destination fails at once.** If the check that keeps sends away from private addresses
   refuses an address as the connection opens, or the proxy you name in `TrustedProxy` refuses the
   destination (`403` or `407`, for example), the send fails on the first attempt. The HTTP transport used
-  to retry it, and a few such sends could open its circuit breaker and block your other sends. A SOCKS
-  proxy's refusal is still retried. ([details][2.0-refusal])
+  to retry it, and counted it towards its circuit breaker. A SOCKS proxy's refusal is still retried.
+  ([details][2.0-refusal])
+- **Disposing the WebSocket transport can take up to `WebSocketTransportOptions.SendTimeout`** (30
+  seconds by default), because it waits for its peers to answer the close.
+  ([details, in the entry on Message Pickup 4.0][2.0-dispose])
 
 **Security.** 1.5.1 brings in `Microsoft.Bcl.Cryptography` 10.0.2, which
 [GHSA-jhxf-6qff-p2jg](https://github.com/advisories/GHSA-jhxf-6qff-p2jg) flags. 2.0.0 brings in 10.0.16;
-the .NET runtime needs its own update (step 9) ([details][2.0-restore]). The direct connections, the
-WebSocket time limit and the 512-character limit above are security hardening. The check that keeps
-sends away from private addresses also refuses two more IPv6 forms, and the receive endpoints no longer
-log a rejected message's exception text ([details][2.0-fixes]). If anyone can reach your endpoint, set
-the server limits in [SECURITY.md, "Public endpoints"](SECURITY.md#public-endpoints). Only 2.0.x gets
-security fixes from now on.
+the .NET runtime needs its own update (step 3) ([details][2.0-restore]). The direct connections, the
+transports without cookies, the refusal of an address without a host, the WebSocket time limit and the
+512-character limit above are security hardening. The check that keeps sends away from private addresses
+also refuses two more IPv6 forms, and the receive endpoints no longer log a rejected message's exception
+text ([details][2.0-fixes]). If anyone can reach your endpoint, set the server limits in
+[SECURITY.md, "Public endpoints"](SECURITY.md#public-endpoints). Only 2.0.x gets security fixes from now
+on.
 
 The entries below are in the order the work landed, newest first. Where two of them disagree, the one
 nearer the top describes what ships.
@@ -120,6 +138,10 @@ nearer the top describes what ships.
 [2.0-threads]: #fixed--trust-ping-and-discover-features-replies-stay-in-the-thread-the-request-declares-138-epic-88
 [2.0-unpack]: #fixed--unpack-failures-that-escaped-as-raw-exceptions-or-told-a-key-holder-from-a-stranger-146
 [2.0-dispose]: #added--message-pickup-40-in-both-roles-the-mailbox-refuses-messages-that-are-not-encrypted-a-live-push-that-comes-back-unconfirmed-is-not-pushed-again-fr-pick-12-100-epic-88
+[2.0-send-failures]: #changed-a-failed-http-send-is-always-a-transportexception-132
+[2.0-breaker]: #fixed--one-failing-peer-no-longer-blocks-http-sends-to-every-other-destination-131
+[2.0-cookies]: #changed--transports-the-http-and-websocket-transports-keep-no-cookies-security-hardening-tracked-privately-epic-88
+[2.0-no-host]: #changed--an-https-or-wss-address-without-a-host-is-refused-security-hardening-epic-88
 [2.0-refusal]: #fixed--transports-a-refused-destination-is-tried-once-and-does-not-trip-the-circuit-breaker-129
 [2.0-fixes]: #fixed--found-by-the-95-qa-and-adversarial-passes-present-before-95-95
 
