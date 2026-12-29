@@ -38,8 +38,8 @@ Steps 1 to 3 are for everyone. Each of the others starts with the case it is for
    used to throw the original itself: `HttpRequestException`, Polly's `BrokenCircuitException` or
    `TimeoutRejectedException`, or `TaskCanceledException` when `HttpClient.Timeout` ran out. A `catch` for
    one of those still compiles but no longer matches. Your own cancellation is still an
-   `OperationCanceledException`. If you retry on `TransportException`, wait between tries: an open circuit
-   breaker now throws it too, at once. ([details][2.0-send-failures])
+   `OperationCanceledException`. If you retry on `TransportException`, wait between tries: it now also
+   comes from an open circuit breaker, which the second list explains. ([details][2.0-send-failures])
 6. **If your host reaches other agents through a proxy, set `TrustedProxy`** on both the HTTP and the
    WebSocket transport. They now connect directly and ignore `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`
    and the system's proxy settings, so until you name the proxy, sends fail or go around it. The proxy
@@ -100,8 +100,9 @@ If you only pack and unpack messages, only the first two points concern you.
 - **Each endpoint address has its own circuit breaker in the HTTP transport,** instead of one for all
   destinations, so a peer that keeps failing no longer blocks your other sends. The defaults are the same
   but count per address: when at least 5 attempts at an address within 30 seconds, retries included, have
-  all failed, its breaker opens for 30 seconds. If your network or your proxy is down, each address uses
-  up its own retries first, so sends take longer to fail. ([details][2.0-breaker])
+  all failed, its breaker opens, and sends to it fail at once for the next 30 seconds. If your network or
+  your proxy is down, each address uses up its own retries first, so sends take longer to fail.
+  ([details][2.0-breaker])
 - **A refused destination fails at once.** If the check that keeps sends away from private addresses
   refuses an address as the connection opens, or the proxy you name in `TrustedProxy` refuses the
   destination (`403` or `407`, for example), the send fails on the first attempt. The HTTP transport used
