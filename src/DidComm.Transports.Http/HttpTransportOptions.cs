@@ -26,10 +26,52 @@ public sealed class HttpTransportOptions
     /// <summary>Base delay for exponential backoff between retries. Defaults to 1 s; jittered ±50 % at runtime.</summary>
     public TimeSpan RetryBaseDelay { get; set; } = TimeSpan.FromSeconds(1);
 
-    /// <summary>Number of consecutive failures before the circuit opens. Defaults to 5. Values below 2 are clamped up to 2 (Polly's minimum throughput floor).</summary>
+    /// <summary>
+    /// When the circuit breaker of a destination opens: once at least this many attempts at it,
+    /// retries included, were made within <see cref="CircuitBreakerOpenDuration"/> and all of them
+    /// failed. Defaults to 5. Values below 2 count as 2.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A destination is an endpoint address: scheme, host, port, path and query. Each has its own
+    /// breaker, so a failing one stops only the sends to itself; another address on the same server
+    /// is not affected. Everyone who uses exactly the same address shares its breaker. An international
+    /// host name and its <c>xn--</c> form are two destinations: a proxy's bypass list can send one of
+    /// them direct and not the other. A followed 307 redirect counts at the address it points to.
+    /// </para>
+    /// <para>
+    /// A connection that cannot be made or breaks, no answer within <see cref="RequestTimeout"/>, a
+    /// 408 and a 5xx are failures. Every other outcome counts as a success, a refused destination (see
+    /// <see cref="MaxRetryAttempts"/>) and a send its caller cancelled included, and one success within
+    /// that time keeps the breaker closed.
+    /// </para>
+    /// <para>
+    /// Slow timeouts one after another do not add up: by default a timeout takes all of that time, so
+    /// the breaker of a server that never answers opens only when several sends to it overlap.
+    /// </para>
+    /// </remarks>
     public int CircuitBreakerFailureThreshold { get; set; } = 5;
 
-    /// <summary>How long the circuit stays open after tripping. Defaults to 30 s.</summary>
+    /// <summary>
+    /// How long sends to a destination fail at once, without an attempt, after its circuit breaker
+    /// opened. Then one new attempt is let through, and other sends still fail at once until the
+    /// breaker is decided: a success closes it, and it counts from zero again; a failure keeps it open
+    /// for the same time again. This is also the window in which
+    /// <see cref="CircuitBreakerFailureThreshold"/> counts attempts. Defaults to 30 s.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The new attempt decides, unless an attempt that was already in flight when the breaker opened
+    /// ends while the new one is running: then the old one decides. So a late success can close the
+    /// breaker early, and a late failure can keep it open although the new attempt succeeds.
+    /// </para>
+    /// <para>
+    /// The transport remembers at most 256 destinations. The least recently used is forgotten first,
+    /// and its breaker then starts closed again. A destination whose path and query are longer than
+    /// 2,048 characters is not remembered: it has no breaker, and every send to it makes all its
+    /// attempts.
+    /// </para>
+    /// </remarks>
     public TimeSpan CircuitBreakerOpenDuration { get; set; } = TimeSpan.FromSeconds(30);
 
     /// <summary>
