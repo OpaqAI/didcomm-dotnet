@@ -558,24 +558,27 @@ mediator service section.
    `OutboundEndpointGuard.ConnectAsync` on every connection, pinning it to a vetted address. See
    "Outbound connections and the trusted proxy" below. A send that fails is a `TransportException`
    over both (#132). When no HTTP answer came (the circuit breaker is open, no answer came in time,
-   the connection failed, a handler of the host or its factory threw), `HttpDidCommTransport` wraps
-   the exception: no `HttpStatusCode`, a fixed message that names no endpoint, the original
-   exception inside, and one Debug line with the original's type. The wrap (`FailureForCaller`) sits
-   outside the resilience pipeline, so what is retried and counted by the breaker is decided on the
-   original.
-   No rule there goes by the exception's type alone, because a host's handler can throw any type, a
-   `TransportException` with a status of its own included: that one is wrapped like the rest. Three
-   things are told apart, each by a mark or a state. The guard's refusal at connect time carries the
-   guard's own mark (`RefusedAtConnect`) and is handed on as it is; it is looked for only directly
-   inside an `HttpRequestException`, because an open breaker carries its last failure, which can be
-   about another host. An `ObjectDisposedException` leaves as it is only when the container the
-   transport came from is disposed, which the transport asks the container itself. (A handler that is
+   the guard refused the address as the connection opened, the connection failed, a handler of the
+   host or its factory threw), `HttpDidCommTransport` wraps the exception: no `HttpStatusCode`, the
+   scheme of the hop, a fixed message that names no endpoint, the original exception inside, and one
+   Debug line with the original's type. The wrap (`FailureForCaller`) sits outside the resilience
+   pipeline, so what is retried and counted by the breaker is decided on the original.
+   Nothing that comes out of the client factory or the pipeline is handed on or thrown again. A
+   host's handler can throw any type there, a `TransportException` with a status of its own included,
+   and it can make requests of its own, so not even the guard's own refusal says which request it is
+   about: it is inside, like the rest. (The mark `RefusedAtConnect` is for the retry rule only.) Two
+   states decide the type instead. When the container the transport came from is disposed, which the
+   transport asks the container itself, an `ObjectDisposedException` gives a new
+   `ObjectDisposedException`. (A handler that is
    already built goes on serving after that, until `IHttpClientFactory` has to build it again.) Where
    the container is not known, as in a transport built by hand, a disposed object is a failed send: a
    loop that retries is not ended by a fault that passes. And the caller's token, asked first: when it
    is cancelled, a failure before the answer, while a returned body is read, or while the returned
    message is unpacked is an `OperationCanceledException` whatever type it had, and so is a body that
-   ends early or goes over the limit. An answer that is already read still counts. Over WebSocket the
+   ends early or goes over the limit. An answer that is already read still counts: disposing the
+   response (`ResponseCleanup`) or closing its body never replaces it, because the content can be the
+   host's own and throw. Nor does a logging provider that throws: the transports guard their lines, and
+   the facade logs through `QuietLogger`. Over WebSocket the
    same holds from the first attempt on; what is refused before it (the guard's check, for one) keeps
    its own type, and an `ObjectDisposedException` leaves as it is only when the transport is disposed.
 8. The facade surfaces it as `SendResult`; for a return-route send over HTTP it first turns the

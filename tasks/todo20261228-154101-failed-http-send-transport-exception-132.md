@@ -1,6 +1,6 @@
 # #132: a failed HTTP send reaches callers as TransportException
 
-Status: **first external review answered; waiting for the next.** Owner decision on 2026-12-28, quoted literally: "plan for #132 approved, cover
+Status: **second external review answered; waiting for the next.** Owner decision on 2026-12-28, quoted literally: "plan for #132 approved, cover
 every failed HTTP send". The scope is the owner's decision (option 1 at the end of this file). Everything
 else here is ours, approved by the owner with the plan.
 Branch `fix/open-breaker-transport-exception-132`, from `main` at `f2cb596`. Part of #88 (2.0.0).
@@ -48,8 +48,9 @@ retries open the breaker: it made two POSTs and still ended in `BrokenCircuitExc
 
 The last row is a second gap in the same contract, found while reproducing. No open issue covers it.
 
-Two rows are no longer true after the first review: "Anything already a `TransportException`" and
-`ObjectDisposedException`. See "After the first review" below.
+Three rows are no longer true after the reviews: the outbound guard's refusal at connect, "Anything already a
+`TransportException`" and `ObjectDisposedException`. See "After the first review" and "After the second review"
+below.
 
 ## Design
 
@@ -366,3 +367,38 @@ CHANGELOG entries, both parts of FR-TRN-08 and both lessons are kept.
 - Broken once each on the merged code: the mapping takes any inner `TransportException` for the refusal; it wraps
   the marked one too; it copies an inner status; the guard leaves out the mark, for a private address and for a
   name the lookup cannot take; the retry ignores the mark. Each made at least one test fail.
+
+## After the second review (2026-12-28, on `0afef25`)
+
+The four fixes of the first round were confirmed. Four new findings, each reproduced by a test that failed on
+the reviewed code before anything was changed. Two are regressions of this PR, two were on `main` before.
+
+- [x] **Finding 1** (a regression): the guard's refusal of *another* request (a handler's token request through the
+      same client) was handed to the caller as this send's own, and handing one object on for every send made
+      its stack trace grow. It is the second break of "which exceptions pass through as they are".
+      **The coordinator's call: remove the passing through**, instead of a third way to recognise our own
+      exception. Whatever comes out of the client factory and the pipeline is now inside a new exception of ours.
+      This changes a row of the plan the owner approved: a refusal at connect time is inside the
+      `TransportException`, below .NET's `HttpRequestException`, and no longer the exception itself. Nothing needed the
+      direct form: the direct push and the clients read the type and the status, both unchanged; sample 04
+      prints the innermost message; and the scheme, which the refusal did not have, is now set.
+      Ours: with the container disposed, the caller still gets an `ObjectDisposedException`, a new one with the
+      original inside. A loop that catches `TransportException` would otherwise never end there.
+- [x] **Finding 2** (a regression): a logging provider that throws at the facade's "Send failed" line replaced the
+      failure. `DidCommClient` now logs through one wrapper that swallows it (`QuietLogger`), so its other
+      lines are covered too: a failed pack, a failed unpack and a dropped returned message each had the same
+      defect. The existing helpers (`SafeLog`, `MediatorLog`) are in packages Core cannot reference. The other
+      lines on these paths (both transports, the mediator's push, the clients, the receiving host) were guarded
+      already.
+- [x] **Finding 3** (on `main` too): what the response's content throws while it is disposed replaced the answer.
+      `ResponseCleanup.DisposeQuietly` never throws; #131 uses the same file. The sweep found the same for the
+      stream of a returned body: one that was read in full was discarded when closing it failed.
+- [x] **Finding 4** (on `main` too): the length of a returned body is now asked inside the guarded read.
+
+**Tests that changed:** six that looked for exactly one `TransportException` in the chain of a refusal, or for any
+one, now look at the innermost exception. The test that pinned the direct form now pins the wrapped one, for the
+endpoint and for the target of a 307.
+
+**Left as it is:** .NET's own log lines of the `"didcomm"` client are written inside the pipeline. A provider that throws
+there ends the send as a failure, with a `202` already received. That is `HttpClient`'s doing; a host can take those
+loggers off with `RemoveAllLoggers()`.

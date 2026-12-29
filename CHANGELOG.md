@@ -14,15 +14,17 @@ underneath: Polly's `BrokenCircuitException` or `TimeoutRejectedException`, `Htt
 that exception as `InnerException` and no `HttpStatusCode`. Code that catches one of those types around a
 send still compiles but no longer matches: catch `TransportException` and look at `InnerException`. Your
 own cancellation is still an `OperationCanceledException`, and a send that needs the service container
-after it is disposed is still an `ObjectDisposedException`.
+after it is disposed is still an `ObjectDisposedException` (a new one, with the original inside).
 
 **If you retry on `TransportException`:** an open breaker fails at once, so a loop without a delay of its
 own spins until the breaker closes. Wait between tries; `RetryAfter` on the `BrokenCircuitException` inside,
 when it is set, says how long. And a failure without a status does not mean the message was not delivered: the endpoint may
 have received it before the time ran out or the connection dropped, so send it again with the same `id`.
 
-- **The outbound guard's refusal of a connection** is the guard's own `TransportException`, as it already
-  was through a `TrustedProxy`. It used to be inside an `HttpRequestException`.
+- **The outbound guard's refusal of a connection** is inside too: a `TransportException` with the
+  `HttpRequestException` inside, and in that the guard's own `TransportException`, whose message names the
+  refused host and port. What the guard refuses before anything is sent (the
+  facade's check of a resolved address, and every check through a `TrustedProxy`) is still thrown as it is.
 - **A `307` whose relative `Location` gives no usable URI** (`//host:99999/`, for example) is a
   `TransportException` with status 307. It used to be a `UriFormatException`.
 - **A handler factory that throws.** `IHttpClientFactory` builds the `"didcomm"` client's handler again
@@ -33,6 +35,13 @@ have received it before the time ran out or the connection dropped, so send it a
   endpoint's answer: the mediator's direct push took a 401 that a host's handler had thrown about its own
   token server for the recipient's endpoint refusing the message. `HttpStatusCode` is now only ever what
   the endpoint answered.
+- **The endpoint's answer stands.** What your own response content throws while the transport disposes it no
+  longer replaces a `202`, a `401` or your cancellation. After a `202` that was a failed send, so a message
+  the mediator had pushed directly stayed in the mailbox and could be fetched again. A returned body
+  that was read in full is also kept when closing its stream fails, and one whose length cannot be read is an
+  unreadable body, as when the read itself fails.
+- **A logging provider that throws** no longer changes what `DidCommClient` does. The exception of its
+  "Send failed with ..." line replaced the failure, so a loop that catches `TransportException` ended.
 - **Your cancellation wins in more places.** A send you cancel while the body of a return-route answer is
   read is an `OperationCanceledException` also when the stream reports it as another type, or as the end of
   the body. It could come back as accepted, with its response discarded or cut short. The same holds for a

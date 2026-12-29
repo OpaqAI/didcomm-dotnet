@@ -1753,3 +1753,13 @@ Format per entry:
   give the same result, the rule goes by the type: ask the state, or have the place that decides leave a
   mark. When the state can't be asked, choose the side on which the caller can go on, and say so in the
   docs. See [[L-077]], [[L-100]].
+- **And in the second review of the same PR, one step further: an exception that is truly ours can still be about
+  something else.** I had replaced the type by the guard's mark, and handed the marked refusal on to the caller.
+  A host's handler had asked its token service through the same client, and the guard had refused that address. The
+  mark was genuine and the POST had never gone out. Handing a caught object on also made its stack trace grow with
+  every send, because the client factory keeps a failed build's exception and throws it again. The answer was
+  not a third way to recognise "ours" but to stop handing anything on: always a new exception, with the original
+  inside. When a rule about what may pass breaks twice, take the passing away.
+- **The same review: host code runs after the answer too.** Disposing a response, asking a content for its length and
+  writing a log line about a failure each threw, and each replaced a `202` or the failure itself. Go through
+  everything that runs after the outcome is known and ask what it throws. See [[L-077]].
