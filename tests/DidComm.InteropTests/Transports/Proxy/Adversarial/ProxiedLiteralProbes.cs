@@ -113,7 +113,7 @@ public sealed class ProxiedLiteralProbes(ITestOutputHelper output)
         var thrown = await Http.SendExpectingFailureAsync(transport, $"http://localhost:{proxy.Port}/squid-internal-mgr/menu");
         output.WriteLine(Http.Describe(thrown));
 
-        Http.Chain(thrown).OfType<TransportException>().Should().NotBeEmpty("the connect-time guard refuses the bypassed destination ({0})", Http.Describe(thrown));
+        Http.Chain(thrown).Last().Should().BeOfType<TransportException>("the connect-time guard refuses the bypassed destination ({0})", Http.Describe(thrown));
         Http.Describe(thrown).Should().Contain("private or reserved");
         proxy.Accepted.Should().Be(0, "a bypassed destination is a direct connection, and the guard refuses loopback (it recorded: [{0}])", string.Join("; ", proxy.Requests));
     }

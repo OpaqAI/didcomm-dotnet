@@ -55,7 +55,7 @@ public sealed class HttpTransportProcessProxyTests
         standIn.Accepted.Should().Be(0,
             "the {0} process proxy must not carry the send (it recorded: [{1}]); failure was: {2}",
             source, string.Join("; ", standIn.Requests), HttpTransportHarness.Describe(thrown));
-        HttpTransportHarness.Chain(thrown).OfType<TransportException>().Should().ContainSingle()
+        HttpTransportHarness.Chain(thrown).Last().Should().BeOfType<TransportException>()
             .Which.Message.Should().Contain("private or reserved", "the connect-time guard refused 10.0.0.1 itself");
     }
 }

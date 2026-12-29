@@ -4,6 +4,7 @@ using AwesomeAssertions;
 using DidComm.Exceptions;
 using DidComm.Extensions.DependencyInjection;
 using DidComm.Facade;
+using DidComm.InteropTests.Transports;
 using DidComm.InteropTests.Transports.Proxy;
 using DidComm.Mediator;
 using DidComm.Mediator.Pipeline;
@@ -173,6 +174,49 @@ public sealed class DirectPushEndpointsQaTests
         world.Mediator.PushOutcome(PushOutcomes.Failed).Should().Be(thrown ? 1 : 3);
         world.Mediator.Logs.Records.Any(r => r.Text.StartsWith("Direct pushes to a recipient paused for", StringComparison.Ordinal)).Should().Be(thrown);
         (await world.Mediator.FetchAsync(bob)).Should().HaveCount(3, "every message waits for pickup");
+    }
+
+    // The endpoint has the message and said so. Cleaning up its answer runs the host's own content, and
+    // what that throws must not leave the message in the mailbox to be delivered a second time.
+    [Theory]
+    [InlineData(nameof(IOException))]
+    [InlineData(nameof(TransportException))] // with a 401 on it, which would read as the endpoint's refusal
+    public async Task A_202_removes_the_message_when_disposing_the_answer_throws(string fault)
+    {
+        var network = new MediatorNetwork();
+        await using var site = await ScriptedSite.StartAsync(network, Site);
+        site.Respond = Script;
+        var cleanup = new HttpTransportAnswerStandsTests.BadCleanup(fault);
+        await using var world = await DirectPushWorld.StartAsync(o => o.PostConfigureServices = s =>
+            s.AddHttpClient(HttpDidCommTransport.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => new BadCleanupHandler(network.CreateHandler(), Site, cleanup)), network: network);
+        var (bob, b, _) = await world.EnrolAsync("bob");
+        world.Endpoints.Set(bob.Did, site.At("/status/202"));
+        var alice = await world.Mediator.NewSenderAsync();
+
+        await Qa.SendNoteAsync(world.Mediator, alice, b);
+        await MediatorTestServer.WaitUntilAsync(() => world.Mediator.PushOutcome(PushOutcomes.PushedDirect) + world.Mediator.PushOutcome(PushOutcomes.Failed) >= 1, "the push ended");
+        await world.Mediator.PushesIdleAsync();
+
+        site.Posts.Should().Be(1);
+        cleanup.Disposals.Should().Be(1, "precondition: the cleanup ran and threw");
+        world.Mediator.PushOutcome(PushOutcomes.PushedDirect).Should().Be(1);
+        (await world.StoredAsync(bob.Did)).Should().Be(0);
+        (await world.Mediator.FetchAsync(bob)).Should().BeEmpty("the endpoint has the message already");
+        world.Mediator.Logs.Entries.Should().NotContain(l => l.Contains("the endpoint answered", StringComparison.Ordinal));
+    }
+
+    /// <summary>A host's own primary handler: gives the answers of one endpoint host a content of its own.</summary>
+    private sealed class BadCleanupHandler(HttpMessageHandler network, string host, HttpContent content) : HttpMessageHandler
+    {
+        private readonly HttpMessageInvoker _network = new(network);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var answer = await _network.SendAsync(request, cancellationToken);
+            if (request.RequestUri!.Host == host)
+                answer.Content = content;
+            return answer;
+        }
     }
 
     /// <summary>A host's own primary handler: does something before each request, then sends it.</summary>

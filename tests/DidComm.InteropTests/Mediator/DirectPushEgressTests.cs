@@ -294,7 +294,7 @@ public sealed class DirectPushEgressTests
         var caught = await Record.ExceptionAsync(() => host.PushAsync(endpoint));
 
         caught.Should().NotBeNull("the push fails: the redirect's target is refused at connect time");
-        DirectPushHost.Chain(caught!).OfType<TransportException>().Should().ContainSingle()
+        DirectPushHost.Chain(caught!).Last().Should().BeOfType<TransportException>()
             .Which.Message.Should().Contain("private or reserved");
         first.Posts.Should().Be(1, "the first hop was posted once, never retried");
         trap.Accepted.Should().Be(0, "no connection reached the guarded address");
@@ -514,7 +514,7 @@ public sealed class DirectPushProcessProxyTests
         // The push has finished, so no later connection can come: the count is final.
         standIn.Accepted.Should().Be(0, "the {0} process proxy must not carry the push (it recorded: [{1}])", source, string.Join("; ", standIn.Requests));
         caught.Should().NotBeNull();
-        DirectPushHost.Chain(caught!).OfType<TransportException>().Should().ContainSingle()
+        DirectPushHost.Chain(caught!).Last().Should().BeOfType<TransportException>()
             .Which.Message.Should().Contain("private or reserved", "the connect-time guard refused 10.0.0.1 itself");
         host.AssertNoWireValuesLogged([Endpoint, .. DirectPushHost.Messages(caught!)]);
     }

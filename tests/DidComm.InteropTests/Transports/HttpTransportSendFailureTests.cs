@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using AwesomeAssertions;
 using DidComm.Exceptions;
 using DidComm.Facade;
@@ -20,10 +21,10 @@ namespace DidComm.InteropTests.Transports;
 /// What a caller of <see cref="HttpDidCommTransport"/> gets when a send fails without an HTTP answer
 /// (#132, FR-TRN-08): one documented type, <see cref="TransportException"/>, with no
 /// <see cref="TransportException.HttpStatusCode"/> and the original exception inside, whether the
-/// circuit breaker is open, no answer came in time, the connection failed or the host's own handler
-/// threw. The outbound guard's refusal is the guard's own exception, told by the guard's mark; a
-/// disposed container is an <see cref="ObjectDisposedException"/>, told by asking the container; and the
-/// caller's cancellation is always an <see cref="OperationCanceledException"/>, told by the token.
+/// circuit breaker is open, no answer came in time, the outbound guard refused the address, the
+/// connection failed or the host's own handler threw. A disposed container is an
+/// <see cref="ObjectDisposedException"/>, told by asking the container; and the caller's cancellation is
+/// always an <see cref="OperationCanceledException"/>, told by the token.
 /// </summary>
 /// <remarks>
 /// The transport is built the way a host builds it (<c>UseHttpTransport</c>). Most cases replace the
@@ -151,7 +152,8 @@ public sealed class HttpTransportSendFailureTests
 
         var thrown = await SendExpectingFailureAsync(transport, Endpoint);
 
-        thrown.Should().BeOfType<ObjectDisposedException>("no handler was built, and none can be any more");
+        thrown.Should().BeOfType<ObjectDisposedException>("no handler was built, and none can be any more")
+            .Which.InnerException.Should().BeOfType<ObjectDisposedException>("the original says what was asked for");
         peer.Posts.Should().Be(0);
     }
 
@@ -218,28 +220,100 @@ public sealed class HttpTransportSendFailureTests
 
     // ----- the outbound guard's refusal ----------------------------------------------------------
 
-    [Fact]
-    public async Task The_guards_refusal_at_connect_time_is_the_guards_own_exception()
+    // The real handler and the default policy, which refuses loopback: at the endpoint, and at the
+    // address a 307 leads to. The refusal is inside, like whatever else ends a send without an answer.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_guards_refusal_at_connect_time_is_inside_the_failed_send(bool afterARedirect)
     {
+        var refused = $"http://127.0.0.1:{ClosedLoopbackPort()}/inbox";
         var logs = new HttpTransportResponseTests.ListLogger();
-        // The real handler and the default policy, which refuses loopback.
-        await using var sp = Build(more: s => s.AddSingleton<ILogger<HttpDidCommTransport>>(logs));
+        await using var sp = Build(more: s =>
+        {
+            s.AddSingleton<ILogger<HttpDidCommTransport>>(logs);
+            s.AddHttpClient(HttpDidCommTransport.HttpClientName).AddHttpMessageHandler(() => new Before((request, _) =>
+                request.RequestUri!.Scheme == "https" ? Redirect(refused) : null));
+        });
 
-        var thrown = await FailureAsync(sp, $"http://127.0.0.1:{ClosedLoopbackPort()}/inbox");
+        var thrown = await FailureAsync(sp, afterARedirect ? Endpoint : refused);
 
-        var refusal = thrown.Should().BeOfType<TransportException>(Describe(thrown)).Which;
+        var refusal = RefusalInside(thrown, "http");
         refusal.Message.Should().StartWith("Refusing to connect to '127.0.0.1:").And.Contain("private or reserved");
-        refusal.HttpStatusCode.Should().BeNull();
         refusal.StackTrace.Should().Contain(nameof(OutboundEndpointGuard), "the trace still says where the refusal was made");
-        Chain(thrown).Should().ContainSingle("the refusal is not wrapped a second time");
         logs.Entries.Should().ContainSingle()
-            .Which.Should().Be((LogLevel.Debug, "HttpDidCommTransport POST over http failed: TransportException"));
+            .Which.Should().Be((LogLevel.Debug, "HttpDidCommTransport POST over http failed: HttpRequestException"));
+    }
+
+    // The host's handler asks its token service through the same client first, and the guard refuses
+    // that address. The refusal is genuine, and it is not about this POST, which never went out.
+    [Fact]
+    public async Task A_refusal_of_a_request_the_handler_makes_first_is_not_reported_as_the_sends_own()
+    {
+        var token = $"https://127.0.0.1:{ClosedLoopbackPort()}/token";
+        var posts = 0;
+        await using var sp = Build(more: s => s.AddHttpClient(HttpDidCommTransport.HttpClientName).AddHttpMessageHandler(() => new Before(async (_, next) =>
+        {
+            await next(new HttpRequestMessage(HttpMethod.Get, token));
+            posts++;
+            return new HttpResponseMessage(HttpStatusCode.Accepted);
+        })));
+
+        var thrown = await FailureAsync(sp);
+
+        RefusalInside(thrown, "https").Message.Should().StartWith("Refusing to connect to '127.0.0.1:");
+        thrown.Message.Should().StartWith("The HTTP send failed (").And.NotContain("127.0.0.1");
+        posts.Should().Be(0, "precondition: the token request failed");
+    }
+
+    // The client factory keeps the exception of a handler factory that failed and throws the same one
+    // again until the handler's lifetime ends. Throwing an object again adds to its stack trace, so
+    // nothing of what is inside may be thrown by the transport itself.
+    [Fact]
+    public async Task One_failure_of_the_handler_factory_serves_many_sends_without_growing()
+    {
+        var builds = 0;
+        var settings = $"https://127.0.0.1:{ClosedLoopbackPort()}/settings";
+        await using var sp = Build(more: s => s.AddHttpClient(HttpDidCommTransport.HttpClientName).ConfigurePrimaryHttpMessageHandler(() =>
+        {
+            builds++;
+            var guard = new OutboundEndpointGuard(new OutboundEndpointPolicy());
+            using var client = new HttpClient(new SocketsHttpHandler
+            {
+                ConnectCallback = async (context, ct) => new NetworkStream(await guard.ConnectAsync(context.DnsEndPoint, ct), ownsSocket: true),
+            });
+            client.GetStringAsync(settings).GetAwaiter().GetResult();
+            return new SocketsHttpHandler();
+        }));
+
+        await FailureAsync(sp); // the send that ran the factory has the factory's own frames in its trace
+        var second = await FailureAsync(sp);
+        var refusal = RefusalInside(second, "https");
+        var lengths = Chain(second).Skip(1).Select(e => e.StackTrace!.Length).ToList();
+        Exception last = second;
+        for (var i = 0; i < 100; i++)
+            last = await FailureAsync(sp);
+
+        builds.Should().Be(1, "precondition: one failed build serves every send");
+        RefusalInside(last, "https").Should().BeSameAs(refusal, "precondition: the factory hands out the same object");
+        last.Should().NotBeSameAs(second, "the transport's own exception is a new one for every send");
+        Chain(last).Skip(1).Select(e => e.StackTrace!.Length).Should().Equal(lengths);
+    }
+
+    /// <summary>The guard's refusal inside the failed send: <see cref="TransportException"/>, <see cref="HttpRequestException"/>, the refusal.</summary>
+    private static TransportException RefusalInside(Exception thrown, string scheme)
+    {
+        var failure = thrown.Should().BeOfType<TransportException>(Describe(thrown)).Which;
+        failure.HttpStatusCode.Should().BeNull("the endpoint did not answer");
+        failure.Scheme.Should().Be(scheme, "that is the hop that failed");
+        return failure.InnerException.Should().BeOfType<HttpRequestException>()
+            .Which.InnerException.Should().BeOfType<TransportException>().Which;
     }
 
     // A host's handler may use this library for a side trip of its own (a token service, a relay) and
-    // report what that threw. It has the guard's shape, and nothing but the mark tells it apart.
+    // report what that threw, in the shape a refusal of the guard has.
     [Fact]
-    public async Task A_TransportException_of_a_handlers_own_is_not_taken_for_the_guards_refusal()
+    public async Task A_TransportException_of_a_handlers_own_is_inside_the_failed_send()
     {
         var fault = new HttpRequestException("handler failure", new TransportException("prior wss://other.example/private", httpStatusCode: null, scheme: "wss"));
         await using var sp = BuildWith(new Peer((_, _) => throw fault));
@@ -492,6 +566,13 @@ public sealed class HttpTransportSendFailureTests
             Interlocked.Increment(ref _posts);
             return respond(request, cancellationToken);
         }
+    }
+
+    /// <summary>A handler of the host in front of the real one: answers itself, or lets the request go on when it has no answer.</summary>
+    private sealed class Before(Func<HttpRequestMessage, Func<HttpRequestMessage, Task<HttpResponseMessage>>, Task<HttpResponseMessage>?> answer) : DelegatingHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => answer(request, r => base.SendAsync(r, cancellationToken)) ?? base.SendAsync(request, cancellationToken);
     }
 
     /// <summary>A client factory of a host that builds the transport without a container.</summary>

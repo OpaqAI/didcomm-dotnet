@@ -40,7 +40,7 @@ public sealed partial class DidCommClient
     private readonly JoseCryptoProvider _cryptoProvider;
     // Structured diagnostics (NFR-04). Defaults to NullLogger so every pre-existing construction
     // path keeps compiling and behaving identically; AddDidComm wires the host's logger in DI.
-    private readonly ILogger<DidCommClient> _logger;
+    private readonly ILogger _logger;
     // Resolves a kid to an opaque-or-extractable JWS signer / ECDH handle (FR-SEC-06). The opaque
     // path is selected when the registered ISecretsResolver also implements IOpaqueKeyResolver (or
     // one is registered separately), so non-extractable (HSM/KMS/keystore) keys never surface 'd'.
@@ -134,7 +134,8 @@ public sealed partial class DidCommClient
         _transportRouter = transportRouter;
         _options = options;
         _cryptoProvider = cryptoProvider;
-        _logger = logger ?? NullLogger<DidCommClient>.Instance;
+        // Quiet: a line about a failed send must not replace the failure when a logging provider throws.
+        _logger = logger is null ? NullLogger.Instance : new QuietLogger(logger);
         // Prefer an explicitly-registered IOpaqueKeyResolver; otherwise auto-detect when the secrets
         // resolver itself implements it (the common case — e.g. a keystore-backed resolver). Either
         // way the extractable path is preserved when no opaque capability is present (FR-SEC-06).

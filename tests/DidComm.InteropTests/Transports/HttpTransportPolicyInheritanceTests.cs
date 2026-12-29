@@ -53,9 +53,8 @@ public sealed class HttpTransportPolicyInheritanceTests
             new Uri("http://localhost:9/"), new byte[] { 1 }, "application/didcomm-encrypted+json");
 
         // The HTTP transport reports a connection failure as a TransportException with the
-        // HttpRequestException inside (the SSRF guard's refusal, when it fires, is the guard's own
-        // TransportException instead). Here the guard does NOT fire — the connect proceeds and is
-        // refused — so the chain must not mention SSRF.
+        // HttpRequestException inside (and in that the SSRF guard's refusal, when it fires). Here the
+        // guard does NOT fire — the connect proceeds and is refused — so the chain must not mention SSRF.
         var ex = (await ((Func<Task>)(() => transport.SendAsync(request, default)))
             .Should().ThrowAsync<TransportException>()).Which;
         ex.InnerException.Should().BeOfType<HttpRequestException>();

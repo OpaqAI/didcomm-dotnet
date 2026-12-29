@@ -336,11 +336,13 @@ public static class Program
                     }
                     catch (TransportException ex)
                     {
-                        // The same type as above: a send that fails is a TransportException, whatever stopped it.
+                        // The same type as above: a send that fails is a TransportException, whatever
+                        // stopped it. This one failed inside the HTTP client, so the guard's own refusal
+                        // is the innermost exception.
                         narrator.Step("The transport's own connection check refused it too:");
                         // As above: the message names the host and port, so a production log
                         // records the exception type only.
-                        narrator.Note(ex.Message);
+                        narrator.Note(ex.GetBaseException().Message);
                     }
                 }
 

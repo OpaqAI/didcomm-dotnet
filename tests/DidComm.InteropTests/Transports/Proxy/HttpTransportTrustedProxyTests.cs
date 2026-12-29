@@ -191,7 +191,7 @@ public sealed class HttpTransportTrustedProxyTests
             var thrown = await SendExpectingFailureAsync(transport, "http://10.0.0.1/x");
             // Only "refused by the guard" here (the refusal's own type is pinned elsewhere), so a
             // refusal the breaker counts fails this test at the good send below, where it shows.
-            Chain(thrown).OfType<TransportException>().Should().NotBeEmpty("refusal {0}: {1}", i + 1, Describe(thrown));
+            Chain(thrown).Last().Should().BeOfType<TransportException>("refusal {0}: {1}", i + 1, Describe(thrown));
         }
 
         var result = await SendAsync(transport, $"http://{PublicHost}/inbox");
@@ -311,7 +311,7 @@ public sealed class HttpTransportTrustedProxyTests
 
         var thrown = await SendExpectingFailureAsync(transport, $"http://localhost:{standIn.Port}/inbox");
 
-        Chain(thrown).OfType<TransportException>().Should().ContainSingle(Describe(thrown))
+        Chain(thrown).Last().Should().BeOfType<TransportException>(Describe(thrown))
             .Which.Message.Should().Contain("private or reserved", "the direct connect was vetted by the full guard");
         standIn.Accepted.Should().Be(0, "a bypassed loopback destination must not be dialled unfiltered (recorded: [{0}])", string.Join("; ", standIn.Requests));
     }
