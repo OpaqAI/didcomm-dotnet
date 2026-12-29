@@ -12,7 +12,7 @@ namespace DidComm.Transports.Http;
 /// <see cref="HttpDidCommTransport"/> (FR-TRN-08). Order of strategies (outer-to-inner):
 /// <list type="number">
 ///   <item>Retry — exponential backoff with jitter on a transient failure: a failed connection, a timeout, a 5xx or a 408.</item>
-///   <item>Circuit breaker — opens after N consecutive failures, half-open after the cooldown.</item>
+///   <item>Circuit breaker — opens when every attempt of the window failed and there were at least <see cref="HttpTransportOptions.CircuitBreakerFailureThreshold"/> of them, half-open after the cooldown.</item>
 ///   <item>Timeout — caps each individual attempt at <see cref="HttpTransportOptions.RequestTimeout"/>.</item>
 /// </list>
 /// A refusal is not a transient failure (#129): it is tried once and the breaker does not count it. See
@@ -20,7 +20,11 @@ namespace DidComm.Transports.Http;
 /// </summary>
 internal static class HttpResiliencePipelineFactory
 {
-    internal static ResiliencePipeline<HttpResponseMessage> Create(HttpTransportOptions options)
+    /// <summary>Check <paramref name="options"/> now, and build pipelines from them on demand.</summary>
+    /// <param name="options">The transport's options; later changes to them have no effect.</param>
+    /// <param name="circuitBreaker"><c>false</c> for retry and timeout only (a destination that is not remembered).</param>
+    /// <returns>Builds a new pipeline, with a circuit breaker of its own, each time it is called.</returns>
+    internal static Func<ResiliencePipeline<HttpResponseMessage>> Create(HttpTransportOptions options, bool circuitBreaker = true)
     {
         ArgumentNullException.ThrowIfNull(options);
 
@@ -58,9 +62,10 @@ internal static class HttpResiliencePipelineFactory
                 UseJitter = true,
             });
         }
-        builder.AddCircuitBreaker(circuit);
+        if (circuitBreaker)
+            builder.AddCircuitBreaker(circuit);
         builder.AddTimeout(timeout);
-        return builder.Build();
+        return builder.Build;
     }
 
     /// <summary>

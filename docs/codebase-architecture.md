@@ -16,7 +16,7 @@ listed here names a folder or type that exists in `src/`, `tests/`, `tools/` or 
 | `DidComm.Adapters.NetDid` | `NetDidKeyStoreSecretsResolver`: optional bridge from a NetCrypto key store (`ICapableKeyStore`) to `ISecretsResolver` and `IOpaqueKeyResolver`. Each signer or key-agreement handle is bound to the key instance it resolved, and a key-agreement handle states that key's public half (`IEcdhKeyWithPublicKey`, in Core's `Secrets`). |
 | `DidComm.AspNetCore` | Minimal-API receive side: `DidCommEndpointRouteBuilderExtensions` (`MapDidCommEndpoint` — callback, registry-aware and session-aware callback overloads — `MapDidCommWebSocket`, `MapDidCommOobEndpoint`), `DidCommReceiveOptions`, `DidCommMediaTypes`, `StompServerSession`; internal return-route receive side: `InboundAdmission` (with `InboundAdmissionEndpoint`, `InboundAdmissionDefaults`, `SessionOutbound`, `SafeLog`), `HttpReturnRouteSession`, `WebSocketReturnRouteSession`; internal for `DidComm.Mediator.AspNetCore`: `MapDidCommWebSocketCore` (the registry-aware WebSocket endpoint, optionally with the mediator's receive options), `MapDidCommEndpointCore` (the registry-aware HTTP endpoint, optionally with a deadline for a returned `200`) and `DidCommReceiveOptions.ForMediatorEndpoint()`; internal response deadlines: `HttpResponseAcknowledgement`, `ResponseDeadlineLog`; internal WebSocket receive time limit (FR-TRN-14): `WebSocketMessageDeadline`, `MessageReceiveTimeoutLog` and `WebSocketClosing` (the close step of both receive loops); internal `WebSocketAccepting` and `WebSocketRefusalLog` (the handshake step of both WebSocket endpoints: a handshake that fails is answered 503, on a rate-limited line); internal `WebSocketMessageHandling` (the token under which the registry-aware WebSocket loop handles a message it received in full, #100 OD-8); every receive path's unpack step opens a forward re-wrapped for this agent through Core's internal `DidCommClient.OpenReceivedRewrapAsync` (#110, owner decision OD-3; Inbound flow step 3a). |
 | `DidComm.Extensions.DependencyInjection` | `AddDidComm(...)` (`DidCommServiceCollectionExtensions`; also registers the return-route session registry and replay guard) and `DidCommBuilder` (`UseNetDidResolver`, `UseSecretsResolver`, `AddBuiltInProtocols`, `AddRoutingMediator` — which also registers the shared `ForwardMetrics` and a cycle-guarded `ForwardHandler` factory — `UseInboundDispatch`, ...); internal `DependencyCycleGuard` and `InboundDispatchConsumer` (the built-in `IInboundFrameConsumer`). |
-| `DidComm.Transports.Http` | `HttpDidCommTransport` (HTTPS sender; reads a capped, time-bounded `200` DIDComm response body only for a return-route send), `HttpTransportOptions` (including `TrustedProxy`), `HttpResiliencePipelineFactory`, `UseHttpTransport()`; internal `TrustedProxyRoute` (the checked copy of the named proxy and the test that recognises its socket) and `TrustedProxySnapshot` (one reading per container). |
+| `DidComm.Transports.Http` | `HttpDidCommTransport` (HTTPS sender; reads a capped, time-bounded `200` DIDComm response body only for a return-route send), `HttpTransportOptions` (including `TrustedProxy`), `HttpResiliencePipelineFactory`, `UseHttpTransport()`; internal `HttpDestinationPipelines` (one resilience pipeline per destination, bounded), `TrustedProxyRoute` (the checked copy of the named proxy and the test that recognises its socket) and `TrustedProxySnapshot` (one reading per container). |
 | `DidComm.Transports.WebSocket` | `WebSocketDidCommTransport` (WebSocket sender: one pooled socket per endpoint, never read except while dispose closes it, plus return-route session sockets per (endpoint, local DID, peer DID), each read by its own loop), `WebSocketTransportOptions` (including `ReceiveInbound` and `TrustedProxy`), `WebSocketLifecycleEventArgs`, `UseWebSocketTransport()`. The transport implements Core's internal `IInboundReceivingTransport` (`ReceiveInbound` on and STOMP off) through `InternalsVisibleTo` (#96), so it ships in lockstep with `DidComm.Core`. |
 | `DidComm.Mediator.Client` | The recipient side of the mediator service and the message helpers both roles share (Phase 7; split out of `DidComm.Mediator` by #113 before either was published, namespaces unchanged). A wallet references this package only. **The recipient-side client** (#96), namespace `DidComm.Mediator.Client` — public: `MediationClient`, `PickupClient`, `MediatorClientOptions`, `CoordinateMediationVersion`, `PickupBatch`, `PickupItem`, `RecipientQueryResult`, `MediationProtocolException`, `MediationNotSupportedException`, `AddMediatorClient()` (`MediatorClientBuilderExtensions`) and `DidCommServiceBuilder.ForMediation(grant)` (`MediationServiceBuilderExtensions`, a C# 14 static extension member); internal, namespace `DidComm.Mediator.Client.Internal`: `MediatorClientChannel` (the correlator: pending map, matcher, routes, live-stream registry) behind `IMediatorExchange`, with `PendingRequest`, `MediatorAnswerTypes`, `MediatorExchangeSpec`, `MediatorRoute`, `GuardedDeadline`, `OwnDeadline`, `MediatorBusyException`, `MediatorProblemCode`, `SingleLoggerFactory`; `FeatureNegotiation`, `NegotiatedVersionCache` and `CoordinateMediationWire` (Coordinate Mediation); `DeliveryReader`, `LiveRegistration`, `LiveDeliveryStream`, `Alarm` and `PickupLog` (pickup); `DeliveredMessageUnpacker` with `DeliveryScope`, `SenderPartition`, `UnpackReservations` and `SlowMemory` (opening a delivery, #111), `DeliveredOutcome` and `DuplicateFilter`. **Shared by both roles** — namespace `DidComm.Mediator.Coordination`, public: `CoordinateMediation` (type URIs, `Create…` builders, `TryParse…` parsers), `MediationGrant`, `RecipientUpdate` / `RecipientUpdateResult` / `RecipientQueryPaging` / `RecipientPagination` and their enums; internal: `MediationBodies` (body codecs), `BareDid`, and the 2.0 codec `CoordinateMediation20` (both directions since #99: the client's requests and the mediator's answers). Namespace `DidComm.Mediator.Pickup`, public: `MessagePickup` (type URIs, `Create…` builders, `TryParse…` parsers), `PickupStatus`, `DeliveredMessage`; internal: `PickupBodies` (body and attachment codecs, with `ReadAttachmentsEach` / `DeliveredAttachment` for the client). Namespace `DidComm.Mediator.Internal`, internal: `MediatorLog` (safe logging, bounded ids, the fault-boundary cancellation rule), `WireJson` (strict body readers). Its package depends on `DidComm.Core`, `DidComm.Extensions.DependencyInjection`, `Microsoft.Extensions.DependencyInjection.Abstractions` and `Microsoft.Extensions.Logging.Abstractions` only (`Microsoft.Extensions.Options`, which `AddMediatorClient()` uses, arrives through Core and the DI package) — never `DidComm.Mediator`, `Microsoft.Extensions.Hosting.Abstractions` or ASP.NET Core (pinned by `ClientPackageReferencesTests`). Calls Core internals (`IInboundCorrelator`, `InboundMessageSnapshot`, `DidCommClient.UnpackDeliveredAsync`, …) through `InternalsVisibleTo`, and grants its own to `DidComm.Mediator` and the two test projects, so it ships in lockstep with both. |
 | `DidComm.Mediator` | The mediator service (Phase 7): two mediator roles and the pipeline that joins them. **Coordinate Mediation 3.0 and 2.0**, namespace `DidComm.Mediator.Coordination` — public: `IMediationStore` / `InMemoryMediationStore`, `RecipientPage`, `RecipientStoreOutcome`, `IMediationPolicy` / `DefaultMediationPolicy` / `MediationDecision`, `IMediatorIdentity` / `MediatorIdentity`, `CoordinateMediationOptions`, `CoordinateMediationHandler` (3.0), `CoordinateMediation20Handler` (2.0, #99), `AddCoordinateMediation()`; internal: `MediationCoordinator` (the role's logic without the wire format, one instance per handler), `MediationForwardRecipientRegistry`, `ConfiguredMediatorIdentity`. **Message Pickup 3.0**, namespace `DidComm.Mediator.Pickup` — public: `IMessageStore` / `InMemoryMessageStore` with `QueuedMessage`, `MessageLease`, `MessageLeaseRequest`, `QueueStatus`, `EnqueueOutcome`, `MessagePickupOptions`, `MessagePickupQueue` with `PickupDeliveryOptions` / `PickupDeliveryResult` / `PickupDeliveryOutcome` / `GrantRevocation`, `MessagePickupHandler`, `AddMessagePickup()`; internal: `PickupCoordinator` (the role's logic without the wire format), `PickupSessionTracker` (live mode with its arrival mark, and lease owner, per live session), `PickupSizing` (the delivery byte budget), `PickupIds` (random queue ids) and `PickupIdSource` (the test seam for them). **The mediator service**, namespace `DidComm.Mediator` — public: `AddMediator()` (`MediatorBuilderExtensions`), `MediatorOptions`, `IRecipientEndpointDirectory` (#110: the host's directory of recipient endpoints for the direct push); internal, namespace `DidComm.Mediator.Pipeline`: `MediatorForwardSink`, `PushDispatcher` (the push workers, live and direct: a wake-up flag and at most one operation per grant, no per-message state), `IDirectPushSender` / `DirectPushSender` (#110: the single-attempt HTTP push on the mediator's own transport instance) and `DirectPushRoute` (the directory and the lazily built sender a worker needs), `MediatorHostedService`, `RoutingDidValidator`, `MediatorMetrics` (with `PushOutcomes`), `MediatorMarker`, `MediatorInvitationHolder`, `NoRecipientRoutingKeys` (the mediator's default routing-key provider, a type of its own so start-up can tell it from a host's). Internal, namespace `DidComm.Mediator.Internal`: `MediatorPeer` (the authcrypt peer rule). The builders, parsers and wire records the roles speak, and the recipient-side client, come from `DidComm.Mediator.Client` (row above); the roles use its internals `MediatorLog`, `BareDid`, `PickupBodies.MaxIdLength` and the bounded parser overloads through `InternalsVisibleTo`. References `DidComm.Mediator.Client`, `DidComm.Core`, `DidComm.Extensions.DependencyInjection`, `DidComm.Transports.Http` (#110, public API only: a minimum-version dependency, which adds Polly 8.9.0 and Polly.Core 8.9.0 to a mediator host; `Microsoft.Extensions.Http` already came through `DidComm.Extensions.DependencyInjection`) and `Microsoft.Extensions.Hosting.Abstractions`; no ASP.NET Core. A mediator references this package and gets the client with it. |
@@ -102,6 +102,8 @@ that every grantee references its granter directly (pack pins direct references 
   outbound check honours cancellation); the
   timing measurements run in the `QaSerialTiming` collection, alone and after the parallel tests;
   `Transports/HttpTransportAcceptedLogTests` pins the HTTP transport's guarded 2xx line,
+  `Transports/HttpTransportBreakerPerDestinationTests` its circuit breaker per endpoint address and what
+  the transport remembers about destinations,
   `Transports/HttpRequestBodyReadFailureTests` the HTTP endpoints' answer to a body that stops
   arriving (TestServer, and Kestrel loopback for a stalled and a reset `Expect: 100-continue` body
   and one over `MaxRequestBodySize`),
@@ -564,6 +566,49 @@ mediator service section.
    before any socket is used, on every path: a text frame must be UTF-8 and a receiver fails the
    connection on one that is not (RFC 6455 §5.6, §8.1).
 
+### One circuit breaker per endpoint address (FR-TRN-08, #131)
+
+On every hop, `HttpDidCommTransport` asks `HttpDestinationPipelines` for the resilience pipeline
+(retry, circuit breaker, timeout) of the URI that hop goes to. Each destination has a pipeline of
+its own, so a failing one stops only the sends to itself. All pipelines come from one builder that
+`HttpResiliencePipelineFactory` sets up in the transport's constructor: settings Polly rejects fail
+there, and later changes to the options object do not reach new destinations.
+
+- **What a destination is.** An endpoint address: scheme, host, port, path and query as `Uri` writes
+  them (`Uri.Scheme`, `Uri.DnsSafeHost`, `Uri.Port`, `Uri.PathAndQuery`). Spellings share a breaker
+  only when they are the same request to the client: same route, same server, same `Host` header, same
+  request line. A followed `307` uses the breaker of the address it points to. With a `TrustedProxy`
+  the key is still the destination, not the proxy.
+- **Why the host is taken as written.** The client connects to the ASCII form (`Uri.IdnHost`), but
+  `WebProxy` matches its bypass list against the host as written (`Uri.Host`). So one spelling of an
+  international name can go through the proxy and another direct, and a failing proxy must not block
+  the direct one. `Uri.DnsSafeHost` keeps the spelling and, unlike `Uri.Host`, an IPv6 zone.
+- **Why the path and query count** (owner decision on #131, 2026-12-28: "D1. Option 1."; #131 itself
+  proposed scheme and authority). A stranger chooses the address in their DID document. With one
+  breaker per server they could name, or redirect to, an address on your mediator's server that fails,
+  and block your sends to your own inbox there. The server need not be down: a healthy one can cut the
+  connection on an over-long address, which counts as a failure. For the same reason a host with a
+  trailing dot is another destination: the client sends the dot in the `Host` header.
+- **How much is remembered.** Strangers choose destinations, through DID documents and redirects, so
+  the table is bounded: 256 destinations, the least recently used forgotten first. Lookup, build and
+  removal share one lock, so two first sends to a destination get the same breaker. Forgetting a
+  destination closes its breaker early and never blocks a send. Open breakers are not spared, or a
+  stranger could fill the table with dead hosts. A destination with a host longer than 255
+  characters, or a path and query longer than 2,048, is not remembered. It has no breaker, only retry
+  and timeout, so every send to it makes all its attempts, and it affects no other destination.
+- **What a breaker keeps.** Polly's breaker holds its last failed answer, and an answer holds its
+  request, payload included, and all its headers. So an answer of 400 or above is disposed inside
+  the attempt and replaced by one with only its status code and reason phrase, which is all the
+  transport reads of it.
+- **Known limits.** Everyone who uses exactly the same endpoint address shares its breaker. A server
+  that is down is tried at each of its addresses until that address's own breaker opens; the same
+  goes for every destination when the host's `TrustedProxy` is down, or its network is down but names
+  still resolve. An address that never answers does not open its breaker when sends go one after
+  another, because by default each timeout lasts as long as the window the breaker counts in. A send
+  its caller cancels counts as a success. After the open time one new attempt is let through and
+  decides, unless an attempt that was in flight when the breaker opened ends first: then that one
+  decides (Polly's behaviour).
+
 ## Outbound connections and the trusted proxy (FR-TRN-13)
 
 The outbound-endpoint guard can only judge the socket it opens. So both transports connect
@@ -639,8 +684,8 @@ directly, and a proxy carries their connections only when the host names one.
     `TransportException` from it is retried.
 - **Known limits.** One named proxy per transport: no PAC/WPAD, no proxy per destination, no
   failover (a `BypassList` can send some destinations direct, guarded). A SOCKS proxy's refusal is
-  retried, and over HTTP counted by the circuit breaker: .NET reports every SOCKS failure alike, with
-  the reply code only in the message text. So is the refusal of a proxy that answers with a `5xx` or
+  retried, and over HTTP counted by the circuit breaker of that destination: .NET reports every SOCKS
+  failure alike, with the reply code only in the message text. So is the refusal of a proxy that answers with a `5xx` or
   closes the connection, which is what an outage looks like.
 
 ## Mediator routing core (Phase 7, #90)
@@ -2749,12 +2794,14 @@ only when the host names one. Handlers in front of it — `ConfigureHttpClientDe
 retry, breaker, authentication or logging handlers, and the framework's request logging — do not
 apply to direct pushes. The start-up check looks at that innermost handler. Its options are a copy of the host's, every public settable property
 named (a reflection test fails when a new one appears): `MaxRetryAttempts = 0` (the resilience
-factory then adds no retry strategy), `CircuitBreakerFailureThreshold = int.MaxValue` (the breaker
+factory then adds no retry strategy), `CircuitBreakerFailureThreshold = int.MaxValue` (its breakers
 can never open), `MaxRedirectHops` the host's, `OutboundEndpointPolicy` the host transport's, else
 `DidCommOptions.OutboundEndpointPolicy`, else a default (the resolution `UseHttpTransport` uses),
 and `TrustedProxy`, `AllowedSchemes`, `RequestTimeout`, `CircuitBreakerOpenDuration` and
 `RetryBaseDelay` copied. It is never registered as `IDidCommTransport`: the host's own sends never
-use it, and the push never uses the host's retries or breaker (AD-6). Every hop after the first is
+use it, and the push never uses the host's retries or breakers (AD-6). Through the host's own
+transport a failed push would be repeated, and it would open the breaker of the recipient's address
+for the host's own sends there and for every other recipient that uses it. Every hop after the first is
 vetted by the transport itself (the connect-time pin, or the per-hop destination check through a
 proxy). The sender needed no change to a published package. `DirectPushSender.Create` refuses
 (`InvalidOperationException`, naming no wire value) when the container has no `IHttpClientFactory`
