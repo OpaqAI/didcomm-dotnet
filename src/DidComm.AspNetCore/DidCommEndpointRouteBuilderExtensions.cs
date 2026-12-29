@@ -1383,7 +1383,7 @@ public static class DidCommEndpointRouteBuilderExtensions
     private static async Task<IResult> NormalizedReceiveRejectionAsync(
         ILogger? logger, Exception ex, long startTimestamp, TimeSpan rejectionFloor)
     {
-        if (ex is DidCommException)
+        if (ex is DidCommException and not TransportException)
         {
             // Expected, peer-triggered category (malformed / crypto / consistency / resolution /
             // unsupported-method / secret-missing) — it's the peer's envelope, not our bug. Type
@@ -1392,8 +1392,9 @@ public static class DidCommEndpointRouteBuilderExtensions
         }
         else
         {
-            // A handler bug (FR-THR-04 InvalidOperationException) or any other unexpected throw,
-            // on a stranger's message: type names only, for the same reason.
+            // A handler bug (FR-THR-04 InvalidOperationException), a send of the handler's own that
+            // failed (TransportException) or any other unexpected throw, on a stranger's message:
+            // type names only, for the same reason.
             SafeLog.Write(logger, LogLevel.Error, "DidComm receive: inbound processing failed ({Reason}, innermost: {InnerExceptionType}).", ex.GetType().Name, LogValues.InnermostTypeName(ex));
         }
 

@@ -437,6 +437,12 @@ public sealed class WebSocketDidCommTransport : IDidCommTransport, IAsyncDisposa
     /// not valid UTF-8 (#98), refused before any socket is touched or anything is written, so a
     /// connection already open stays usable; or the send failed (see the class remarks).
     /// </exception>
+    /// <exception cref="OperationCanceledException">
+    /// <paramref name="ct"/> was cancelled, also when the connection failed at that moment or a
+    /// <see cref="WebSocketTransportOptions.Connect"/> delegate reported the cancellation as another
+    /// exception: that exception is then the <see cref="Exception.InnerException"/>.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">This transport is disposed. Any other disposed object under a send is a <see cref="TransportException"/> like every other failure.</exception>
     public async Task<TransportResult> SendAsync(TransportRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -531,14 +537,23 @@ public sealed class WebSocketDidCommTransport : IDidCommTransport, IAsyncDisposa
             // Caller-initiated cancellation is not a transport failure — let it propagate as-is.
             throw;
         }
-        catch (ObjectDisposedException)
+        catch (ObjectDisposedException) when (_disposed)
         {
+            // Told by the flag, not by the type: while the transport is alive, a disposed object of the
+            // host's under one send is a failed send like any other (below).
             // A send that passed the entry check but lost the race to DisposeAsync observes the
             // flag inside the gate (or hits the pool seal) and throws this. It is a lifecycle
             // fact, not a connectivity failure — wrapping it in the budget-exhausted
             // TransportException below would tell a reconnect story about a transport that was
             // simply shut down.
             throw;
+        }
+        catch (Exception ex) when (ct.IsCancellationRequested)
+        {
+            // The caller gave up, whatever type the failure has: a host's Connect delegate may report
+            // the cancellation as its own exception, and a peer may fail the connection at that moment.
+            // FatalSendException never leaves this class, so its classified cause goes inside instead.
+            throw new OperationCanceledException("The WebSocket send was cancelled.", (ex as FatalSendException)?.InnerException ?? ex, ct);
         }
         catch (FatalSendException ex)
         {

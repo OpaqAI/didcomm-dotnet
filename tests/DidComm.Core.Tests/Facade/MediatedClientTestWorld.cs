@@ -60,9 +60,9 @@ internal sealed class MediatedClientTestWorld
     };
 
     /// <summary>Bob's facade: Bob's and Carol's keys, the stub service resolver and the capturing router.</summary>
-    public DidCommClient BobClient(IServiceEndpointResolver? services = null, bool noResolver = false)
+    public DidCommClient BobClient(IServiceEndpointResolver? services = null, bool noResolver = false, ITransportRouter? router = null)
         => new(new SpySecretsResolver(BobKey.PrivateJwk, BobSigningKey.PrivateJwk, CarolKey.PrivateJwk, CarolSigningKey.PrivateJwk),
-            new NetDidKeyService(Resolver), noResolver ? null : services ?? Services, Router, BobOptions, new JoseCryptoProvider());
+            new NetDidKeyService(Resolver), noResolver ? null : services ?? Services, router ?? Router, BobOptions, new JoseCryptoProvider());
 
     /// <summary>A facade holding every sender's keys: packs anything any of them would send.</summary>
     public DidCommClient Senders()

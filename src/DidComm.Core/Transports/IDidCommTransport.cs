@@ -34,9 +34,15 @@ public interface IDidCommTransport
     /// <summary>
     /// Send <paramref name="request"/> to <paramref name="request"/>.Endpoint. Throws
     /// <see cref="Exceptions.TransportException"/> on transport-level failure (non-2xx HTTP,
-    /// refused redirect, exhausted retries, dropped socket).
+    /// refused redirect, a connection that fails or drops, no answer in time, exhausted retries, an
+    /// open circuit breaker).
     /// </summary>
     /// <param name="request">The packed envelope plus its destination URI and media type.</param>
     /// <param name="ct">Cancellation token.</param>
+    /// <exception cref="Exceptions.TransportException">
+    /// The send failed. An implementation wraps what the libraries under it throw, their timeouts
+    /// included, so a caller needs to know this one type.
+    /// </exception>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled. A transport that gives up on its own throws <see cref="Exceptions.TransportException"/>.</exception>
     Task<TransportResult> SendAsync(TransportRequest request, CancellationToken ct);
 }
