@@ -224,9 +224,11 @@ public sealed class PickupV4Qa1EndToEndTests
         }
         answer.Delivery40(fresh.Id).Should().ContainSingle("the refused request leased, removed and pushed nothing; on a socket, the next frame answers the next request")
             .Which.Id.Should().Be(queued);
+        // L-065: on a socket the delivery is sent from inside the handler, before the dispatcher hands
+        // the request to the observers; wait for the record asserted, then flush.
+        await observer.WaitForAsync(bob.Did, r => r.Id == fresh.Id, "precondition: the valid one reached the dispatcher");
         await mediator.FlushObserversAsync();
         observer.From(bob.Did).Should().NotContain(r => r.Id == refusedId, "it never reached the dispatcher");
-        observer.From(bob.Did).Should().Contain(r => r.Id == fresh.Id, "precondition: the valid one did");
     }
 
     public static TheoryData<string, bool> AtCapAckCells => new() { { "id", false }, { "id", true }, { "thid", false }, { "thid", true } };
