@@ -81,7 +81,7 @@ public sealed class MessagePickupHandlerFaultTests
         }
 
         public Task RemoveSecondFromTheGrantAsync()
-            => H.Mediation.Inner.UpdateRecipientsAsync(H.Alice, new[] { new RecipientUpdate(Second, RecipientUpdateAction.Remove) }, CancellationToken.None).AsTask();
+            => H.Mediation.Inner.UpdateRecipientsAsync(H.Alice, new[] { new RecipientChange(Second, RecipientUpdateAction.Remove) }, CancellationToken.None).AsTask();
 
         public void Arm(string fault, Func<Exception> boom)
         {
@@ -630,7 +630,7 @@ public sealed class MessagePickupHandlerFaultTests
         var kept = await h.NewDidAsync();
         await h.EnrolAsync(h.Alice, gone, kept, h.Alice);
         var ids = new[] { await h.QueueAsync(gone, 100, 1), await h.QueueAsync(kept, 200, 2), await h.QueueAsync(h.Alice, 300, 3), await h.QueueAsync(gone, 400, 4) };
-        await h.Mediation.Inner.UpdateRecipientsAsync(h.Alice, new[] { new RecipientUpdate(gone, RecipientUpdateAction.Remove) }, default);
+        await h.Mediation.Inner.UpdateRecipientsAsync(h.Alice, new[] { new RecipientChange(gone, RecipientUpdateAction.Remove) }, default);
         var session = h.Http(h.Alice);
         var lookups = 0;
         h.Mediation.OnFindGrantByRecipientDid = (did, ct) => Interlocked.Increment(ref lookups) == failingLookup
@@ -670,7 +670,7 @@ public sealed class MessagePickupHandlerFaultTests
             "empty" => string.Empty,
             _ => h.Alice + "#key-1",
         };
-        h.Mediation.OnFindGrantByRecipientDid = (did, ct) => did == second
+        h.Mediation.OnFindGrantByRecipientDid = (did, ct) => did == RecipientDids.Canonicalize(second)
             ? new ValueTask<MediationGrant?>(new MediationGrant(unusable, new[] { h.Mediator }))
             : h.Mediation.Inner.FindGrantByRecipientDidAsync(did, ct);
         h.ResetTraces();
@@ -692,7 +692,7 @@ public sealed class MessagePickupHandlerFaultTests
         var gone2 = await h.NewDidAsync();
         await h.EnrolAsync(h.Alice, h.Alice, gone1, gone2);
         var ids = new[] { await h.QueueAsync(h.Alice, 100, 1), await h.QueueAsync(gone1, 200, 2), await h.QueueAsync(gone2, 300, 3) };
-        await h.Mediation.Inner.UpdateRecipientsAsync(h.Alice, new[] { new RecipientUpdate(gone1, RecipientUpdateAction.Remove), new RecipientUpdate(gone2, RecipientUpdateAction.Remove) }, default);
+        await h.Mediation.Inner.UpdateRecipientsAsync(h.Alice, new[] { new RecipientChange(gone1, RecipientUpdateAction.Remove), new RecipientChange(gone2, RecipientUpdateAction.Remove) }, default);
         var session = h.Http(h.Alice);
         h.Store.OnAcknowledge = (_, _, _) => throw new HandlerBoomException(HandlerBoomException.Marker);
         h.ResetTraces();

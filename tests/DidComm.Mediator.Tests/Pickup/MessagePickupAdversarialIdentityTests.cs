@@ -63,9 +63,9 @@ public sealed class MessagePickupAdversarialIdentityTests
         }
     }
 
-    private static RecipientUpdate[] Add(string did) => new[] { new RecipientUpdate(did, RecipientUpdateAction.Add) };
+    private static RecipientChange[] Add(string did) => new[] { new RecipientChange(did, RecipientUpdateAction.Add) };
 
-    private static RecipientUpdate[] Remove(string did) => new[] { new RecipientUpdate(did, RecipientUpdateAction.Remove) };
+    private static RecipientChange[] Remove(string did) => new[] { new RecipientChange(did, RecipientUpdateAction.Remove) };
 
     private static void ShouldBeTheEmptyQueueOf(DispatchOutcome outcome, string value, bool live = false)
     {

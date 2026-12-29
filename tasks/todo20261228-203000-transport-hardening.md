@@ -53,3 +53,6 @@ check of the six published ones.
   `ForwardHandlerDiTests` ran out of its limit. The loops now have threads of their own. Measured with the
   same loops outside the test run, on 4 processors: other work waited up to 1063 ms for a pool thread before,
   1 ms now.
+- **`main` merged in again after #156** (`79a8d3a`): one conflict, in the CHANGELOG, both entries kept. The
+  entry of #126 now says when two copies of one message are returned once, as the approving review of #156
+  asked (review 6538877323).

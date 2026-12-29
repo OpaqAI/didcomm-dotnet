@@ -8,6 +8,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- TwoSpellings mints did:peer DIDs. -->
+    <PackageReference Include="NetDid.Method.Peer" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\DidComm.Core\DidComm.Core.csproj" />
   </ItemGroup>
 

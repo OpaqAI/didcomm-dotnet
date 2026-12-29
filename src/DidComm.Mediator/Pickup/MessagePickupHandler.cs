@@ -25,7 +25,8 @@ namespace DidComm.Mediator.Pickup;
 /// </para>
 /// <para>
 /// <strong>Whose messages.</strong> A peer sees the messages held under its own mediation grant and
-/// nothing else. A <c>recipient_did</c> narrows that to one DID registered under the grant; a DID
+/// nothing else. A <c>recipient_did</c> narrows that to one DID registered under the grant (either
+/// spelling of a did:peer DID names it); a DID
 /// the peer has not registered — whether another grant holds it, nobody does, or the value is not a
 /// bare DID — is answered like an empty queue (<c>status</c> echoing the value with
 /// <c>message_count: 0</c>), so the answer says nothing about other recipients. Registration is

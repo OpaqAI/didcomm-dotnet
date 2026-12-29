@@ -22,7 +22,7 @@ public enum RecipientUpdateOutcome
     /// <summary><c>server_error</c>: the mediator could not apply the entry (a store fault, or the mediator-wide limit is reached).</summary>
     ServerError,
 
-    /// <summary><c>no_change</c>: the DID was already registered under the caller's grant.</summary>
+    /// <summary><c>no_change</c>: the DID was already registered under the caller's grant (this library's mediator: in either spelling of a did:peer DID).</summary>
     NoChange,
 
     /// <summary><c>success</c>: the entry was applied.</summary>

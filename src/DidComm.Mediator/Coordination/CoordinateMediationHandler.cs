@@ -31,12 +31,15 @@ namespace DidComm.Mediator.Coordination;
 /// the same grant; <c>mediate-deny</c> comes from the <see cref="IMediationPolicy"/> or from a full
 /// store. In a <c>recipient-update</c> each entry gets its own result, in input order:
 /// <c>success</c>; <c>no_change</c> (already registered by this peer); <c>client_error</c> (not a
-/// bare DID, held by another grant, a removal of something this peer does not hold, one of the
+/// bare DID, a did:peer:4 whose hash does not match its document, held by another grant, a removal
+/// of something this peer does not hold, one of the
 /// mediator's own DIDs, refused by the policy, over the per-grant limit, or no grant);
 /// <c>server_error</c> (a store, policy or identity-provider fault, or the mediator-wide limit; when
 /// the mediator's own DIDs cannot be read, every entry gets it and nothing is applied). Because the protocol
 /// fixes those values, a peer with a grant can learn that a DID is registered by someone else; a
-/// policy that demands proof of ownership removes that. <c>recipient-query</c> pages are clamped
+/// policy that demands proof of ownership removes that. The two spellings of a did:peer DID are one
+/// recipient in all of this (<see cref="RecipientDids"/>); a reply repeats the spelling the peer
+/// sent. <c>recipient-query</c> pages are clamped
 /// to <see cref="CoordinateMediationOptions.MaxPageSize"/> and always carry <c>pagination</c>.
 /// </para>
 /// <para>

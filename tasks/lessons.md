@@ -1720,6 +1720,21 @@ Format per entry:
   status can change after the 202 was sent, and found five more lost messages. A server has modes: run each,
   or name the one that was run.
 
+## L-099 — When two values become equal, every key built from one of them changes too.
+
+- **Lesson:** the first review of PR #156 found that one message could reach the application twice. The PR
+  made the two spellings of a did:peer DID one recipient, and the pickup client's filter accepted either.
+  The client's duplicate filter still hashed the DID as written, so the two copies of one message got two
+  keys. Under a filter, the second copy had been refused before the PR.
+- **Why:** the plan's table listed the class `DuplicateFilter` once, as staying exact, "can't differ with the
+  default resolver". The class has two keys. The reason fits one of them, the wallet's own DID. The other,
+  the DID that opened the message, was not looked at. And the reason names the default resolver, while the
+  same PR tested its filter with a resolver that knows both spellings.
+- **How to apply:** list fields, not classes: for every dictionary, set, hash, cache and limit, each value
+  that goes into the key, on both sides of the wire, with why it changes or stays. A reason that holds only
+  for a default is not a reason where the host can replace the default. Then send one thing under both
+  values: it must count once. See [[L-093]], [[L-101]].
+
 ## L-100 — A type that others can throw is not a mark: whoever makes the refusal says so on it.
 
 - **Lesson:** the first review of PR #152 found that a host's own connect callback lost its retries. The

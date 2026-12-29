@@ -10,8 +10,8 @@ namespace DidComm.Mediator.Client.Internal;
 /// The bounded memory of delivered messages already returned to the application, so a redelivery
 /// is acknowledged but not returned twice (design D-15, §4.9). A message's key
 /// (<see cref="KeyOf"/>) is SHA-256 truncated to 128 bits: over (authenticated sender DID subject,
-/// decrypting DID subject, inner message id ignoring letter case, as DIDComm v2.1 threading compares
-/// ids) for an authenticated message — a stranger reusing
+/// decrypting DID in its canonical form, inner message id ignoring letter case, as DIDComm v2.1
+/// threading compares ids) for an authenticated message — a stranger reusing
 /// someone's message id cannot suppress it — and over the innermost packed bytes for an anonymous
 /// one. What the filter remembers is that key scoped to the mailbox it was fetched from (the DID
 /// subject of the <c>from</c> of the fetch or live stream; ADV1-1): a copy of one DID's message that
@@ -74,7 +74,7 @@ internal sealed class DuplicateFilter
         {
             hash.AppendData("didcomm-dotnet/pickup-dedupe/authenticated\n"u8);
             AppendField(hash, sender);
-            AppendField(hash, DidSubject.DidSubjectOf(unpacked.RecipientKid) ?? string.Empty);
+            AppendField(hash, RecipientOf(unpacked.RecipientKid));
             // The id is folded the way OrdinalIgnoreCase compares (DIDComm v2.1: ids compare
             // case-insensitively); after unpack it is unreserved ASCII, so the fold is exact.
             AppendField(hash, (unpacked.Message.Id ?? string.Empty).ToUpperInvariant());
@@ -144,6 +144,14 @@ internal sealed class DuplicateFilter
                 _keys.Remove(_order.Dequeue());
         }
     }
+
+    // The DID whose key opened the message, in the form recipient DIDs are compared by (#126): a
+    // mediator holds both spellings of a did:peer DID as one recipient, and PickupClient.IsFor takes
+    // either, so one message encrypted to each of them is one message. A DID without a canonical form
+    // stays as it is written and shares a key with no other. Empty only when no key opened the message
+    // (it was not encrypted). The sender and the mailbox are DIDs a key proves: they stay exact.
+    private static string RecipientOf(string? kid)
+        => CanonicalDid.Of(kid) ?? DidSubject.DidSubjectOf(kid) ?? kid ?? string.Empty;
 
     // Length-prefixed UTF-8 fields, so ("ab", "c") and ("a", "bc") never hash alike.
     private static void AppendField(IncrementalHash hash, string value)

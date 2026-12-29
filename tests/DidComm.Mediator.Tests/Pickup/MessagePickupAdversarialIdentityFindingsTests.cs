@@ -72,7 +72,7 @@ public sealed class MessagePickupAdversarialIdentityFindingsTests
         const string contactDid = "did:example:adv1-contact";
         await fx.EnrolAsync(bob, mediator, contactDid);
         await fx.QueueAsync(contactDid, PickupFixture.Payload(160, 1));
-        await mediation.Inner.UpdateRecipientsAsync(bob, new[] { new RecipientUpdate(contactDid, RecipientUpdateAction.Remove) }, None);
+        await mediation.Inner.UpdateRecipientsAsync(bob, new[] { new RecipientChange(contactDid, RecipientUpdateAction.Remove) }, None);
 
         // Right after the delivery-time lookup has read "not registered to Bob": Bob's re-sync adds
         // the DID again and a forward for it arrives.
@@ -83,7 +83,7 @@ public sealed class MessagePickupAdversarialIdentityFindingsTests
             if (fired || did != contactDid)
                 return;
             fired = true;
-            await mediation.Inner.UpdateRecipientsAsync(bob, new[] { new RecipientUpdate(contactDid, RecipientUpdateAction.Add) }, None);
+            await mediation.Inner.UpdateRecipientsAsync(bob, new[] { new RecipientChange(contactDid, RecipientUpdateAction.Add) }, None);
             admitted = await fx.Queue.DeliverAsync(contactDid, PickupFixture.Payload(24, 2));
         };
 

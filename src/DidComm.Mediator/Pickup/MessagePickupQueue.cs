@@ -23,7 +23,8 @@ namespace DidComm.Mediator.Pickup;
 /// (<see cref="MessagePickupOptions.MaxMessageAge"/>, 30 days by default) — or when the host
 /// removes it. To end a peer's mediation and drop everything held for it, call
 /// <see cref="RevokeAndPurgeAsync"/>; to drop what is held for one DID, the store's
-/// <see cref="IMessageStore.PurgeRecipientAsync"/>.
+/// <see cref="IMessageStore.PurgeRecipientAsync"/>, which takes the DID in its canonical form
+/// (<see cref="RecipientDids.Canonicalize"/>).
 /// </para>
 /// <para>
 /// Thread-safe. It takes no dependency on the protocol dispatcher, a handler or
@@ -122,7 +123,7 @@ public sealed class MessagePickupQueue
     /// keeps the whole array alive.
     /// </para>
     /// </remarks>
-    /// <param name="recipientDid">The registered DID the message is for: a bare DID (the DID subject of a forward's <c>next</c>). A DID URL is not normalised; it is simply not registered.</param>
+    /// <param name="recipientDid">The registered DID the message is for: a bare DID (the DID subject of a forward's <c>next</c>). Either spelling of a did:peer DID reaches the grant that registered it. A DID URL is not normalised; it is simply not registered.</param>
     /// <param name="payload">The encrypted message (a JWE), exactly as it is to reach the recipient. Not empty.</param>
     /// <param name="options">When the message is due and when it expires; <c>null</c> for "now" and "never".</param>
     /// <param name="ct">Cancellation token. A cancellation before the message is stored throws and stores nothing; once the message is stored, the call reports <see cref="PickupDeliveryOutcome.Queued"/> instead of throwing (the message stays queued, under no lease).</param>

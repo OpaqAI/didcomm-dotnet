@@ -1,12 +1,12 @@
 namespace DidComm.Mediator.Coordination;
 
 /// <summary>One page of the DIDs registered under a grant, as <see cref="IMediationStore.ListRecipientsAsync"/> returns it.</summary>
-/// <param name="Dids">The DIDs in this page, in registration order.</param>
+/// <param name="Dids">The DIDs in this page, in registration order, each as the peer sent it when it was added (<see cref="RecipientChange.SentAs"/>).</param>
 /// <param name="Total">The number of DIDs registered under the grant in all, at the moment the page was read.</param>
 public sealed record RecipientPage(IReadOnlyList<string> Dids, int Total);
 
 /// <summary>
-/// What a store did with one <see cref="RecipientUpdate"/>. The store reports the fact; the handler
+/// What a store did with one <see cref="RecipientChange"/>. The store reports the fact; the handler
 /// maps it to the protocol's <c>result</c> value, so a store never has to know the wire vocabulary.
 /// </summary>
 public enum RecipientStoreOutcome
@@ -17,7 +17,7 @@ public enum RecipientStoreOutcome
     /// <summary>The DID was registered under the caller's grant and no longer is (<c>success</c>).</summary>
     Removed,
 
-    /// <summary><c>add</c> of a DID the caller's grant already holds (<c>no_change</c>).</summary>
+    /// <summary><c>add</c> of a DID the caller's grant already holds, in either spelling (<c>no_change</c>).</summary>
     AlreadyRegistered,
 
     /// <summary><c>add</c> of a DID another grant holds; a DID belongs to the first grant that registers it (<c>client_error</c>).</summary>

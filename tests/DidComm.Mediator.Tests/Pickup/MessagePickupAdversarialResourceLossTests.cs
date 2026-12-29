@@ -40,17 +40,17 @@ public sealed class MessagePickupAdversarialResourceLossTests : IDisposable
 
         // One message for the second DID, then the recipient removes that DID from its grant.
         var stale = await fixture.QueueAsync(second, PickupFixture.Payload(100, 1));
-        await mediation.Inner.UpdateRecipientsAsync(peer, new[] { new RecipientUpdate(second, RecipientUpdateAction.Remove) }, CancellationToken.None);
+        await mediation.Inner.UpdateRecipientsAsync(peer, new[] { new RecipientChange(second, RecipientUpdateAction.Remove) }, CancellationToken.None);
 
         // An unfiltered delivery-request: its delivery-time check of the second DID gets its answer
         // ("not registered to this peer") and is parked before the role acts on it.
-        var check = mediation.ParkNextFindAfterItsAnswer(second);
+        var check = mediation.ParkNextFindAfterItsAnswer(RecipientDids.Canonicalize(second)!);
         var session = fixture.Session(peer, mediator);
         var request = fixture.SendAsync(MessagePickupAdversarialResource.DeliveryRequest(peer, mediator), mediator, session);
         await check.Arrived;
 
         // Meanwhile: the DID is registered again, and a message for it is accepted.
-        await mediation.Inner.UpdateRecipientsAsync(peer, new[] { new RecipientUpdate(second, RecipientUpdateAction.Add) }, CancellationToken.None);
+        await mediation.Inner.UpdateRecipientsAsync(peer, new[] { new RecipientChange(second, RecipientUpdateAction.Add) }, CancellationToken.None);
         var fresh = await fixture.Queue.DeliverAsync(second, PickupFixture.Payload(200, 2));
         fresh.Outcome.Should().Be(PickupDeliveryOutcome.Queued, "the DID is registered to the peer when this message arrives");
 
@@ -84,13 +84,13 @@ public sealed class MessagePickupAdversarialResourceLossTests : IDisposable
         await fixture.EnrolAsync(peer, mediator, peer, second);
         var own = await fixture.QueueAsync(peer, PickupFixture.Payload(50, 1));
         var stale = await fixture.QueueAsync(second, PickupFixture.Payload(100, 2));
-        await mediation.Inner.UpdateRecipientsAsync(peer, new[] { new RecipientUpdate(second, RecipientUpdateAction.Remove) }, CancellationToken.None);
+        await mediation.Inner.UpdateRecipientsAsync(peer, new[] { new RecipientChange(second, RecipientUpdateAction.Remove) }, CancellationToken.None);
 
-        var check = mediation.ParkNextFindAfterItsAnswer(second);
+        var check = mediation.ParkNextFindAfterItsAnswer(RecipientDids.Canonicalize(second)!);
         var session = fixture.Session(peer, mediator);
         var request = fixture.SendAsync(MessagePickupAdversarialResource.DeliveryRequest(peer, mediator), mediator, session);
         await check.Arrived;
-        await mediation.Inner.UpdateRecipientsAsync(peer, new[] { new RecipientUpdate(second, RecipientUpdateAction.Add) }, CancellationToken.None);
+        await mediation.Inner.UpdateRecipientsAsync(peer, new[] { new RecipientChange(second, RecipientUpdateAction.Add) }, CancellationToken.None);
         check.Resume();
         await request;
 

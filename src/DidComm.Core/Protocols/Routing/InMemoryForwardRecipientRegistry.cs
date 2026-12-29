@@ -9,22 +9,24 @@ namespace DidComm.Protocols.Routing;
 /// registered, every forward is dropped.
 /// </summary>
 /// <remarks>
-/// Entries are stored by DID subject (PRD §4.3 <c>DidSubjectOf</c>), so registering a DID URL
-/// registers its bare DID. Lookups are a single ordinal hash probe whose cost does not depend on
-/// whether the DID is present — the FR-ROUTE-11 "constant-work" lookup. Thread-safe; a singleton.
+/// Entries are stored by the canonical form of their DID (PRD §4.3), so registering a DID URL
+/// registers its bare DID, and either spelling of a did:peer DID (a did:peer:2 and its did:peer:3,
+/// the long and the short form of a did:peer:4) registers, finds and removes one recipient. A lookup
+/// converts the value it is given, then makes a single ordinal hash probe, whether or not the DID is
+/// present — the FR-ROUTE-11 "constant-work" lookup. Thread-safe; a singleton.
 /// </remarks>
 public sealed class InMemoryForwardRecipientRegistry : IForwardRecipientRegistry
 {
     private readonly ConcurrentDictionary<string, byte> _recipients = new(StringComparer.Ordinal);
 
-    /// <summary>Register a recipient. A DID URL is reduced to its DID subject; re-registration is a no-op.</summary>
+    /// <summary>Register a recipient. A DID URL is reduced to its DID subject; re-registration, by either spelling, is a no-op.</summary>
     /// <param name="didOrDidUrl">The recipient's DID or a DID URL under it.</param>
-    /// <exception cref="ArgumentException">When <paramref name="didOrDidUrl"/> is not a DID or DID URL (the value is not echoed).</exception>
+    /// <exception cref="ArgumentException">When <paramref name="didOrDidUrl"/> is not a DID or DID URL, or is a did:peer:4 long form whose hash does not match its document (the value is not echoed).</exception>
     public void Register(string didOrDidUrl)
     {
         ArgumentNullException.ThrowIfNull(didOrDidUrl);
-        var subject = DidSubject.DidSubjectOf(didOrDidUrl)
-            ?? throw new ArgumentException("The value is not a DID or DID URL.", nameof(didOrDidUrl));
+        var subject = CanonicalDid.Of(didOrDidUrl)
+            ?? throw new ArgumentException("The value is not a DID or DID URL, or it is a long-form peer DID whose hash does not match its document.", nameof(didOrDidUrl));
         _recipients.TryAdd(subject, 0);
     }
 
@@ -32,7 +34,7 @@ public sealed class InMemoryForwardRecipientRegistry : IForwardRecipientRegistry
     /// <param name="didOrDidUrl">The recipient's DID or a DID URL under it.</param>
     public bool Unregister(string didOrDidUrl)
     {
-        var subject = DidSubject.DidSubjectOf(didOrDidUrl);
+        var subject = CanonicalDid.Of(didOrDidUrl);
         return subject is not null && _recipients.TryRemove(subject, out _);
     }
 
@@ -43,6 +45,6 @@ public sealed class InMemoryForwardRecipientRegistry : IForwardRecipientRegistry
     public ValueTask<bool> IsRegisteredAsync(string recipientDid, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(recipientDid);
-        return new ValueTask<bool>(_recipients.ContainsKey(recipientDid));
+        return new ValueTask<bool>(CanonicalDid.OfSubject(recipientDid) is { } did && _recipients.ContainsKey(did));
     }
 }

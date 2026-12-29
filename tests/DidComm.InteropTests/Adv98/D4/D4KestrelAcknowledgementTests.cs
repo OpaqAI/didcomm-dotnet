@@ -419,7 +419,7 @@ file sealed class D4KestrelMediator : IAsyncDisposable
             if (await mediation.GetGrantAsync(_bob.Did, CancellationToken.None) is null)
             {
                 (await mediation.GrantAsync(new MediationGrant(_bob.Did, new[] { Did }), CancellationToken.None)).Should().NotBeNull();
-                (await mediation.UpdateRecipientsAsync(_bob.Did, new[] { new RecipientUpdate(_bob.Did, RecipientUpdateAction.Add) }, CancellationToken.None))
+                (await mediation.UpdateRecipientsAsync(_bob.Did, new[] { new RecipientChange(_bob.Did, RecipientUpdateAction.Add) }, CancellationToken.None))
                     .Should().Equal(RecipientStoreOutcome.Added);
             }
         }

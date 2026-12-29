@@ -325,7 +325,7 @@ public sealed class MessagePickupHandlerUndeliverableTests
         for (var i = 0; i < 6; i++)
             stale.Add(await h.QueueAsync(gone, 100, (byte)i));
         var kept = await h.QueueAsync(h.Alice, 300, 9);
-        await h.Mediation.Inner.UpdateRecipientsAsync(h.Alice, new[] { new RecipientUpdate(gone, RecipientUpdateAction.Remove) }, default);
+        await h.Mediation.Inner.UpdateRecipientsAsync(h.Alice, new[] { new RecipientChange(gone, RecipientUpdateAction.Remove) }, default);
         var session = h.Http(h.Alice);
         var t0 = h.Start.ToUnixTimeSeconds();
         h.ResetTraces();

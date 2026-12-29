@@ -133,7 +133,7 @@ internal sealed class HostedFixture : IAsyncDisposable
         _ = await Mediation.GrantAsync(new MediationGrant(peerDid, Services.GetRequiredService<IMediatorIdentity>().RoutingDids), CancellationToken.None)
             ?? throw new InvalidOperationException("The mediation store is full.");
         if (recipientDids.Length > 0)
-            await Mediation.UpdateRecipientsAsync(peerDid, recipientDids.Select(d => new RecipientUpdate(d, RecipientUpdateAction.Add)).ToArray(), CancellationToken.None);
+            await Mediation.UpdateRecipientsAsync(peerDid, recipientDids.Select(d => new RecipientChange(d, RecipientUpdateAction.Add)).ToArray(), CancellationToken.None);
     }
 
     /// <summary>Every DID a log line must never carry.</summary>

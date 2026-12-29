@@ -131,8 +131,9 @@ namespace DidComm.Protocols.Routing;
 /// mediator that rewraps (DIDComm v2.1 §Routing "Rewrapping") sends the next hop a fresh
 /// <c>forward</c> whose <c>next</c> is that hop itself, with the original forward inside. When the
 /// DID subject of <c>next</c> is the DID whose key decrypted the forward
-/// (<see cref="Facade.UnpackResult.RecipientKid"/>), the handler does not look it up in the
-/// registry — the mediator's own DIDs are never registered recipients (FR-MED-05), and they are
+/// (<see cref="Facade.UnpackResult.RecipientKid"/>, in either spelling of a did:peer DID), the
+/// handler does not look it up in the registry — the mediator's own DIDs are never registered
+/// recipients (FR-MED-05), and they are
 /// public, so skipping the lookup tells a sender nothing. It opens the single attachment as it is,
 /// with the mediator's own client, inline on the sender's request and before anything is reserved:
 /// the sender pays for opening what it built, exactly as it pays for the outer unpack, and the
@@ -890,14 +891,15 @@ public sealed class ForwardHandler : IProtocolHandler, IProtocolHandlerRoles, ID
 
     /// <summary>
     /// Whether a forward is addressed to this mediator itself: the DID subject of its
-    /// <c>next</c> is the DID of the key that decrypted it. Only that DID counts — not another DID
-    /// the mediator also holds — so the answer needs nothing but the envelope.
+    /// <c>next</c> is the DID of the key that decrypted it, in either spelling of a did:peer DID
+    /// (<see cref="CanonicalDid"/>). Only that DID counts — not another DID the mediator also holds —
+    /// so the answer needs nothing but the envelope.
     /// </summary>
     /// <param name="nextSubject">The DID subject of <c>next</c>.</param>
     /// <param name="recipientKid">The kid that decrypted the forward.</param>
     private static bool IsSelfAddressed(string nextSubject, string? recipientKid)
-        => DidSubject.DidSubjectOf(recipientKid) is { } decryptedBy
-           && string.Equals(nextSubject, decryptedBy, StringComparison.Ordinal);
+        => CanonicalDid.OfSubject(nextSubject) is { } addressed
+           && string.Equals(addressed, CanonicalDid.Of(recipientKid), StringComparison.Ordinal);
 
     /// <summary>
     /// Complete when every forward admitted before this call has been handed to the sink or

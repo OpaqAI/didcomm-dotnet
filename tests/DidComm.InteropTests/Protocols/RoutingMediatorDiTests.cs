@@ -245,6 +245,31 @@ public sealed class RoutingMediatorDiTests
         bobUnpack.Authenticated.Should().BeTrue();
     }
 
+    [Theory]
+    [InlineData(2, true)]
+    [InlineData(2, false)]
+    [InlineData(4, true)]
+    [InlineData(4, false)]
+    public async Task A_forward_to_the_other_spelling_of_a_registered_did_reaches_the_sink_with_next_as_sent(int numalgo, bool registeredLong)
+    {
+        // #126: a did:peer:2 and its did:peer:3, and both forms of a did:peer:4, are one recipient.
+        var sink = new CapturingSink();
+        var secrets = new InMemorySecretsResolver();
+        using var sp = BuildProvider(mediator: true, secrets, sink);
+        var mediator = await NewPeerAsync(sp, secrets);
+        var bob = await TwoSpellings.MintAsync(numalgo);
+        var (registered, next) = registeredLong ? (bob.Long, bob.Short) : (bob.Short, bob.Long);
+        sp.GetRequiredService<InMemoryForwardRecipientRegistry>().Register(registered);
+        var client = sp.GetRequiredService<DidCommClient>();
+        var inner = (await client.PackEncryptedAsync(NewProposal(mediator.Did, bob.Long), new PackEncryptedOptions(Recipients: new[] { bob.Long }, From: mediator.Did))).Message;
+        var packed = await client.PackEncryptedAsync(ForwardMessage.Create(mediator.Did, next, new[] { inner }), new PackEncryptedOptions(Recipients: new[] { mediator.Did }));
+
+        await sp.GetRequiredService<ProtocolDispatcher>().DispatchAsync(await client.UnpackAsync(packed.Message), client, sp.GetRequiredService<IOptions<DidCommOptions>>().Value);
+        await sp.GetRequiredService<ForwardHandler>().FlushAsync(Timeout);
+
+        sink.Results.Should().ContainSingle().Which.NextHop.Should().Be(next);
+    }
+
     [Fact]
     public async Task Expired_forward_is_dropped_by_the_handler_at_relay_time_even_when_unpack_accepted_it()
     {

@@ -347,7 +347,7 @@ public sealed class MessagePickup40DiTests
         var mediator = await DiPeers.NewAsync(sp, secrets);
         var mediation = sp.GetRequiredService<IMediationStore>();
         await mediation.GrantAsync(new MediationGrant(alice.Did, new[] { mediator.Did }), CancellationToken.None);
-        await mediation.UpdateRecipientsAsync(alice.Did, new[] { new RecipientUpdate(alice.Did, RecipientUpdateAction.Add) }, CancellationToken.None);
+        await mediation.UpdateRecipientsAsync(alice.Did, new[] { new RecipientChange(alice.Did, RecipientUpdateAction.Add) }, CancellationToken.None);
         (await sp.GetRequiredService<MessagePickupQueue>().DeliverAsync(alice.Did, PickupFixture.Payload(30))).Outcome.Should().Be(PickupDeliveryOutcome.Queued);
 
         var outcome = await DispatchAsync(sp, MessagePickup40.CreateStatusRequest(alice.Did, mediator.Did), mediator.Did);
