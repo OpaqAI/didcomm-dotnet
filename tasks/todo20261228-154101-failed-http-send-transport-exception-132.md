@@ -402,3 +402,11 @@ endpoint and for the target of a 307.
 **Left as it is:** .NET's own log lines of the `"didcomm"` client are written inside the pipeline. A provider that throws
 there ends the send as a failure, with a `202` already received. That is `HttpClient`'s doing; a host can take those
 loggers off with `RemoveAllLoggers()`.
+
+**Checks.**
+
+- [x] The new tests on the code that was reviewed: every finding red. On the fix: green.
+- [x] Broken once each on the fixed code: a plain `Dispose()` of the response, an unguarded close of a returned body's
+      stream, the disposed container wrapped like the rest. Each made at least two tests fail.
+- [x] Local gate on `1ca44bb`: Release build with warnings as errors, Core 3245 passed / 5 skipped, Mediator 6755 / 9,
+      Interop 3373 / 2, 0 failed, and `dotnet pack` with package validation against 1.5.1.
