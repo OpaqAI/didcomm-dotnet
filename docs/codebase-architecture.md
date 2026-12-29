@@ -577,8 +577,10 @@ mediator service section.
    message is unpacked is an `OperationCanceledException` whatever type it had, and so is a body that
    ends early or goes over the limit. An answer that is already read still counts: disposing the
    response (`ResponseCleanup`) or closing its body never replaces it, because the content can be the
-   host's own and throw. Nor does a logging provider that throws: the transports guard their lines, and
-   the facade logs through `QuietLogger`. Over WebSocket the
+   host's own and throw. Nor does a logging provider that throws at one of the library's lines: the
+   transports guard theirs, and the facade logs through `QuietLogger`. (.NET's own lines of the
+   `"didcomm"` client are written inside the pipeline, so a provider that throws there still ends the
+   send as a failure.) Over WebSocket the
    same holds from the first attempt on; what is refused before it (the guard's check, for one) keeps
    its own type, and an `ObjectDisposedException` leaves as it is only when the transport is disposed.
 8. The facade surfaces it as `SendResult`; for a return-route send over HTTP it first turns the

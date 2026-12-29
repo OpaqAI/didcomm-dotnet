@@ -40,8 +40,9 @@ have received it before the time ran out or the connection dropped, so send it a
   the mediator had pushed directly stayed in the mailbox and could be fetched again. A returned body
   that was read in full is also kept when closing its stream fails, and one whose length cannot be read is an
   unreadable body, as when the read itself fails.
-- **A logging provider that throws** no longer changes what `DidCommClient` does. The exception of its
-  "Send failed with ..." line replaced the failure, so a loop that catches `TransportException` ended.
+- **A logging provider that throws** at one of `DidCommClient`'s log lines no longer changes the outcome of
+  the call. The exception of the "Send failed with ..." line replaced the failure, so a loop that catches
+  `TransportException` ended.
 - **Your cancellation wins in more places.** A send you cancel while the body of a return-route answer is
   read is an `OperationCanceledException` also when the stream reports it as another type, or as the end of
   the body. It could come back as accepted, with its response discarded or cut short. The same holds for a
