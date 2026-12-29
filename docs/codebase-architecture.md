@@ -577,8 +577,8 @@ mediator service section.
    loop that retries is not ended by a fault that passes. And the caller's token, asked first: when it
    is cancelled, a failure before the answer, while a returned body is read, or while the returned
    message is unpacked is an `OperationCanceledException` whatever type it had, and so is a body that
-   ends early or goes over the limit. An answer that is already read still counts: disposing the
-   response (`ResponseCleanup`) or closing its body never replaces it, because the content can be the
+   ends early, goes over the limit or completes only after the cancellation. An answer that is already
+   read still counts: disposing the response (`ResponseCleanup`) or closing its body never replaces it, because the content can be the
    host's own and throw. Nor does a logging provider that throws at one of the library's lines: the
    transports guard theirs, and the facade logs through `QuietLogger`. (.NET's own lines of the
    `"didcomm"` client are written inside the pipeline, so a provider that throws there still ends the
@@ -1502,7 +1502,9 @@ HTTP response read (`HttpDidCommTransport.ReadCappedAsync`):
   (`ResponseHeadersRead`). The read runs outside the pipeline, so it is never retried: the request
   was delivered. Our timeout → `ReadTimeout`; anything else the stream throws (an `IOException`, an
   `HttpRequestException`, a decompressing handler's fault) → `ReadFailed`; the caller's
-  cancellation propagates.
+  cancellation propagates. After every read, before its bytes count, the caller's token and then the
+  budget are asked again (#132): a stream may report its cancelled read as the end of the body, or
+  hand over the last bytes after the deadline.
 - A discard returns `TransportResult(true, 200) { ResponseDiscarded = true }` and writes one guarded
   Warning (the reason, the limit and, for `ReadFailed`, the exception type name; never the URL or a
   body byte). Success returns the exact-size bytes in `ResponsePayload`.

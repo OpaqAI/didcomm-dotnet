@@ -40,12 +40,16 @@ have received it before the time ran out or the connection dropped, so send it a
   the mediator had pushed directly stayed in the mailbox and could be fetched again. A returned body
   that was read in full is also kept when closing its stream fails, and one whose length cannot be read is an
   unreadable body, as when the read itself fails.
+- **A reply that is not complete within `RequestTimeout` is discarded**, also when the response stream says
+  nothing about the time: it ends quietly, or hands over the last bytes too late. A return-route send then
+  is the `TransportException` with status 200 that it already was when the stream threw. It could return a
+  reply that came too late, or report success with no reply.
 - **A logging provider that throws** at one of `DidCommClient`'s log lines no longer changes the outcome of
   the call. The exception of the "Send failed with ..." line replaced the failure, so a loop that catches
   `TransportException` ended.
 - **Your cancellation wins in more places.** A send you cancel while the body of a return-route answer is
   read is an `OperationCanceledException` also when the stream reports it as another type, or as the end of
-  the body. It could come back as accepted, with its response discarded or cut short. The same holds for a
+  the body, or still completes it. It could come back as accepted, with its response discarded or cut short. The same holds for a
   send you cancel while the returned message is unpacked, and for a cancelled send through a `TrustedProxy`
   to a destination the outbound guard refuses.
 - **Logs and traces.** The "Send failed with ..." line, the other lines that name the type of a failed

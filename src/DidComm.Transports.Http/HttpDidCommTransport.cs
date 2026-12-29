@@ -429,10 +429,11 @@ public sealed class HttpDidCommTransport : IDidCommTransport
     /// So memory follows the bytes received, never the length a peer declares, and nothing scales
     /// with the body beyond the cap: peak memory is at most about twice the cap plus one chunk. The
     /// read is bounded by <see cref="HttpTransportOptions.RequestTimeout"/> (the resilience
-    /// pipeline's timeout ends with the headers). A body that is over the cap, late or unreadable
-    /// (whatever the response stream throws) yields an accepted result with
-    /// <see cref="TransportResult.ResponseDiscarded"/> and one Warning naming the reason and, for a
-    /// failed read, the exception's type; the caller's own cancellation propagates.
+    /// pipeline's timeout ends with the headers). A body that is over the cap, late (also when the
+    /// stream then ends quietly, or completes) or unreadable (whatever the response stream throws)
+    /// yields an accepted result with <see cref="TransportResult.ResponseDiscarded"/> and one Warning
+    /// naming the reason and, for a failed read, the exception's type; the caller's own cancellation
+    /// propagates.
     /// </summary>
     /// <param name="content">The response content.</param>
     /// <param name="cap">The most bytes to accept.</param>
@@ -462,7 +463,7 @@ public sealed class HttpDidCommTransport : IDidCommTransport
                     var read = 0;
                     while (read < body.Length)
                     {
-                        var n = await stream.ReadAsync(body.AsMemory(read), budget.Token).ConfigureAwait(false);
+                        var n = await ReadAsync(body.AsMemory(read)).ConfigureAwait(false);
                         if (n == 0)
                             return Discarded(DiscardReason.ReadFailed, cap, ct);
                         read += n;
@@ -480,14 +481,9 @@ public sealed class HttpDidCommTransport : IDidCommTransport
                     while (declared is null || total < limit)
                     {
                         var want = declared is null ? ChunkSize : (int)Math.Min(ChunkSize, limit - total);
-                        var n = await stream.ReadAsync(chunk.AsMemory(0, want), budget.Token).ConfigureAwait(false);
+                        var n = await ReadAsync(chunk.AsMemory(0, want)).ConfigureAwait(false);
                         if (n == 0)
-                        {
-                            // Without a declared length nothing else tells the end of the body from a
-                            // stream that reports the cancellation as its end.
-                            ct.ThrowIfCancellationRequested();
                             break;
-                        }
                         total += n;
                         if (total > cap)
                             return Discarded(DiscardReason.OverCap, cap, ct);
@@ -521,6 +517,17 @@ public sealed class HttpDidCommTransport : IDidCommTransport
                 {
                     // The stream can be host code. What was read, or why it was not, stands.
                 }
+            }
+
+            // Every read of the body. A stream may say nothing about a cancelled read: it reports the end
+            // of the body, or hands over the last bytes after all. So the tokens are asked before what it
+            // returned is used, the caller's first.
+            async ValueTask<int> ReadAsync(Memory<byte> into)
+            {
+                var n = await stream.ReadAsync(into, budget.Token).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                budget.Token.ThrowIfCancellationRequested();
+                return n;
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
