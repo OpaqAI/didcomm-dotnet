@@ -679,7 +679,10 @@ directly, and a proxy carries their connections only when the host names one.
   locally, best effort: the proxy looks it up again. A name that does not resolve, or that the
   lookup cannot take at all (longer than 255 characters; a #110 fix, L-075), is refused with a
   `TransportException` whose message names no host. Through a proxy the WebSocket handshake follows
-  no redirects (`AllowAutoRedirect = false`); direct, redirects are followed and each hop is pinned.
+  no redirects (`AllowAutoRedirect = false`); direct, .NET's handler follows them and each hop is
+  pinned. A redirect to an address without a host never gets to the callback: the handler rejects it
+  before it opens a connection. The transport sees a failed connect, so the reconnect pipeline asks the
+  original server again, up to `MaxReconnectAttempts` times.
 - **What the host owns.** The proxy must refuse internal destinations (egress filtering). Where only
   the proxy resolves names, `ResolveDnsNames = false` leaves names to it.
 - **Custom paths.** A replaced HTTP primary handler or a WebSocket `Connect` delegate decides how

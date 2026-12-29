@@ -424,6 +424,50 @@ public sealed class RewrappedReceiveTests
         host.LeakingLogLines().Should().BeEmpty();
     }
 
+    public static TheoryData<PlainPath, bool, bool> PathsAndUnencryptedMessages()
+    {
+        var data = new TheoryData<PlainPath, bool, bool>();
+        foreach (var path in Enum.GetValues<PlainPath>())
+        {
+            foreach (var signed in new[] { false, true })
+            {
+                data.Add(path, signed, false);
+                data.Add(path, signed, true);
+            }
+        }
+        return data;
+    }
+
+    /// <summary>
+    /// FR-CONSIST-04: for a message that was not encrypted, <c>to</c> is advisory, inside a layer as
+    /// without one. It is handed on, and <see cref="UnpackResult.RecipientAddressing"/> warns only
+    /// when the host declared its own identifiers.
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(PathsAndUnencryptedMessages))]
+    public async Task A_plaintext_or_signed_message_inside_that_names_someone_else_is_handed_on_with_the_advisory_verdict(PlainPath path, bool signed, bool declared)
+    {
+        await using var r = await PlainReceivers.StartAsync(o =>
+        {
+            if (declared)
+                o.ConfigureDidComm = b => b.Configure(x => x.OwnIdentifiers = new[] { "did:example:this-agent" });
+        });
+        var host = r.Host;
+        var message = new MessageBuilder().WithType(RecordingHandler.ProtocolUri + "/for-carol").WithFrom(host.Alice.Did).WithTo(host.Carol.Did).Build();
+        var inner = signed
+            ? await host.Alice.Client.PackSignedAsync(message, host.Alice.Did)
+            : await host.Alice.Client.PackPlaintextAsync(message);
+
+        var delivery = await r.DeliverAsync(path, await r.RewrapAsync(inner, layers: 1));
+
+        delivery.AssertAccepted(path);
+        var seen = delivery.Seen.Should().ContainSingle("it is handed on once").Subject.Unpacked;
+        seen.Message.Id.Should().Be(message.Id);
+        seen.Encrypted.Should().BeFalse("the layer's encryption says nothing about the message inside");
+        seen.NonRepudiation.Should().Be(signed);
+        seen.RecipientAddressing.Should().Be(declared ? RecipientAddressing.NotAddressed : RecipientAddressing.NotEvaluated);
+    }
+
     // ---- what is left as it arrived ----------------------------------------------------------------
 
     public enum OtherForward

@@ -276,7 +276,8 @@ public sealed class WebSocketDidCommTransport : IDidCommTransport, IAsyncDisposa
             Proxy = route?.Proxy,
             // Direct, a handshake redirect is followed and the callback pins each hop. Through a proxy
             // the callback sees only the proxy, and the destination check covers the first request
-            // only, so no redirect is followed.
+            // only, so no redirect is followed. A redirect to an address without a host never reaches the
+            // callback: the handler rejects it before it connects, which is a failed connect like any other.
             AllowAutoRedirect = route is null,
             // FR-TRN-15: DIDComm uses no cookies, and all endpoints share this handler.
             UseCookies = false,

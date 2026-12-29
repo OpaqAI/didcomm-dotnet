@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.WebSockets;
+using System.Runtime.CompilerServices;
 using System.Text;
 using AwesomeAssertions;
 using DidComm.Exceptions;
@@ -15,8 +16,9 @@ namespace DidComm.InteropTests.Transports;
 
 /// <summary>
 /// FR-TRN-13: an <c>http(s)</c> or <c>ws(s)</c> address without a host is refused before anything is
-/// sent, on the first request and after a 307, with the private-network check on or off. .NET parses such
-/// an address (its host is one invisible character) and reports an empty host.
+/// sent, over HTTP also after a 307, with the private-network check on or off. .NET parses such an
+/// address (its host is one invisible character) and reports an empty host. A redirect of a direct
+/// WebSocket handshake is .NET's to follow: it rejects such an address itself, as a failed connect.
 /// </summary>
 public sealed class HostlessAddressTests
 {
@@ -108,6 +110,32 @@ public sealed class HostlessAddressTests
 
         thrown.Should().BeOfType<TransportException>().Which.Message.Should().Be(NoHost);
         asked.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WebSocket_asks_the_original_server_again_when_a_handshake_redirect_names_no_host(bool blockPrivateNetworks)
+    {
+        // A direct connection: .NET's handler follows the redirect, not the transport. The Location has the
+        // server's own port, so a request to it on this machine would be recorded as GET /landed.
+        await using var origin = new StandInProxy();
+        var location = $"http://\u200F:{origin.Port}/landed";
+        new Uri(location).Host.Should().BeEmpty();
+        origin.Respond = c => c.WriteAsync(Encoding.UTF8.GetBytes(
+            $"HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+        var policy = new OutboundEndpointPolicy { BlockPrivateNetworks = blockPrivateNetworks };
+        policy.AllowedHosts.Add("127.0.0.1");
+        await using var transport = WebSocketProxyTestKit.Transport(
+            WebSocketProxyTestKit.DefaultPathOptions(policy, maxReconnectAttempts: 2, new StrongBox<int>()));
+
+        var thrown = await WebSocketProxyTestKit.SendFailsAsync(transport, WebSocketProxyTestKit.Request(new Uri($"ws://127.0.0.1:{origin.Port}/x")));
+
+        // Every request was an opening handshake and every answer a 307, so no message was sent.
+        origin.Requests.Should().Equal(Enumerable.Repeat("GET /x HTTP/1.1", 3), "the first try and both reconnects ask it. Chain: {0}", Describe(thrown));
+        (await origin.WaitForAnswersAsync(3, HangGuard)).Select(a => a.Status).Should().OnlyContain(s => s == "307 Temporary Redirect");
+        origin.Accepted.Should().Be(3);
+        thrown.Should().BeOfType<TransportException>().Which.InnerException.Should().BeOfType<WebSocketException>();
     }
 
     private static ServiceProvider HttpThrough(StandInProxy proxy, bool blockPrivateNetworks) => Build(o =>

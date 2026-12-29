@@ -19,6 +19,10 @@ over did:peer:
                | anoncrypt-sign | anoncrypt-authcrypt) and print the envelope. With
                --route m1.json[,m2.json] the packed envelope is additionally wrapped in
                routing-2.0 forward layers (didcomm-python's wrap_in_forward; m1 outermost).
+               didcomm-python sometimes shortens the message's one-time EC key (`epk`), and
+               didcomm-dotnet refuses that, so pack repeats until the key has its full width
+               (--epk full, the default) or, for the refusal cell, until it is short
+               (--epk short). See "The width of the epk" below.
   unpack       unpack an envelope with didcomm-python and print {message, metadata} with the
                metadata keys normalized to InteropCli's vocabulary (enc / kw / sig_alg / ...).
   unwrap-forward  act as one mediator hop: unpack a forward envelope addressed to --identity
@@ -346,6 +350,72 @@ def cmd_gen_message(args):
     write_output(args.out, json.dumps(message, indent=2))
 
 
+# --- the width of the epk ------------------------------------------------------------------
+#
+# RFC 7518 section 6.2.1.2: x and y of an EC key have the full width of the curve, leading zero
+# bytes included. Authlib, which makes didcomm-python's one-time key (`epk`), drops those bytes,
+# so about 1 message in 128 to a P-256 key carries a shortened `epk`. didcomm-dotnet refuses such
+# a message, and a cell that packs once would then fail at random. X25519 is not affected.
+
+EC_COORDINATE_BYTES = {"P-256": 32, "P-384": 48, "P-521": 66}
+
+# Tries for a full-width epk. Far more than P-256 needs; it is also enough for P-521, where about
+# 3 in 4 are short.
+FULL_EPK_TRIES = 50
+# Tries for a short one. At 1 in 128, all of them miss about once in 10^17 runs.
+SHORT_EPK_TRIES = 5000
+
+
+def describe_epk(packed: str):
+    """
+    (description, is_short) of the EC `epk` a JWE carries, or None if it carries none. A coordinate
+    with more bytes than the curve has is neither short nor full. It is an error at once: another try
+    must not hide it, and the refusal cell must not count it as a short one.
+    """
+    epk = json.loads(b64url_decode(json.loads(packed)["protected"])).get("epk", {})
+    width = EC_COORDINATE_BYTES.get(epk.get("crv"))
+    if width is None:
+        return None
+    x, y = (len(b64url_decode(epk[name])) for name in ("x", "y"))
+    text = f"{epk['crv']} epk, x {x} and y {y} of {width} bytes"
+    if x > width or y > width:
+        raise ValueError(f"{text}: longer than the curve allows")
+    return text, x < width or y < width
+
+
+def pack_until_epk(pack_once, want: str, force_short_first: bool) -> str:
+    """
+    Call pack_once() until the envelope's epk is as wanted ("full" or "short"), and say on stderr
+    how many tries that took. pack_once returns the envelope and the JWEs whose epk can be read
+    from outside; an envelope without an EC epk counts as full. force_short_first replaces the
+    first try by a short one, to prove that the next try recovers.
+    """
+    def attempt():
+        packed, visible = pack_once()
+        return packed, [epk for epk in map(describe_epk, visible) if epk is not None]
+
+    def find(want_short: bool, limit: int, current):
+        """The first of at most `limit` tries that fits; `current` is try 1."""
+        for tries in range(1, limit + 1):
+            packed, epks = current if tries == 1 else attempt()
+            if any(short for _, short in epks) == want_short:
+                return packed, epks, tries
+        raise RuntimeError(f"no {'short' if want_short else 'full-width'} epk in {limit} tries")
+
+    first = attempt()
+    if want == "short":
+        packed, epks, tries = find(True, SHORT_EPK_TRIES, first)
+    else:
+        if force_short_first and first[1]:
+            first = find(True, SHORT_EPK_TRIES, first)[:2]
+            print(f"pack: try 1 forced: {first[1][0][0]}", file=sys.stderr)
+        packed, epks, tries = find(False, FULL_EPK_TRIES, first)
+    if epks:
+        texts = "; ".join(text for text, _ in epks)
+        print(f"pack: {texts}, after {tries} {'try' if tries == 1 else 'tries'}", file=sys.stderr)
+    return packed
+
+
 def cmd_pack(args):
     resolvers = load_resolvers(args.identity)
     own_did = load_did(args.identity)
@@ -354,10 +424,11 @@ def cmd_pack(args):
         message = json.load(f)
 
     async def run():
+        """The envelope, and the JWEs in it whose epk can be read from outside."""
         if args.mode == "plaintext":
-            return (await pack_plaintext(resolvers, message)).packed_msg
+            return (await pack_plaintext(resolvers, message)).packed_msg, []
         if args.mode == "signed":
-            return (await pack_signed(resolvers, message, sign_frm=own_did)).packed_msg
+            return (await pack_signed(resolvers, message, sign_frm=own_did)).packed_msg, []
 
         if args.mode in ("authcrypt", "anoncrypt-authcrypt") and args.enc != "A256CBC-HS512":
             raise ValueError(f"didcomm-python authcrypt supports A256CBC-HS512 only, not {args.enc}")
@@ -373,6 +444,7 @@ def cmd_pack(args):
             resolvers, message, to=to, frm=frm, sign_frm=sign_frm, pack_config=config
         )
         packed = result.packed_msg
+        visible = [packed]
 
         # Mediated inbound (FR-IX-05 x routing): wrap the envelope in routing-2.0 forward
         # layers with didcomm-python's own wrap_in_forward. Routing keys are the mediator DIDs,
@@ -383,9 +455,17 @@ def cmd_pack(args):
                 resolvers, json.loads(packed), to=to, routing_keys=mediator_dids
             )
             packed = json.dumps(fwd.msg_encrypted.msg)
-        return packed
+            visible.append(packed)
+        # Not in `visible`: the authcrypt inside anoncrypt-authcrypt and the inner forward of a
+        # route through two mediators. Both use X25519 in every cell; a cell that puts a NIST
+        # curve there needs a check of its own.
+        return packed, visible
 
-    write_output(args.out, asyncio.get_event_loop().run_until_complete(run()))
+    loop = asyncio.get_event_loop()
+    write_output(args.out, pack_until_epk(
+        lambda: loop.run_until_complete(run()), args.epk,
+        force_short_first=os.environ.get("INTEROP_FORCE_SHORT_EPK") == "1",
+    ))
 
 
 # HISTORICAL NOTE (kept because the shape of this harness was argued over): through
@@ -665,6 +745,8 @@ def main():
     p.add_argument("--enc", default="A256CBC-HS512", choices=sorted(ANON_ALG_BY_ENC))
     p.add_argument("--message", required=True)
     p.add_argument("--route", help="comma-separated mediator identity files (forward wrap, outermost first)")
+    p.add_argument("--epk", default="full", choices=("full", "short"),
+                   help="pack again until an EC epk has its full width (default) or lacks leading zero bytes")
     p.add_argument("--out")
     p.set_defaults(func=cmd_pack)
 

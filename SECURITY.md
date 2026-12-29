@@ -1,16 +1,15 @@
 # Security Policy
 
-didcomm-dotnet implements security-critical cryptographic primitives — JWE (anoncrypt and authcrypt), JWS, ECDH-1PU key wrapping, AES-256-CBC-HMAC-SHA512, and AES-256-KW. Bugs in this code can compromise confidentiality, authenticity, or both. Please read this policy before reporting.
+didcomm-dotnet builds and opens security-critical envelopes: JWE (anoncrypt and authcrypt) and JWS. The cryptographic primitives under them (ECDH-1PU key wrapping, AES-256-CBC-HMAC-SHA512, AES-256-KW, signatures) come from DataProofsDotnet.Jose and NetCrypto; this library chooses the keys, checks whose they are and decides what to accept. Bugs in this code can compromise confidentiality, authenticity, or both. Please read this policy before reporting.
 
 ## Supported versions
 
-The project is in pre-alpha development. Until a `v1.0.0` is published, only the `main` branch is supported.
+The most recent minor release receives security fixes.
 
 | Version | Supported |
 |---|---|
-| `0.x.x` (pre-alpha) | Yes — `main` only |
-
-Once `v1.0.0` ships, the most recent minor release will receive security fixes; an updated table will replace this one.
+| `2.0.x` | Yes |
+| `1.5.x` and earlier | No. Upgrade to `2.0.x`; the 2.0.0 section of the [CHANGELOG](CHANGELOG.md) says what to do. |
 
 ## Reporting a vulnerability
 
@@ -64,9 +63,14 @@ This is what the library protects, and what it leaves to the host:
   `thid` and `pthid` (512 characters; a longer one is refused at unpack, so the thread state and
   problem-report budgets keyed by them stay small), how long a peer has to deliver
   each WebSocket message (`MessageReceiveTimeout`), queued messages and bytes per
-  recipient and per store, grants and registrations, sessions, forwards waiting for their `202` (a
-  `202` that is not taken within its deadline is withdrawn and the forward is not relayed), and an
-  HTTP delivery that is not read within the pickup lease.
+  recipient and per store, grants and registrations, sessions, how long a forward waits for its `202`
+  (10 seconds), and an HTTP delivery that is not read within the pickup lease.
+- **A forward still waiting for its `202` after those 10 seconds.** On a server that can abort a request,
+  such as Kestrel, it is dropped if the `202` has not started, and the request is aborted, so the sender
+  knows to send again. If the `202` has started, it is relayed. A server that can't abort, such as AWS
+  Lambda's, can still send the `202` later, so there the forward is relayed unless an error was sent. A
+  sender that gets no `202` in the end and sends again is then relayed twice. FR-ROUTE-11 in the PRD has
+  the exact rule.
 - **What the host must bound:** connections, request rates and slow clients, at the edge (a reverse
   proxy, or Kestrel's limits) as for any internet-facing ASP.NET Core service; and durable storage.
   The in-memory stores are for samples, tests and small hosts.
@@ -117,11 +121,12 @@ sends a close on each open connection and waits for the peer's answer, up to
 `WebSocketTransportOptions.SendTimeout` (30 s by default). It is one wait for all connections at
 once, not one per connection, and a peer that has not answered by then is cut off. So a peer that
 never answers can delay your shutdown by that much, and a very large `SendTimeout` makes the delay
-as large. With an infinite or non-positive `SendTimeout`, dispose does not wait.
+as large. With an infinite or non-positive `SendTimeout`, dispose does not wait for these answers.
+Before all that, a send that is still running gets up to `ConnectTimeout` plus `SendTimeout` to finish.
 
 ## Out of scope
 
-- Vulnerabilities in upstream dependencies — please report these to the respective project (`NSec.Cryptography`, `Portable.BouncyCastle`, `NetDid`, etc.)
+- Vulnerabilities in upstream dependencies — please report these to the respective project (`DataProofsDotnet.Jose`, `NetCrypto`, `NetDid`, etc.)
 - Issues that require physical access to the host machine
 - Denial of service through resource exhaustion that is **not** trivially exploitable from a single unauthenticated message
 - Misuse-resistance critiques that don't correspond to a concrete exploit (file these as enhancement issues)
@@ -129,14 +134,14 @@ as large. With an infinite or non-positive `SendTimeout`, dispose does not wait.
 
 ## Best practices for users
 
-Once the library is published, consumers should follow these practices:
+Consumers of the library should follow these practices:
 
 - **Never log or serialize private key material** — pass keys via `ISecretsResolver` and avoid `ToString()` on key types
-- **Back `ISecretsResolver` with an HSM, cloud KMS, or secure enclave in production** — the in-memory implementations are for development and testing only
+- **Keep private keys in an HSM, cloud KMS, or secure enclave in production** — a store whose keys never leave it is connected through `IOpaqueKeyResolver` (`DidComm.Adapters.NetDid` does this for a NetCrypto key store). In-memory key stores are for development and testing only
 - **Validate DID Documents from untrusted sources** before trusting `keyAgreement` or `authentication` verification methods (the resolver does signature/log verification; you choose whom to trust)
-- **Enforce `max_receive_bytes`** on every receiving endpoint to bound parser cost
-- **Honor `expires_time` on receive** — the library surfaces it but enforcement is application-layer
-- **Track `from_prior` rotations** — accepting a rotated DID without verifying the prior signature defeats the rotation guarantee
+- **Set `DidCommOptions.MaxReceiveBytes` to what your messages need** — every receive path refuses a larger message; the default is 1 MiB
+- **Check `expires_time` again before you act on a stored message** — `UnpackAsync` refuses a message that has already expired, but not one that expires while your application keeps it
+- **Act on `from_prior` rotations** — `UnpackAsync` verifies the prior DID's signature and reports the change in `UnpackResult.FromPrior`; your application has to record the new DID and stop using the old one
 
 ## Cryptographic-agility commitments
 

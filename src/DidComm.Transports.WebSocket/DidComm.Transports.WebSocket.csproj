@@ -5,7 +5,7 @@
     <AssemblyName>DidComm.Transports.WebSocket</AssemblyName>
     <PackageId>DidComm.Transports.WebSocket</PackageId>
     <Version>$(DidCommVersion)</Version>
-    <Description>WebSocket transport binding for didcomm-dotnet (PRD §9.3 / FR-TRN-09..11). Sender only; the ASP.NET Core WebSocket receive endpoint lives in DidComm.AspNetCore.</Description>
+    <Description>WebSocket transport binding for didcomm-dotnet (PRD §9.3 / FR-TRN-09..11). Sends messages, and can receive the ones a peer returns on the same connection; the ASP.NET Core WebSocket receive endpoint lives in DidComm.AspNetCore.</Description>
   </PropertyGroup>
 
   <ItemGroup>
