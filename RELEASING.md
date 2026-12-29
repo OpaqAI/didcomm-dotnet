@@ -47,7 +47,7 @@ publish all of them together from one tag, never one package alone.
 
 **Internals-coupled packages depend on each other at an exact version.** Where a package calls
 another's internals, its packed dependency on that package is exact (`[2.0.0]`), not a minimum
-(`>= 2.0.0`), so an app that mixes versions gets a restore warning (NU1608) or error (NU1107) instead
+(`>= 2.0.0`), so an app that mixes versions gets a restore warning (NU1608) or error (NU1107, NU1605) instead
 of a `MissingMethodException` at run time. Every other dependency between `DidComm.*` packages stays a
 minimum. The `<InternalsVisibleTo>` items in the `.csproj` files are the only list: at pack time
 [`Directory.Build.targets`](Directory.Build.targets) makes the dependency on each granting project
@@ -57,7 +57,7 @@ packing into an empty output directory with it must fail, which shows the check 
 `ShippedAssembliesListTests` pins the list of coupled pairs, so a new grant between shipped projects
 is a deliberate change; say what it does to consumers in the CHANGELOG. The detection works only among packages
 packed with this rule (2.0.0 and later): a published 1.5.x package declares a minimum on what is now
-an internals edge, so an app mixing it with a later package restores without a warning. NU1608 is a
+an internals edge, so an app mixing it with a later package can restore without a warning. NU1608 is a
 warning, so an app that wants a mix to fail the build sets `<WarningsAsErrors>NU1608</WarningsAsErrors>`
 (or keeps every `DidComm.*` package on one version through central package management).
 

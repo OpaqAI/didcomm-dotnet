@@ -63,10 +63,14 @@ This is what the library protects, and what it leaves to the host:
   `thid` and `pthid` (512 characters; a longer one is refused at unpack, so the thread state and
   problem-report budgets keyed by them stay small), how long a peer has to deliver
   each WebSocket message (`MessageReceiveTimeout`), queued messages and bytes per
-  recipient and per store, grants and registrations, sessions, forwards waiting for their `202` (one
-  whose `202` has not started within its deadline is dropped and its connection closed, so the sender
-  knows to send again; one whose `202` has started is relayed; FR-ROUTE-11 in the PRD has the exact
-  rule), and an HTTP delivery that is not read within the pickup lease.
+  recipient and per store, grants and registrations, sessions, how long a forward waits for its `202`
+  (10 seconds), and an HTTP delivery that is not read within the pickup lease.
+- **A forward still waiting for its `202` after those 10 seconds.** On a server that can abort a request,
+  such as Kestrel, it is dropped if the `202` has not started, and the request is aborted, so the sender
+  knows to send again. If the `202` has started, it is relayed. A server that can't abort, such as AWS
+  Lambda's, can still send the `202` later, so there the forward is relayed unless an error was sent. A
+  sender that gets no `202` in the end and sends again is then relayed twice. FR-ROUTE-11 in the PRD has
+  the exact rule.
 - **What the host must bound:** connections, request rates and slow clients, at the edge (a reverse
   proxy, or Kestrel's limits) as for any internet-facing ASP.NET Core service; and durable storage.
   The in-memory stores are for samples, tests and small hosts.
@@ -117,7 +121,8 @@ sends a close on each open connection and waits for the peer's answer, up to
 `WebSocketTransportOptions.SendTimeout` (30 s by default). It is one wait for all connections at
 once, not one per connection, and a peer that has not answered by then is cut off. So a peer that
 never answers can delay your shutdown by that much, and a very large `SendTimeout` makes the delay
-as large. With an infinite or non-positive `SendTimeout`, dispose does not wait.
+as large. With an infinite or non-positive `SendTimeout`, dispose does not wait for these answers.
+Before all that, a send that is still running gets up to `ConnectTimeout` plus `SendTimeout` to finish.
 
 ## Out of scope
 

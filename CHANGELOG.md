@@ -22,10 +22,10 @@ All notable changes to didcomm-dotnet are documented here. Format follows
 
 Steps 1 to 3 are for everyone. Each of the others starts with the case it is for.
 
-1. **Move every `DidComm.*` package to 2.0.0 together.** Packages that call each other's internals now
-   require each other at exactly the same version, so mixing 2.0.0 with a later version gives `NU1608`
-   or `NU1107` at restore. A 1.5.x package left behind restores without a warning, and can fail at run
-   time. ([details][2.0-pins])
+1. **Move every `DidComm.*` package to 2.0.0 together.** A 1.5.x package left behind can restore without
+   a warning and then fail at run time. From 2.0.0 on, packages that call each other's internals require
+   each other at exactly the same version, so mixing those with a later version shows up at restore, as
+   `NU1608`, `NU1107` or `NU1605`. ([details][2.0-pins])
 2. **Raise the dependencies you reference yourself** to at least NetDid 5.0.0, NetCid 1.7.0, NetCrypto
    2.0.0, DataProofsDotnet 3.0.0, Microsoft.Extensions 10.0.16 and Polly 8.9.1. A lower direct reference
    fails restore with `NU1605`. ([details][2.0-dependencies])
@@ -44,17 +44,22 @@ Steps 1 to 3 are for everyone. Each of the others starts with the case it is for
    comes from an open circuit breaker, which the second list explains. ([details][2.0-send-failures])
 6. **If your host reaches other agents through a proxy, set `TrustedProxy`** on both the HTTP and the
    WebSocket transport. They now connect directly and ignore `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`
-   and the system's proxy settings, so until you name the proxy, sends fail or go around it. The proxy
-   must refuse internal destinations itself, because the library can't see where a connection goes
-   after it. ([details][2.0-proxy])
+   and the system's proxy settings, so until you name the proxy, sends fail or go around it. If only the
+   proxy can resolve names, also set `OutboundEndpointPolicy.ResolveDnsNames = false`. The proxy must
+   refuse internal destinations itself, because the library can't see where a connection goes after it.
+   ([details][2.0-proxy])
 7. **If you need cookies over HTTP, turn them on again,** for example for a load balancer's sticky
    sessions. The HTTP and WebSocket transports no longer keep or send any. After `UseHttpTransport`, add
    `services.AddHttpClient("didcomm").UseSocketsHttpHandler((handler, _) => handler.UseCookies = true);`
    ([details][2.0-cookies])
-8. **If you set `AllowSameSocketReplies`, the sender must now ask for replies on its connection.** The
-   first message on the connection must be authcrypted and carry `return_route: all` and a current
-   `created_time`. (`SendOptions.ReturnRoute`, new in 2.0.0, sets both headers.) Otherwise your handler
-   still runs, but its reply is not sent. ([details][2.0-return-route])
+8. **If you set `AllowSameSocketReplies`, the sender must now ask for replies on its connection,** with
+   an authcrypted message that carries `return_route: all` and a current `created_time`.
+   (`SendOptions.ReturnRoute`, new in 2.0.0, sets the first; `SendAsync` adds the second if it is
+   missing.) Until then, your handler still runs for a message without `return_route`, but its reply is
+   not sent. An authcrypted message that asks for replies without a current time is dropped before your
+   handler. This library's WebSocket transport discards the replies unless the sender sets
+   `ReceiveInbound = true` and registers a consumer, for example with `UseInboundDispatch()`.
+   ([details][2.0-return-route])
 9. **If you wrote your own `IThreadStateStore`, compare ids ignoring letter case,** as the spec
    requires and the library now does. Otherwise a peer that changes the letter case of an id starts a
    new thread. ([details][2.0-id-case])
@@ -86,15 +91,16 @@ If you only pack and unpack messages, only the first two points concern you.
 - **The endpoints that call your registered handlers** (`MapDidCommEndpoint(pattern)` and
   `MapDidCommWebSocket(pattern)`) drop two kinds of authcrypted message if they have no current
   `created_time` or are a repeat: those with `return_route: all` or `thread`, and those of Coordinate
-  Mediation and Message Pickup. `DidCommClient.SendAsync` adds the time itself in 2.0.0. Over HTTP, a
-  message with `return_route: all` can be answered `200` with your handler's reply as the body, instead
+  Mediation and Message Pickup. In 2.0.0, `DidCommClient.SendAsync` adds the time to these if they have
+  none. Over HTTP, a message with `return_route: all` can be answered `200` with your handler's reply as the body, instead
   of `202`. ([details][2.0-return-route])
 - **A WebSocket peer has 60 seconds to deliver each message,** and a new connection has 60 seconds for
   its first one. After that it is closed with status 1008. A connection that has delivered a message
   may then stay idle. `MessageReceiveTimeout` changes the limit. ([details][2.0-receive-limit])
 - **A message inside a forward addressed to you is read.** Some mediators wrap a message once more, for
-  its recipient. Your endpoint used to answer such a forward `202` and never read the message inside; it
-  now passes that message to your code. ([details, in the entry on direct push][2.0-endpoints])
+  its recipient. Your endpoint used to accept such a forward and never read the message inside; it now
+  passes that message to your code, or refuses the delivery (`400` over HTTP) if what is inside is not a
+  message for you. ([details, in the entry on direct push][2.0-endpoints])
 - **Trust Ping and Discover Features answer in the thread that the request names** with `thid`. They
   used to answer on the request's `id`. ([details][2.0-threads])
 - **WebSocket messages go out as text frames,** not binary ones; STOMP frames stay binary. 1.5.x peers
@@ -110,9 +116,9 @@ If you only pack and unpack messages, only the first two points concern you.
   destination (`403` or `407`, for example), the send fails on the first attempt. The HTTP transport used
   to retry it, and counted it towards its circuit breaker. A SOCKS proxy's refusal is still retried.
   ([details][2.0-refusal])
-- **Disposing the WebSocket transport can take up to `WebSocketTransportOptions.SendTimeout`** (30
-  seconds by default), because it waits for its peers to answer the close.
-  ([details, in the entry on Message Pickup 4.0][2.0-dispose])
+- **Disposing the WebSocket transport can take longer, by up to `WebSocketTransportOptions.SendTimeout`**
+  (30 seconds by default), because it now waits for its peers to answer the close. As before, it first
+  gives running sends time to finish. ([details, in the entry on Message Pickup 4.0][2.0-dispose])
 
 **Security.** 1.5.1 brings in `Microsoft.Bcl.Cryptography` 10.0.2, which
 [GHSA-jhxf-6qff-p2jg](https://github.com/advisories/GHSA-jhxf-6qff-p2jg) flags. 2.0.0 brings in 10.0.16;

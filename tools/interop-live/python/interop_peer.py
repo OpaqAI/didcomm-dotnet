@@ -367,13 +367,20 @@ SHORT_EPK_TRIES = 5000
 
 
 def describe_epk(packed: str):
-    """(description, is_short) of the EC `epk` a JWE carries, or None if it carries none."""
+    """
+    (description, is_short) of the EC `epk` a JWE carries, or None if it carries none. A coordinate
+    with more bytes than the curve has is neither short nor full. It is an error at once: another try
+    must not hide it, and the refusal cell must not count it as a short one.
+    """
     epk = json.loads(b64url_decode(json.loads(packed)["protected"])).get("epk", {})
     width = EC_COORDINATE_BYTES.get(epk.get("crv"))
     if width is None:
         return None
     x, y = (len(b64url_decode(epk[name])) for name in ("x", "y"))
-    return f"{epk['crv']} epk, x {x} and y {y} of {width} bytes", x != width or y != width
+    text = f"{epk['crv']} epk, x {x} and y {y} of {width} bytes"
+    if x > width or y > width:
+        raise ValueError(f"{text}: longer than the curve allows")
+    return text, x < width or y < width
 
 
 def pack_until_epk(pack_once, want: str, force_short_first: bool) -> str:
@@ -388,11 +395,11 @@ def pack_until_epk(pack_once, want: str, force_short_first: bool) -> str:
         return packed, [epk for epk in map(describe_epk, visible) if epk is not None]
 
     def find(want_short: bool, limit: int, current):
+        """The first of at most `limit` tries that fits; `current` is try 1."""
         for tries in range(1, limit + 1):
-            packed, epks = current
+            packed, epks = current if tries == 1 else attempt()
             if any(short for _, short in epks) == want_short:
                 return packed, epks, tries
-            current = attempt()
         raise RuntimeError(f"no {'short' if want_short else 'full-width'} epk in {limit} tries")
 
     first = attempt()

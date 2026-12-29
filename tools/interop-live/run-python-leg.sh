@@ -81,6 +81,9 @@ PEER=("$VENV/bin/python" "$SCRIPT_DIR/python/interop_peer.py")
 echo "python: $("$VENV/bin/python" -c 'import platform, sys; print(platform.python_implementation(), platform.python_version(), "from", sys.base_prefix)')" >&2
 echo "didcomm-python: $("$VENV/bin/pip" show didcomm | grep -i ^version)" >&2
 
+# ── the peer's own checks ─────────────────────────────────────────────────────────────────
+"$VENV/bin/python" -B "$SCRIPT_DIR/python/test_interop_peer.py" >&2
+
 # ── didcomm-dotnet CLI ────────────────────────────────────────────────────────────────────
 if [ -z "${INTEROP_CLI:-}" ]; then
     dotnet build "$REPO_ROOT/tools/InteropCli/InteropCli.csproj" -c Release --nologo -v quiet >&2

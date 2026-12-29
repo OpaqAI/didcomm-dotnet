@@ -1811,3 +1811,15 @@ Format per entry:
 - **How to apply:** When a new check goes into a component that can be switched off, ask what the switch is for. If
   the check answers another question, make it a function of its own and call it on every path. Test it with the
   switch in both positions, and on every hop. See [[L-101]].
+
+## L-104 — A sentence that says what happens needs its "when": check the other case before writing it as a rule.
+
+- **Lesson:** The release lead said "your handler still runs", "restores without a warning" and "is dropped, so the
+  sender knows to send again". Each was true in the case I had in mind, and wrong in another one a reader can meet:
+  a message with the header but no time, the other package mix, a server that can't abort a request. I had taken
+  the sentences from our own entries and checked that the texts agreed, not that they were true.
+- **Why:** The review of #154 ran four messages on one socket and two package mixes, and got the opposite answer
+  each time. Someone who acts on such a sentence loses messages, or doesn't look for the problem.
+- **How to apply:** For each sentence with "still", "always", "never", "every", "only", or with dropped, relayed,
+  answered, retried, ask for which input, option, transport, version mix or server it is false, and run that one.
+  Then have someone who doesn't know the text check it the same way. See [[L-103]].

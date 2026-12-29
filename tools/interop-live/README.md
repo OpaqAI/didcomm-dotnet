@@ -14,6 +14,7 @@ this harness runs nightly, on release, and on demand
 |---|---|
 | `tools/InteropCli` | The didcomm-dotnet side: `mint` / `pack` / `unpack` / `unwrap-forward` over the **real** `DidCommClient` + `UseNetDidResolver()` wiring (net-did composite resolver, did:key + did:peer), and `mediator-pickup`, which runs a real didcomm-dotnet mediator in process (see [Through a running didcomm-dotnet mediator](#through-a-running-didcomm-dotnet-mediator-95)). |
 | `python/interop_peer.py` | The didcomm-python side: same CLI shape, driving `didcomm==0.3.2` (sicpa-dlab/didcomm-python) directly. Pins in `python/requirements.txt`. |
+| `python/test_interop_peer.py` | Checks of that script's rules on the width of the `epk` ([below](#shortened-ec-keys-from-didcomm-python)). The python leg runs them first and stops if one fails. |
 | `jvm/src/InteropPeer.java` | The didcomm-jvm side: same CLI shape, driving `org.didcommx:didcomm:0.3.2` — plain `javac`/`java`, jars pinned by version + SHA-256 in `jvm/fetch-deps.sh` (no Gradle/Maven). |
 | `run-python-leg.sh` / `run-jvm-leg.sh` | One leg each: mint the identity set, run the matrix in both directions, verify the published vectors, print/emit a per-cell PASS/FAIL/N-A table, exit 1 on any FAIL. The python leg has one more cell, which must be REFUSED (see [Shortened EC keys from didcomm-python](#shortened-ec-keys-from-didcomm-python)). A missing or empty `packed/didcomm-dotnet/` vector set hard-fails the leg — FR-IX-06 is a MUST, so an uninitialized fixtures submodule turns the leg red instead of silently shrinking the tally. The python leg exits 2 before running anything if its interpreter is outside CPython 3.9–3.12 (see Pinned versions). |
 | `run-mediator-leg.sh` | The mediator leg: the Hyperledger Identus mediator in Docker against our wallet, our sender and our mediator (see [Mediator leg](#mediator-leg-98)). Exits 2 before running anything when Docker, curl, dotnet or a CPython 3.9–3.12 is missing. |
@@ -379,7 +380,8 @@ expands them. So two things in the python leg deal with the `epk`:
 - **The cells with a P-256 `epk` pack again until it has its full width.** These are the three inbound
   cells `anoncrypt P-256` (twice) and `authcrypt P-256`; without this, about 1 run in 40 would fail.
   `interop_peer.py pack` tries at most 50 times, and the leg prints the width and the number of tries under
-  the cell. It checks each `epk` that can be read from outside. The hidden ones (inside
+  the cell. A coordinate with more bytes than the curve has fails the cell at once, here and in the cell
+  below. The script checks each `epk` that can be read from outside. The hidden ones (inside
   `anoncrypt(authcrypt)`, and the inner forward of the 2-mediator cell) use X25519.
 - **The cell `anoncrypt P-256, shortened epk` must be refused.** didcomm-python packs until the `epk` is
   short, and must be able to open the message itself with the recipient's keys, so nothing else is wrong
