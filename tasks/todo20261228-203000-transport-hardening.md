@@ -21,8 +21,9 @@ empty-host addresses in the cookie PR"). 3 and 4 are ours.
 
 ## Choices of ours
 
-- The check of 2 stays off when `BlockPrivateNetworks` is `false`: that switch is documented to turn the
-  whole check off.
+- The guard's part of 2 stays off when `BlockPrivateNetworks` is `false`: that switch is documented to turn
+  the whole guard off. The transports check for a host themselves, whatever the switch says. (At first they
+  did not; the review of #157 found it.)
 - Any scheme but `http`, `https`, `ws` and `wss` may have no host, because the check also sees the
   addresses of custom transports.
 - One pull request for the four parts: each is small, and they touch the same files.
@@ -56,3 +57,20 @@ check of the six published ones.
 - **`main` merged in again after #156** (`79a8d3a`): one conflict, in the CHANGELOG, both entries kept. The
   entry of #126 now says when two copies of one message are returned once, as the approving review of #156
   asked (review 6538877323).
+
+### Review of #157, round 1 (6539111346 on `87a3b63`)
+
+- [x] **P2: with `BlockPrivateNetworks = false`, a send to an address without a host could still succeed.**
+      Through a `TrustedProxy` that answered `202`, the send was reported as accepted, also after a 307. The
+      question "does this address have a host" is now `OutboundEndpointGuard.RequireHost`, separate from the
+      policy. Both transports ask it before every request, a WebSocket `Connect` delegate of the host included.
+- [x] **P2: `ReadWebRedirect` read the host as written, not in its wire form.** It now asks
+      `RequireHost` and reads the host with `WireHost`, as the outbound guard does. PRD FR-OOB-05, the XML docs and the CHANGELOG say that DNS
+      names are not looked up.
+- [x] **Found while fixing it:** the parser refuses `http://./`, but not with an invisible character in front of
+      the dot. Such a host names nothing either, so it counts as none. A scan of all one-character hosts and the
+      pairs of 33 invisible or dot-like characters found no other host that is empty in only one form.
+- [x] A host without a wire form is left to the client, which fails on it with its own error
+      (`A_send_to_a_host_without_an_ASCII_form_fails_with_the_clients_own_error`, #131).
+- [x] Each part taken out again: the transport checks turn 3 (HTTP), 1 (HTTP after a 307) and 3 (WebSocket)
+      tests red, the wire form 5, the lone dot 2.

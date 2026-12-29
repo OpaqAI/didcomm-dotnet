@@ -1800,3 +1800,14 @@ Format per entry:
   run once with `HTTPS_PROXY` set to a dead address. And I had asked the caller's token after a quiet end of the
   body, but not the time limit, and only on one of two read paths. When a check is added for one signal, list the
   other signals that arrive the same way and the other places that read them.
+
+## L-103 — "Is it valid?" and "is it allowed?" are two questions; a switch for one never turns off the other.
+
+- **Lesson:** I put the refusal of an address without a host into the outbound guard, behind the switch that turns
+  its private-network check off, and wrote a test that pinned the gap as "the documented no-op". A spec's "must be
+  rejected" is about the input. It holds on a trusted network too, so it goes where every request passes.
+- **Why:** The review of #157 set `BlockPrivateNetworks = false` and got `Accepted = true` from a proxy for a POST to
+  an address without a host, on the first request and after a 307.
+- **How to apply:** When a new check goes into a component that can be switched off, ask what the switch is for. If
+  the check answers another question, make it a function of its own and call it on every path. Test it with the
+  switch in both positions, and on every hop. See [[L-101]].

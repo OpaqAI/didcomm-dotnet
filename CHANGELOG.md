@@ -22,9 +22,13 @@ A WebSocket `Connect` delegate and an HTTP primary handler of your own are not c
 .NET accepts some addresses whose host is empty. RFC 9110 §4.2.1 says such an address is invalid and must
 be rejected.
 
-- **Sending:** the outbound endpoint check (`OutboundEndpointGuard`) refuses it with a `TransportException`.
-  An address of a custom transport's scheme, such as `memq:///inbox`, may still have no host.
-- **`OutOfBand.ReadWebRedirect`** returns `null` for it, as for every other unsafe URL.
+- **Sending:** the HTTP and WebSocket transports refuse it with a `TransportException` before anything is
+  sent, also after a 307 and with `BlockPrivateNetworks = false`. `OutboundEndpointGuard` refuses it too,
+  unless that setting is `false`. An address of a custom transport's scheme, such as `memq:///inbox`, may
+  still have no host.
+- **`OutOfBand.ReadWebRedirect`** returns `null` for it. It now also reads the host in the form a client
+  connects to before it looks for a private or reserved IP address, as the outbound check does. It still
+  doesn't look up DNS names, so check where the URL leads before you navigate there.
 
 You don't need to change anything.
 

@@ -488,6 +488,9 @@ public sealed class WebSocketDidCommTransport : IDidCommTransport, IAsyncDisposa
                 scheme: request.Endpoint.Scheme);
         }
 
+        // FR-TRN-13: an address without a host is refused, whatever the policy says and whoever connects.
+        OutboundEndpointGuard.RequireHost(request.Endpoint);
+
         // SSRF defense, layer 1: reject obvious private / loopback / metadata hosts up front with a
         // clear error. The authoritative defense is the connect-time IP pinning in _pinnedInvoker
         // (see constructor), which additionally covers DNS rebinding and ResolveDnsNames = false. A

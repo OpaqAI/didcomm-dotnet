@@ -547,7 +547,9 @@ mediator service section.
 5. A resolved endpoint URI is checked against the queue URI and validated by
    `OutboundEndpointGuard` against `DidCommOptions.OutboundEndpointPolicy` before any network
    activity (an override is the caller's and skips the guard). The guard also refuses an `http(s)` or
-   `ws(s)` address without a host; a custom transport's address may have none. The URI is read through
+   `ws(s)` address without a host; a custom transport's address may have none. With
+   `BlockPrivateNetworks = false` the guard checks nothing, so both transports ask that one question
+   themselves (`OutboundEndpointGuard.RequireHost`), over HTTP on every hop. The URI is read through
    `UntrustedUri`, as every address in a peer's DID document, message or HTTP answer is: .NET 10's
    `Uri.TryCreate` throws on some text instead of answering `false` (dotnet/runtime#1487, fixed in .NET 11).
 6. The `TransportRequest` carries the effective header and, for an authcrypt send delivered
