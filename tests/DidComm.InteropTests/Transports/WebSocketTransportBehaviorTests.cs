@@ -993,8 +993,10 @@ public sealed class WebSocketTransportBehaviorTests
     public async Task DisposeAsync_drains_multiple_wedged_endpoints_concurrently_not_serially()
     {
         // #69 adversarial fix 5 (test added by issue #72): the drain iterates endpoints
-        // concurrently, so N wedged endpoints cost ~1× DrainBudget, not N×. Three sends ignore
+        // concurrently, so N wedged endpoints cost ~1× DrainBudget, not N×. Twelve sends ignore
         // cancellation and never return, each holding its endpoint's gate past the whole budget.
+        const int endpoints = 12;
+        using var connecting = new SemaphoreSlim(0);
         var options = Options.Create(new WebSocketTransportOptions
         {
             AllowedSchemes = new[] { "ws" },
@@ -1002,24 +1004,29 @@ public sealed class WebSocketTransportBehaviorTests
             ConnectTimeout = TimeSpan.FromMilliseconds(400),
             SendTimeout = TimeSpan.FromMilliseconds(400),
             WebSocketFactory = () => new TrackingWebSocket(),
-            Connect = (_, _, _) => new TaskCompletionSource().Task, // ignores cancellation: wedged forever
+            Connect = (_, _, _) =>
+            {
+                connecting.Release();
+                return new TaskCompletionSource().Task; // ignores cancellation: wedged forever
+            },
         });
         var transport = new WebSocketDidCommTransport(options);
-        var wedged = new[] { "/a", "/b", "/c" }
-            .Select(path => Task.Run(() => transport.SendAsync(
-                new TransportRequest(new Uri($"ws://agents.r.us{path}"), new byte[] { 1 }, "application/didcomm-encrypted+json"),
+        var wedged = Enumerable.Range(0, endpoints)
+            .Select(i => Task.Run(() => transport.SendAsync(
+                new TransportRequest(new Uri($"ws://agents.r.us/{i}"), new byte[] { 1 }, "application/didcomm-encrypted+json"),
                 default)))
             .ToArray();
-        await Task.Delay(200); // all three sends are inside their connects, holding their gates
+        for (var i = 0; i < endpoints; i++)
+            (await connecting.WaitAsync(TimeSpan.FromSeconds(10))).Should().BeTrue("precondition: every send is inside its connect, holding its gate");
 
         var sw = System.Diagnostics.Stopwatch.StartNew();
         await transport.DisposeAsync();
         sw.Stop();
 
         // DrainBudget = ConnectTimeout + SendTimeout = 0.8 s per endpoint. A serial drain costs
-        // ≥ 2.4 s for three wedged endpoints; a concurrent one ~0.8 s. The bound leaves CI headroom
-        // while staying well under the serial floor.
-        sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(2),
+        // ≥ 9.6 s for twelve wedged endpoints; a concurrent one ~0.8 s. The bound is far from both:
+        // with three endpoints and 2 s, a slow CI runner once took 2.1 s for a concurrent drain.
+        sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(6),
             "N wedged endpoints must drain concurrently (~1× budget), not serially (N× budget)");
         GC.KeepAlive(wedged); // the wedged sends never complete; dispose abandons them by design
     }

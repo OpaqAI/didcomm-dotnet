@@ -123,6 +123,9 @@ public sealed class PickupV4LiveEndToEndTests
         await PickupE2E.StopAsync(stream4, next4, cts4);
 
         // Each client's dispatcher got exactly one push, in its own version's delivery.
+        // L-065: a stream gets a push before the client's observers do; wait for the records asserted.
+        await seen3.WaitForAsync(mediator.Did, r => r.Attachments == 1, "the push reached the 3.0 client's observers");
+        await seen4.WaitForAsync(mediator.Did, r => r.Attachments == 1, "the push reached the 4.0 client's observers");
         await harness3.Dispatcher.FlushObserversAsync(MediatorTestServer.Timeout);
         await harness4.Dispatcher.FlushObserversAsync(MediatorTestServer.Timeout);
         seen3.From(mediator.Did).Should().ContainSingle(r => r.Attachments == 1).Which.Kind.Should().Be("3.0/delivery");
@@ -297,6 +300,8 @@ public sealed class PickupV4LiveEndToEndTests
         await Qa2.StoreHoldsAsync(mediator, 0, "m3 was acknowledged");
         await PickupE2E.StopAsync(stream, last, cts);
 
+        // L-065: the store removes m3 before the dispatcher hands its acknowledgement to the observers.
+        await MediatorTestServer.WaitUntilAsync(() => observer.From(bob.Did).Count(r => r.Kind == "4.0/messages-received") >= 3, "the acknowledgements of m1, m2 and m3 reached the observers");
         await mediator.FlushObserversAsync();
         var kinds = observer.PickupKindsFrom(bob.Did);
         kinds.Should().OnlyContain(k => k.StartsWith("4.0/", StringComparison.Ordinal));

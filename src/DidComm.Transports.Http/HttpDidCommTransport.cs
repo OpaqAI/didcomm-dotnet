@@ -149,7 +149,8 @@ public sealed class HttpDidCommTransport : IDidCommTransport
     /// <exception cref="TransportException">
     /// The send failed. With an <see cref="TransportException.HttpStatusCode"/>: the endpoint answered,
     /// and not with a 2xx (a redirect that is not followed included). Without one: the endpoint's scheme
-    /// is not allowed; through a <see cref="HttpTransportOptions.TrustedProxy"/>, the outbound guard
+    /// is not allowed; the address, or the one a 307 names, names no host; through a
+    /// <see cref="HttpTransportOptions.TrustedProxy"/>, the outbound guard
     /// refused the destination before the request went out; or the request got no answer, because the
     /// circuit breaker of the address is open, no answer came in time, the outbound guard refused the
     /// address as the connection opened, the connection failed, or a handler of the host, or the factory
@@ -192,19 +193,19 @@ public sealed class HttpDidCommTransport : IDidCommTransport
 
         for (var hop = 0; hop <= _options.MaxRedirectHops; hop++)
         {
-            // FR-TRN-13: through a TrustedProxy, vet this hop's destination before anything is sent.
+            // FR-TRN-13: this hop's address must have a host, whatever the policy says. Through a
+            // TrustedProxy, its destination is vetted here too, before anything is sent.
             // Deterministic, so it is thrown before the pipeline: never retried, never counted. This
             // refusal is our own answer, so it is not mapped below.
-            if (_destinationCheck is not null)
+            try
             {
-                try
-                {
+                OutboundEndpointGuard.RequireHost(currentUri);
+                if (_destinationCheck is not null)
                     await _destinationCheck.ValidateAsync(currentUri, ct).ConfigureAwait(false);
-                }
-                catch (TransportException ex) when (ct.IsCancellationRequested)
-                {
-                    throw Cancelled(ex, ct);
-                }
+            }
+            catch (TransportException ex) when (ct.IsCancellationRequested)
+            {
+                throw Cancelled(ex, ct);
             }
 
             // Build a fresh HttpRequestMessage on every Polly attempt — the BCL HttpClient

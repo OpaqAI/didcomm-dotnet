@@ -49,7 +49,8 @@ public sealed class OutboundEndpointGuard
     /// lookup refuses outright (longer than 255 characters), is refused too. The host is classified
     /// as it is sent on the wire (<see cref="Uri.IdnHost"/>, after IDNA mapping), so a host written
     /// with look-alike characters that maps to an IP literal (<c>127。0。0。1</c>) is classified as
-    /// that literal.
+    /// that literal. An <c>http</c>, <c>https</c>, <c>ws</c> or <c>wss</c> address without a host is
+    /// refused; an address of any other scheme may have none.
     /// </summary>
     /// <remarks>
     /// The name lookup blocks the calling thread and takes no cancellation token. The library's own
@@ -123,20 +124,21 @@ public sealed class OutboundEndpointGuard
 
     /// <summary>
     /// The host of <paramref name="endpoint"/> in its wire form when it has to be classified;
-    /// <c>null</c> when the policy lets it through as it is (blocking off, an empty host, an
-    /// allow-listed host).
+    /// <c>null</c> when the policy lets it through as it is (blocking off, an allow-listed host, an
+    /// address without a host in a scheme that needs none).
     /// </summary>
     /// <param name="endpoint">The endpoint.</param>
+    /// <exception cref="TransportException">The address names no host and its scheme needs one, or the host has no wire form.</exception>
     private string? HostToCheck(Uri endpoint)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
         if (!_policy.BlockPrivateNetworks)
             return null;
 
-        // The wire form: what the HTTP stack writes in the request line or the CONNECT authority, and
-        // what a proxy acts on. DnsSafeHost keeps the written Unicode form, which can hide a literal.
-        var host = HostForm(endpoint, static e => e.IdnHost);
-        if (string.IsNullOrEmpty(host) || _policy.AllowedHosts.Contains(host)
+        RequireHost(endpoint);
+        var host = WireHost(endpoint);
+        if (host.Length == 0
+            || _policy.AllowedHosts.Contains(host)
             || _policy.AllowedHosts.Contains(HostForm(endpoint, static e => e.DnsSafeHost)))
         {
             // An entry matches either spelling of the same host (an ASCII host is spelled the same
@@ -145,6 +147,31 @@ public sealed class OutboundEndpointGuard
         }
         return host;
     }
+
+    /// <summary>
+    /// Refuse an <c>http</c>, <c>https</c>, <c>ws</c> or <c>wss</c> address that names no host: RFC 9110
+    /// §4.2.1 says it is invalid and must be rejected. An address of another scheme, a custom
+    /// transport's, may have none. This is about the address, not about where it leads, so the library's
+    /// transports ask it before every request they send, whatever the policy says.
+    /// </summary>
+    /// <param name="endpoint">The endpoint.</param>
+    /// <exception cref="TransportException">The address names no host.</exception>
+    internal static void RequireHost(Uri endpoint)
+    {
+        // Only dots name no host either. Uri refuses http://./ as it stands, but not with an invisible
+        // character in front of the dot.
+        if (endpoint.Scheme is "http" or "https" or "ws" or "wss" && endpoint.Host.AsSpan().Trim('.').IsEmpty)
+            throw new TransportException("Refusing to send: the destination address has no host.", httpStatusCode: null, scheme: endpoint.Scheme);
+    }
+
+    /// <summary>
+    /// The host of <paramref name="endpoint"/> in its wire form: what the HTTP stack writes in the request
+    /// line or the CONNECT authority, and what a proxy acts on. (<see cref="Uri.DnsSafeHost"/> keeps the
+    /// written Unicode form, which can hide an IP literal.)
+    /// </summary>
+    /// <param name="endpoint">The endpoint.</param>
+    /// <exception cref="TransportException">The host has no wire form.</exception>
+    internal static string WireHost(Uri endpoint) => HostForm(endpoint, static e => e.IdnHost);
 
     /// <summary>Refuse <paramref name="endpoint"/> when any of <paramref name="candidates"/> is private or reserved.</summary>
     /// <param name="endpoint">The endpoint.</param>

@@ -546,9 +546,12 @@ mediator service section.
    forward layers.
 5. A resolved endpoint URI is checked against the queue URI and validated by
    `OutboundEndpointGuard` against `DidCommOptions.OutboundEndpointPolicy` before any network
-   activity (an override is the caller's and skips the guard). It is read through `UntrustedUri`, as
-   every address in a peer's DID document, message or HTTP answer is: .NET 10's `Uri.TryCreate` throws
-   on some text instead of answering `false` (dotnet/runtime#1487, fixed in .NET 11).
+   activity (an override is the caller's and skips the guard). The guard also refuses an `http(s)` or
+   `ws(s)` address without a host; a custom transport's address may have none. With
+   `BlockPrivateNetworks = false` the guard checks nothing, so both transports ask that one question
+   themselves (`OutboundEndpointGuard.RequireHost`), over HTTP on every hop. The URI is read through
+   `UntrustedUri`, as every address in a peer's DID document, message or HTTP answer is: .NET 10's
+   `Uri.TryCreate` throws on some text instead of answering `false` (dotnet/runtime#1487, fixed in .NET 11).
 6. The `TransportRequest` carries the effective header and, for an authcrypt send delivered
    directly to one DID, `LocalDid` / `PeerDid` (connection affinity) and, when it asks for a return
    route, `MaxResponseBytes`.
@@ -558,9 +561,9 @@ mediator service section.
    WebSocket message (FR-TRN-09, #98; a STOMP SEND frame under `UseStomp` is binary) — and returns
    a `TransportResult`. Both connect directly (FR-TRN-13): their `SocketsHttpHandler` has
    `UseProxy = false`, so no proxy from the environment is used, and its `ConnectCallback` runs
-   `OutboundEndpointGuard.ConnectAsync` on every connection, pinning it to a vetted address. See
-   "Outbound connections and the trusted proxy" below. A send that fails is a `TransportException`
-   over both (#132). When no HTTP answer came (the circuit breaker of the address is open, no answer
+   `OutboundEndpointGuard.ConnectAsync` on every connection, pinning it to a vetted address. It keeps
+   no cookies either (`UseCookies = false`, FR-TRN-15). See "Outbound connections and the trusted
+   proxy" below. A send that fails is a `TransportException` over both (#132). When no HTTP answer came (the circuit breaker of the address is open, no answer
    came in time, the guard refused the address as the connection opened, the connection failed, a handler of the
    host or its factory threw), `HttpDidCommTransport` wraps the exception: no `HttpStatusCode`, the
    scheme of the hop, a fixed message that names no endpoint, the original exception inside, and one
@@ -598,10 +601,11 @@ mediator service section.
 ### One circuit breaker per endpoint address (FR-TRN-08, #131)
 
 On every hop, `HttpDidCommTransport` asks `HttpDestinationPipelines` for the resilience pipeline
-(retry, circuit breaker, timeout) of the URI that hop goes to. Each destination has a pipeline of
-its own, so a failing one stops only the sends to itself. All pipelines come from one builder that
-`HttpResiliencePipelineFactory` sets up in the transport's constructor: settings Polly rejects fail
-there, and later changes to the options object do not reach new destinations.
+of the URI that hop goes to. Each destination it remembers has a pipeline of its own (retry, circuit
+breaker, timeout), so a failing one stops only the sends to itself. Addresses that are too long to
+remember share one pipeline without a breaker (retry, timeout). `HttpResiliencePipelineFactory` reads
+the options for both kinds in the transport's constructor: settings Polly rejects fail there, and
+later changes to the options object do not reach new destinations.
 
 - **What a destination is.** An endpoint address: scheme, host, port, path and query as `Uri` writes
   them (`Uri.Scheme`, `Uri.DnsSafeHost`, `Uri.Port`, `Uri.PathAndQuery`). Spellings share a breaker
