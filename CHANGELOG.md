@@ -59,12 +59,12 @@ If you only pack and unpack messages, only the points on refused input and on `U
   the envelope in it, with `415` over HTTP ([details, in the entry on direct push][2.0-endpoints]); and,
   in `ForwardProcessor`, a forward whose attachment is not a DIDComm message ([details][2.0-frames]).
 
-  **This affects you if a peer runs didcomm-python 0.3.2 and writes to a P-256, P-384 or P-521 key of
-  yours.** It leaves out leading zero bytes that RFC 7518 requires in a message's one-time key (`epk`).
-  1.5.1 accepted a key shortened that way; 2.0.0 refuses the message with a `CryptoException`. That
-  happens to about 3 messages in 4 with P-521, and to fewer than 1 in 100 with P-256 or P-384. X25519 is
-  not affected, so give the DIDs that Python peers write to only X25519 keys in `keyAgreement`. To send
-  you authcrypt, those peers then need an X25519 key of their own.
+  **The rule on leading zero bytes affects you if a peer runs didcomm-python 0.3.2 and writes to a
+  P-256, P-384 or P-521 key of yours.** That library leaves out such bytes, which RFC 7518 requires, in a
+  message's one-time key (`epk`). 1.5.1 accepted a key shortened that way; 2.0.0 refuses the message with
+  a `CryptoException`. That happens to about 3 messages in 4 with P-521, and to fewer than 1 in 100 with
+  P-256 or P-384. X25519 is not affected, so give the DIDs that Python peers write to only X25519 keys in
+  `keyAgreement`. To send you authcrypt, those peers then need an X25519 key of their own.
 - **A WebSocket peer has 60 seconds to deliver each message,** and a new connection has 60 seconds for
   its first one. After that it is closed with status 1008. A connection that has delivered a message
   may then stay idle. `MessageReceiveTimeout` changes the limit. ([details][2.0-receive-limit])
