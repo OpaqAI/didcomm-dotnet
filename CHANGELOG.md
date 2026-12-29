@@ -17,6 +17,17 @@ All notable changes to didcomm-dotnet are documented here. Format follows
 
 A WebSocket `Connect` delegate and an HTTP primary handler of your own are not changed.
 
+### Changed — an `http(s)` or `ws(s)` address without a host is refused (security hardening; epic #88)
+
+.NET accepts some addresses whose host is empty. RFC 9110 §4.2.1 says such an address is invalid and must
+be rejected.
+
+- **Sending:** the outbound endpoint check (`OutboundEndpointGuard`) refuses it with a `TransportException`.
+  An address of a custom transport's scheme, such as `memq:///inbox`, may still have no host.
+- **`OutOfBand.ReadWebRedirect`** returns `null` for it, as for every other unsafe URL.
+
+You don't need to change anything.
+
 ### Fixed — one failing peer no longer blocks HTTP sends to every other destination (#131)
 
 The HTTP transport had one circuit breaker for all destinations: two failed sends to one peer could

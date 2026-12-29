@@ -217,6 +217,8 @@ public sealed class OutOfBandTests
     [InlineData("https://[::1]/admin")]                       // loopback IPv6 literal
     [InlineData("https://[::ffff:127.0.0.1]/admin")]          // IPv4-mapped loopback
     [InlineData("https://good.example@evil.example/login")]   // userinfo phishing-display (#30 red-team)
+    [InlineData("http://\u200F/done")]                        // .NET parses it, but its host is empty
+    [InlineData("https://\u202A/done")]                       // the same over https
     public void ReadWebRedirect_rejects_unsafe_redirect_url(string hostile)
     {
         // #30: the peer-supplied redirectUrl is documented as a "may navigate to" target. Anything that

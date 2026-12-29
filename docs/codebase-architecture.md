@@ -545,7 +545,8 @@ mediator service section.
    forward layers.
 5. A resolved endpoint URI is checked against the queue URI and validated by
    `OutboundEndpointGuard` against `DidCommOptions.OutboundEndpointPolicy` before any network
-   activity (an override is the caller's and skips the guard).
+   activity (an override is the caller's and skips the guard). The guard also refuses an `http(s)` or
+   `ws(s)` address without a host; a custom transport's address may have none.
 6. The `TransportRequest` carries the effective header and, for an authcrypt send delivered
    directly to one DID, `LocalDid` / `PeerDid` (connection affinity) and, when it asks for a return
    route, `MaxResponseBytes`.

@@ -49,7 +49,8 @@ public sealed class OutboundEndpointGuard
     /// lookup refuses outright (longer than 255 characters), is refused too. The host is classified
     /// as it is sent on the wire (<see cref="Uri.IdnHost"/>, after IDNA mapping), so a host written
     /// with look-alike characters that maps to an IP literal (<c>127。0。0。1</c>) is classified as
-    /// that literal.
+    /// that literal. An <c>http</c>, <c>https</c>, <c>ws</c> or <c>wss</c> address without a host is
+    /// refused; an address of any other scheme may have none.
     /// </summary>
     /// <remarks>
     /// The name lookup blocks the calling thread and takes no cancellation token. The library's own
@@ -123,10 +124,11 @@ public sealed class OutboundEndpointGuard
 
     /// <summary>
     /// The host of <paramref name="endpoint"/> in its wire form when it has to be classified;
-    /// <c>null</c> when the policy lets it through as it is (blocking off, an empty host, an
-    /// allow-listed host).
+    /// <c>null</c> when the policy lets it through as it is (blocking off, an allow-listed host, an
+    /// address without a host in a scheme that needs none).
     /// </summary>
     /// <param name="endpoint">The endpoint.</param>
+    /// <exception cref="TransportException">The address has no host and its scheme needs one, or the host has no wire form.</exception>
     private string? HostToCheck(Uri endpoint)
     {
         ArgumentNullException.ThrowIfNull(endpoint);
@@ -136,7 +138,15 @@ public sealed class OutboundEndpointGuard
         // The wire form: what the HTTP stack writes in the request line or the CONNECT authority, and
         // what a proxy acts on. DnsSafeHost keeps the written Unicode form, which can hide a literal.
         var host = HostForm(endpoint, static e => e.IdnHost);
-        if (string.IsNullOrEmpty(host) || _policy.AllowedHosts.Contains(host)
+        if (string.IsNullOrEmpty(host))
+        {
+            // RFC 9110 §4.2.1: an http(s) URI with an empty host is invalid and must be rejected. A
+            // custom transport's address may have none.
+            return NeedsHost(endpoint)
+                ? throw new TransportException("Refusing to send: the destination address has no host.", httpStatusCode: null, scheme: endpoint.Scheme)
+                : null;
+        }
+        if (_policy.AllowedHosts.Contains(host)
             || _policy.AllowedHosts.Contains(HostForm(endpoint, static e => e.DnsSafeHost)))
         {
             // An entry matches either spelling of the same host (an ASCII host is spelled the same
@@ -145,6 +155,10 @@ public sealed class OutboundEndpointGuard
         }
         return host;
     }
+
+    /// <summary>Whether <paramref name="endpoint"/> has one of the schemes whose addresses always name a host.</summary>
+    /// <param name="endpoint">The endpoint.</param>
+    private static bool NeedsHost(Uri endpoint) => endpoint.Scheme is "http" or "https" or "ws" or "wss";
 
     /// <summary>Refuse <paramref name="endpoint"/> when any of <paramref name="candidates"/> is private or reserved.</summary>
     /// <param name="endpoint">The endpoint.</param>

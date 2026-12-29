@@ -278,7 +278,7 @@ public static class OutOfBand
     }
 
     /// <summary>
-    /// True when <paramref name="url"/> is an absolute <c>http</c>/<c>https</c> URL with no userinfo and
+    /// True when <paramref name="url"/> is an absolute <c>http</c>/<c>https</c> URL with a host, no userinfo and
     /// whose host, if an IP literal, is not private/reserved — the only shape safe to surface as a
     /// navigation target (#30). On success <paramref name="canonical"/> is the normalized URL (leading
     /// control chars stripped). DNS hostnames are not resolved here (the consumer's / connect-time concern).
@@ -289,6 +289,9 @@ public static class OutOfBand
         if (!Uri.TryCreate(url, UriKind.Absolute, out var parsed))
             return false;
         if (parsed.Scheme is not ("http" or "https"))
+            return false;
+        // RFC 9110 §4.2.1: an http(s) URL without a host is invalid and must be rejected.
+        if (string.IsNullOrEmpty(parsed.Host))
             return false;
         // A legitimate redirect target never carries userinfo; `https://good.example@evil/` displays the
         // benign host but navigates to `evil`, so reject it outright.
