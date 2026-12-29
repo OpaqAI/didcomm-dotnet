@@ -8,10 +8,10 @@ which builds, tests, packs, and pushes every package. Publishing to NuGet is
 gated behind a reviewer-approved environment — see step 2 below.
 
 > **Status:** Published releases to date — `0.1.0-preview.1`, `1.0.0`, `1.1.0`, `1.2.0`,
-> `1.3.0`, `1.4.0`, `1.4.1`, `1.5.0`, `1.5.1`. The one-time setup below is done (the `nuget-release` reviewer
+> `1.3.0`, `1.4.0`, `1.4.1`, `1.5.0`, `1.5.1`, `2.0.0`. The one-time setup below is done (the `nuget-release` reviewer
 > gate was added 2026-10-29, before 1.5.0, and Trusted Publishing replaced the stored API key on
 > 2026-11-02, before 1.5.1). The publishing policy was replaced on 2026-12-27, when the repository
-> moved to OpaqAI; 2.0.0 is the first release to use the new one. Cutting a release starts at
+> moved to OpaqAI, and 2.0.0 was the first release to use the new one. Cutting a release starts at
 > [Cutting a release](#cutting-a-release).
 
 ---
@@ -61,15 +61,20 @@ an internals edge, so an app mixing it with a later package can restore without 
 warning, so an app that wants a mix to fail the build sets `<WarningsAsErrors>NU1608</WarningsAsErrors>`
 (or keeps every `DidComm.*` package on one version through central package management).
 
-**New package ids.** `DidComm.Mediator`, `DidComm.Mediator.Client` and `DidComm.Mediator.AspNetCore`
-have never been published. Each sets `EnablePackageValidation` to `false` in its `.csproj`, because SDK Package
-Validation has no released version of it to compare against. After the first release that
-publishes them, once `PackageValidationBaselineVersion` in `Directory.Build.props` names that
-release, delete that line from all three `.csproj` files so the repo-wide default (`true`) applies to
-them too. Pushing a new package id needs a Trusted Publishing scope that allows new packages; the
-policy below uses one ("Push new packages and package versions"). A scope limited to new versions of
-existing packages would refuse the three new ids. After that release, check on nuget.org that all
-three list both `OpaqAI` and `moisesja` as owners, like the other six, and add the missing one.
+**New package ids.** The `DidComm.*` prefix is reserved on nuget.org, and only an account that holds the
+reservation can add a new id under it. The publishing policy pushes as `OpaqAI`. On 2026-12-29 nuget.org
+refused the three new `DidComm.Mediator*` ids that the workflow pushed, and accepted the same files when
+they were uploaded by hand. The log gave no reason; the reservation is the likely one. New versions of
+the nine existing packages are not affected, because `OpaqAI` and `moisesja` both own them. To see which
+prefixes an account holds, sign in and open **Manage Packages → Reserved Namespaces**.
+
+Before a release that adds a package id:
+
+- Ask account@nuget.org to add `OpaqAI` to the reservation, or plan to upload the first version by hand
+  (see [If a package is refused](#if-a-package-is-refused)).
+- Set `EnablePackageValidation` to `false` in the new `.csproj`: SDK Package Validation has no released
+  version to compare it with. Delete that line when `PackageValidationBaselineVersion` in
+  `Directory.Build.props` names the release that first published it.
 
 ---
 
@@ -159,16 +164,33 @@ No secret is needed.
 4. **Approve the deployment.** The tag triggers the **Release** workflow. Its `pack` job
    builds → tests → `dotnet pack`, then `publish` pauses on the `nuget-release` environment.
    Open the run (Actions tab or `gh run watch`) and **approve** it. `publish` then logs in
-   through OIDC and runs `dotnet nuget push` (the `.snupkg` symbols ride along automatically;
-   `--skip-duplicate` makes re-runs safe). If `publish` fails, **Re-run failed jobs** repeats
-   it with the same packages. A failed login publishes nothing.
+   through OIDC and pushes the packages one at a time, each with its `.snupkg` symbols, new package
+   ids first. It skips a version that is already on nuget.org and stops, red, at the first package
+   nuget.org does not accept. If `publish` fails, **Re-run failed jobs** repeats it with the same
+   packages. A failed login publishes nothing.
+
+### If a package is refused
+
+The job names the package it stopped at. The ones before it are published, the ones after it are not.
+
+- **A new package id:** most likely the reserved prefix ([New package ids](#what-gets-published)).
+  Download the `nupkgs` artifact of the same run, and upload every new package at
+  <https://www.nuget.org/packages/manage/upload>, the `.nupkg` before its `.snupkg`, signed in as an
+  account that holds the prefix. Add the other owner to each, wait until their pages are up, then use
+  **Re-run failed jobs** for the rest.
+- **An existing package, after an earlier attempt pushed it:** nuget.org takes some minutes to list a new
+  version, and refuses the same version until then. Wait until the package page is up, then re-run.
+- **Only the `.snupkg` failed:** upload it by hand. A re-run skips the package, and its symbols too.
+
+Don't put `--skip-duplicate` back. It counts every refusal as "already published": the 2.0.0 run was green
+with three packages missing.
 
 ---
 
 ## Post-release verification
 
-- The nine packages appear at `https://www.nuget.org/packages/DidComm.Core` etc.
-  (prerelease versions are hidden unless "Include prerelease" is checked).
+- All nine packages have a page for the new version, `https://www.nuget.org/packages/DidComm.Core/X.Y.Z`
+  etc., and each lists both `OpaqAI` and `moisesja` as owners. Look at the pages themselves; search lags.
 - A scratch project can restore them:
   ```bash
   dotnet new classlib -o /tmp/oob-smoke && cd /tmp/oob-smoke
@@ -178,6 +200,8 @@ No secret is needed.
 - Create a GitHub Release from the tag. Use the CHANGELOG section as the notes. If it is long, use
   only its lead and link to the CHANGELOG at the tag: GitHub refuses notes over 125,000 characters.
   Links to headings need the full address there.
+- In a pull request, set `PackageValidationBaselineVersion` in `Directory.Build.props` to the new version,
+  and delete the `CompatibilitySuppressions.xml` files that declared breaks against the one before.
 
 ---
 

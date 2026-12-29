@@ -87,6 +87,45 @@ jobs:
         with:
           user: moisesja # nuget.org profile name of the OpaqAI member who created the policy, not an email
 
+      # One package at a time, stopping at the first one nuget.org does not accept. Not
+      # `--skip-duplicate`: it reads every 409 as "already published", and nuget.org also answers 409
+      # when a new package id falls under a prefix reserved for another account. The 2.0.0 run was
+      # green with three of the nine packages refused. New ids go first, so that such a refusal comes
+      # before anything else is published. A version that is already on nuget.org is skipped, which
+      # makes a re-run safe. Each .snupkg is pushed together with the .nupkg next to it.
       - name: Push to NuGet.org
-        # Pushes the .nupkg files; the matching .snupkg symbol packages ride along automatically.
-        run: dotnet nuget push "artifacts/*.nupkg" --api-key "${{ steps.nuget-login.outputs.NUGET_API_KEY }}" --source https://api.nuget.org/v3/index.json --skip-duplicate
+        env:
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          version="${version%%+*}" # a package file name has no build metadata
+          packages=https://api.nuget.org/v3-flatcontainer
+          status() { curl --silent --show-error --retry 3 --output /dev/null --write-out '%{http_code}' "$1"; }
+          fail() { echo "::error::$1"; exit 1; }
+
+          new=()
+          known=()
+          for file in artifacts/*.nupkg; do
+            name="$(basename "$file")"
+            [[ "$name" == *".$version.nupkg" ]] || fail "$name is not a package of version $version."
+            id="${name%".$version.nupkg"}"
+            path="$(tr '[:upper:]' '[:lower:]' <<< "$id/$version/$id.$version.nupkg")"
+            published="$(status "$packages/$path")"
+            if [[ "$published" == 200 ]]; then
+              echo "$id $version is already on nuget.org: skipped."
+              continue
+            fi
+            [[ "$published" == 404 ]] || fail "nuget.org answered $published when asked for $id $version. Nothing was pushed."
+            exists="$(status "$packages/${path%%/*}/index.json")"
+            case "$exists" in
+              200) known+=("$file") ;;
+              404) new+=("$file") ;;
+              *) fail "nuget.org answered $exists when asked for $id. Nothing was pushed." ;;
+            esac
+          done
+
+          for file in "${new[@]}" "${known[@]}"; do
+            dotnet nuget push "$file" --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json \
+              || fail "nuget.org did not accept $(basename "$file"), and the packages after it were not pushed. See 'If a package is refused' in RELEASING.md."
+          done
