@@ -104,7 +104,7 @@ default resolver. Printed with did:peer:4:
 | Site | Reason |
 |---|---|
 | Everything keyed by the peer: grants, mailboxes, the return-route session registry and checks, the AspNetCore socket pair and session packing, live push, `PushDispatcher`, `IRecipientEndpointDirectory`, revoke | the peer DID, proven by a key |
-| Client: matching an answer to its request, live stream, `NegotiatedVersionCache`, `DuplicateFilter` | can't differ with the default resolver: a call to or from a short spelling throws `DidResolutionException` before anything is sent |
+| Client: matching an answer to its request, live stream, `NegotiatedVersionCache`, the mailbox key of `DuplicateFilter` | can't differ with the default resolver: a call to or from a short spelling throws `DidResolutionException` before anything is sent. (This row named all of `DuplicateFilter`. Its message key also holds the DID that opened the message, and that one changes: section 11.) |
 | Client: the `to` check | only logs a warning |
 | `ForwardProcessor` 251, the per-recipient routing keys | host code gets the DID as sent (section 5). The library's own two providers ignore it |
 | Re-wrapping by a mediator | the layer names the same spelling as the key id |
@@ -284,3 +284,62 @@ another wallet had registered. What it did find:
   already in that interface's docs.
 
 **Not covered:** a real SQL store or a case-insensitive collation, and load over real sockets.
+
+## 11. First review round
+
+The review of `091e109` asked for one fix before merging and named three smaller points. All four were
+right, and all are fixed.
+
+- [x] **One message could reach the application twice.** `PickupClient.IsFor` accepts either spelling, and
+  `DuplicateFilter.KeyOf` hashed the decrypting DID as written, so the copies a sender encrypted to each
+  spelling were two messages. The key now holds the canonical form. A DID without one is keyed as it is
+  written; a key id that is no DID is keyed by itself, where it used to share an empty value. The live
+  stream uses the same key and had the same gap.
+  Section 4 had listed the class as staying exact, with a reason that fits only its other key.
+- [x] **`RecipientChange` accepted an undefined action,** and the store added the DID. The constructor refuses
+  it. `RecipientUpdate` needs no change: `MediationClient`, the message builders and the wire parser each
+  refuse an undefined action already, so neither a store nor the wire can act on one.
+- [x] **PRD §14.2 II** deletes the caller's own row for `Remove`, and an entry of the deny-list that names
+  nobody is a configuration error.
+- [x] **Cookbook II** says that the number of lookups is fixed, and leaves time to a measurement of the real
+  store. Two more texts of this PR made the same promise and no longer do: the list comparison in the same
+  section, and the remarks of `InMemoryForwardRecipientRegistry`.
+
+**Where else a recipient DID could meet a key by exact spelling.** Every dictionary, set, hash, limit and
+exact DID comparison in the client, the mediator and the parts of Core they use, read one by one:
+
+| Place | Keyed by | Compared | Why |
+|---|---|---|---|
+| Client: `DuplicateFilter.KeyOf` (memory between fetches, repeats in one batch, live stream) | sender, **decrypting DID**, message id | canonical, **changed now** | the finding |
+| Client: `DuplicateFilter.InMailbox` | the wallet's own `from` | exact | the DID it signs in with; its other spelling is another mailbox |
+| Client: `SlowMemory` (messages that did not open) | mediator, `from`, attachment id | exact | holds no recipient DID; the id is the mediator's and opaque |
+| Client: `UnpackReservations`, `SenderPartition` | mediator, `from`, sender's DID | exact | a sender by two spellings gets two shares, as one with two DIDs does; the limit for the whole container holds |
+| Client: ids held and drained by `LiveDeliveryStream` | attachment id | exact | opaque |
+| Client: open requests, live registrations, version cache | message id; mediator and `from` | exact | peers, proven by a key |
+| Client: echo checks of pickup and update answers | the spelling the request carried | exact | the answer has to repeat it |
+| Mediator: owners and limits in `InMemoryMediationStore` | recipient DID | canonical | converted since the first version |
+| Mediator: records and filter in `InMemoryMessageStore` | recipient DID | canonical | the same; its limits are per mailbox and for the store, none per recipient |
+| Mediator: grants, mailboxes, sessions, push queue and pauses, endpoint directory | the peer's DID | exact | proven by a key |
+| Mediator: replay guard | sender's DID, message id | exact | holds no recipient DID |
+| Mediator: live-delivery marks | session, sequence number | - | holds no DID |
+| Mediator: `RecipientPage` | nothing; a list of the DIDs as sent | - | only shown; a recipient is listed once because the store holds it once |
+| Mediator: `DropUnregisteredAsync`'s sets | a record's DID as stored | exact | only groups the records of one batch; each is converted before it is looked up |
+| Mediator: check of a leased batch | the filter and the records' DIDs | exact | the store was asked in canonical form and stores that form; a batch that breaks this is refused and stays queued |
+| Mediator: its own routing DIDs | as configured | exact | they are published and resolved; the check for its own DIDs converts both sides |
+| Mediator: forward queue | count and bytes of the whole queue | - | holds no DID |
+| Core: `OwnIdentifiers` | `to` with the configured DIDs | exact | a published check that only informs and refuses nothing; list both spellings |
+| Core: "all recipients name one DID" when packing | the sender's list | exact | published; naming both spellings in one forwarded message is an error, as before |
+
+**Tests, each with a mutation that turns it red** (run in a copy, with an unmutated control run that is green):
+
+| Test | Mutation |
+|---|---|
+| `PickupClientRecipientSpellingsTests.One_message_encrypted_to_each_spelling_is_returned_once`: both DID pairs, the filter long, short or none, either order, one fetch or two | the decrypting DID as written |
+| `...One_message_encrypted_to_each_spelling_is_yielded_once_by_a_live_stream` | the same |
+| `...The_same_message_to_two_dids_of_the_wallet_is_two_items` | leave the decrypting DID out of the key |
+| `DuplicateFilterTests.Both_spellings_of_the_DID_that_opened_a_message_give_one_key` | the decrypting DID as written |
+| `...A_recipient_without_a_canonical_form_keeps_a_key_of_its_own` | an empty value, or the key id, as the fallback |
+| `...The_sender_and_the_mailbox_stay_exact_and_an_anonymous_message_stays_its_bytes` | the sender, the mailbox or the anonymous message by canonical DID |
+| `RecipientDidsTests.A_change_with_an_action_the_protocol_does_not_define_is_refused_and_registers_nothing` | no check in the constructor |
+
+The tests for the first and the last point also failed on `091e109`, before the fix.
