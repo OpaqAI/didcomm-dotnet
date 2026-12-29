@@ -99,8 +99,11 @@ If you only pack and unpack messages, only the first two points concern you.
   may then stay idle. `MessageReceiveTimeout` changes the limit. ([details][2.0-receive-limit])
 - **A message inside a forward addressed to you is read.** Some mediators wrap a message once more, for
   its recipient. Your endpoint used to accept such a forward and never read the message inside; it now
-  passes that message to your code, or refuses the delivery (`400` over HTTP) if what is inside is not a
-  message for you. ([details, in the entry on direct push][2.0-endpoints])
+  passes that message to your code. If it can't unpack what is inside, or does not accept its media type,
+  it refuses the delivery (`400` over HTTP). As without a forward, a plaintext or signed-only message
+  reaches your code even if its `to` names someone else, and your code decides what to do with it.
+  `UnpackResult.RecipientAddressing` warns you (`NotAddressed`), but for these messages only if you list
+  your own DIDs in `DidCommOptions.OwnIdentifiers`. ([details, in the entry on direct push][2.0-endpoints])
 - **Trust Ping and Discover Features answer in the thread that the request names** with `thid`. They
   used to answer on the request's `id`. ([details][2.0-threads])
 - **WebSocket messages go out as text frames,** not binary ones; STOMP frames stay binary. 1.5.x peers

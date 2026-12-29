@@ -1822,4 +1822,6 @@ Format per entry:
   each time. Someone who acts on such a sentence loses messages, or doesn't look for the problem.
 - **How to apply:** For each sentence with "still", "always", "never", "every", "only", or with dropped, relayed,
   answered, retried, ask for which input, option, transport, version mix or server it is false, and run that one.
-  Then have someone who doesn't know the text check it the same way. See [[L-103]].
+  Then have someone who doesn't know the text check it the same way. A correction made after that check is
+  a new sentence and needs its own run: the second review found a wrong one among ours ("refuses the delivery if
+  what is inside is not a message for you"; a plaintext message for someone else is handed on). See [[L-103]].
