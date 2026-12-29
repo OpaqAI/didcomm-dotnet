@@ -11,8 +11,8 @@ source file, only the CHANGELOG.
 2. **An `http(s)` or `ws(s)` address without a host is refused (FR-TRN-13, FR-OOB-05).** RFC 9110 §4.2.1:
    such an address is invalid and must be rejected. In `OutboundEndpointGuard` and in
    `OutOfBand.ReadWebRedirect`. Addresses of other schemes may have no host (custom transports).
-3. **Two tests no longer depend on the speed of the machine.** Both failed once on CI, neither because of
-   the library.
+3. **Three tests no longer depend on the speed of the machine.** Two failed once on CI, neither because of
+   the library. The third made a neighbour fail (added after the pull request was opened, found on #156).
 4. **Wording asked for in the review of #155:** remembered addresses have a pipeline each, over-long ones
    share one without a breaker.
 
@@ -48,3 +48,8 @@ check of the six published ones.
   of #153 (the URL is read through `UntrustedUri`) and ours (no host, no redirect) stand one after the other.
 - **No separate QA and adversarial agents** ran on this branch, because the changes are small. Each part was
   taken out again to see its tests fail; the external review follows.
+- **The third test of part 3:** `Concurrent_flood_does_not_trigger_an_eviction_storm` ran eight busy loops on
+  the shared thread pool. In CI run 52425532933 (Windows) no Core test finished for 10 s meanwhile, and
+  `ForwardHandlerDiTests` ran out of its limit. The loops now have threads of their own. Measured with the
+  same loops outside the test run, on 4 processors: other work waited up to 1063 ms for a pool thread before,
+  1 ms now.

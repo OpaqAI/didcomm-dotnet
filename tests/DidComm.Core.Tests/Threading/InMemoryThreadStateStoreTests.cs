@@ -147,11 +147,13 @@ public sealed class InMemoryThreadStateStoreTests
         const int workers = 8;
         var store = new InMemoryThreadStateStore(maxEntries: cap);
 
-        var tasks = Enumerable.Range(0, workers).Select(w => Task.Run(() =>
+        // A thread of its own for each worker. On the shared pool, eight busy loops leave no thread for the
+        // tests that run beside this one: one of them ran out of its 10 s on a CI machine.
+        var tasks = Enumerable.Range(0, workers).Select(w => Task.Factory.StartNew(() =>
         {
             for (var i = 0; i < perWorker; i++)
                 store.GetOrCreate($"w{w}-{i}");
-        }));
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default));
         await Task.WhenAll(tasks);
 
         // Serial expectation ≈ totalInserts / (cap - lowWater) = 400_000 / 50 ≈ 8_000 passes. A storm
