@@ -287,4 +287,5 @@ Four findings, all reproduced here before the fix, three of them as tests that f
 **Mutations.** 31 on the key, the pipeline without a breaker, the disposal and the table. Each turned at least one
 test red, and all tests were green after the last was taken back.
 
-**Local gate.** @@GATE@@
+**Local gate.** Release build with warnings as errors: 0 warnings. Full test suite: 13,301 passed, 0 failed,
+17 skipped (none of them in the new tests). `dotnet pack` with package validation passed.
