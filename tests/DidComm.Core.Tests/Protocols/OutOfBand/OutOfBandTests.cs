@@ -218,6 +218,14 @@ public sealed class OutOfBandTests
     [InlineData("https://[::1]/admin")]                       // loopback IPv6 literal
     [InlineData("https://[::ffff:127.0.0.1]/admin")]          // IPv4-mapped loopback
     [InlineData("https://good.example@evil.example/login")]   // userinfo phishing-display (#30 red-team)
+    [InlineData("http://\u200F/done")]                        // .NET parses it, but its host is empty
+    [InlineData("https://\u202A/done")]                       // the same over https
+    [InlineData("https://\u200F./done")]                      // only a dot is left of its host
+    [InlineData("https://\u200B/done")]                       // its host has no wire form
+    [InlineData("http://127\u30020\u30020\u30021/admin")]     // 127.0.0.1 with ideographic full stops
+    [InlineData("https://\uFF11\uFF10.0.0.7/admin")]          // 10.0.0.7 with full-width digits
+    [InlineData("http://127\u30021/admin")]                   // a short form of 127.0.0.1 that way
+    [InlineData("http://127.0.0.1./admin")]                   // private IPv4 literal with a trailing dot
     public void ReadWebRedirect_rejects_unsafe_redirect_url(string hostile)
     {
         // #30: the peer-supplied redirectUrl is documented as a "may navigate to" target. Anything that
@@ -240,6 +248,20 @@ public sealed class OutOfBandTests
             ["web_redirect"] = System.Text.Json.JsonSerializer.SerializeToElement(new { status = "OK", redirectUrl = "https://verifier.example/done" }),
         };
         OutOfBandApi.ReadWebRedirect(message)!.RedirectUrl.Should().Be("https://verifier.example/done");
+    }
+
+    [Theory]
+    [InlineData("https://b\u00FCcher.example/done")]           // a name in another script is still a name
+    [InlineData("https://127.0.0.1.example/done")]            // a name that only starts like an address
+    [InlineData("https://localhost/done")]                    // names are not looked up: the caller vets them
+    public void ReadWebRedirect_returns_a_url_whose_host_is_a_name(string url)
+    {
+        var message = Message.Empty().WithFrom("did:example:a").WithTo("did:example:b").Build();
+        message.AdditionalHeaders = new Dictionary<string, System.Text.Json.JsonElement>
+        {
+            ["web_redirect"] = System.Text.Json.JsonSerializer.SerializeToElement(new { status = "OK", redirectUrl = url }),
+        };
+        OutOfBandApi.ReadWebRedirect(message)!.RedirectUrl.Should().Be(url);
     }
 
     [Fact]

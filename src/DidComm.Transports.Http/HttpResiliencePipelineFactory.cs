@@ -23,7 +23,10 @@ internal static class HttpResiliencePipelineFactory
     /// <summary>Check <paramref name="options"/> now, and build pipelines from them on demand.</summary>
     /// <param name="options">The transport's options; later changes to them have no effect.</param>
     /// <param name="circuitBreaker"><c>false</c> for retry and timeout only (a destination that is not remembered).</param>
-    /// <returns>Builds a new pipeline, with a circuit breaker of its own, each time it is called.</returns>
+    /// <returns>
+    /// Builds a new pipeline each time it is called: with a circuit breaker of its own, or with none when
+    /// <paramref name="circuitBreaker"/> is <c>false</c>.
+    /// </returns>
     internal static Func<ResiliencePipeline<HttpResponseMessage>> Create(HttpTransportOptions options, bool circuitBreaker = true)
     {
         ArgumentNullException.ThrowIfNull(options);

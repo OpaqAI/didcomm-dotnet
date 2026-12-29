@@ -28,6 +28,7 @@ public static class HttpDidCommBuilderExtensions
     /// Connections are direct: no proxy from the environment is used. Only a proxy the host names in
     /// <see cref="HttpTransportOptions.TrustedProxy"/> carries them; the transport then checks each
     /// destination (and each followed 307) before the request is sent.
+    /// Cookies are neither kept nor sent (FR-TRN-15).
     /// </summary>
     /// <param name="builder">The DidComm DI builder.</param>
     /// <param name="configure">Optional <see cref="HttpTransportOptions"/> configuration callback.</param>
@@ -55,6 +56,8 @@ public static class HttpDidCommBuilderExtensions
                     // The transport follows 307 manually so it can enforce the FR-TRN-06 rule
                     // (no 301/308 follow) — disable auto-redirect here.
                     AllowAutoRedirect = false,
+                    // FR-TRN-15: DIDComm uses no cookies, and all destinations share this handler.
+                    UseCookies = false,
                     // FR-TRN-13: never the process proxy (HttpClient.DefaultProxy: HTTP_PROXY, HTTPS_PROXY,
                     // ALL_PROXY, the system proxy). Through a proxy the callback below would vet the
                     // proxy's socket, not the destination's. Only a proxy the host names is used.

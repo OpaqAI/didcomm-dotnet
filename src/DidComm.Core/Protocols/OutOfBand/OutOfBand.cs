@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using DidComm.Exceptions;
 using DidComm.Jose;
 using DidComm.Json;
 using DidComm.Messages;
@@ -245,10 +246,11 @@ public static class OutOfBand
     /// <remarks>
     /// <b>Open-redirect warning.</b> The returned <see cref="WebRedirect.RedirectUrl"/> is
     /// attacker-controlled (the block rides in a peer-supplied message). This method only filters out
-    /// non-navigable shapes — non-<c>http(s)</c> schemes, relative URLs, <c>user@host</c> userinfo, and
-    /// private/reserved IP-literal hosts — and returns the canonicalized URL. It deliberately does
-    /// <i>not</i> apply a destination allowlist, so a well-formed redirect to an arbitrary public host
-    /// still passes. A non-<c>null</c> result is therefore a <i>candidate</i> navigation target, not a
+    /// non-navigable shapes — non-<c>http(s)</c> schemes, relative URLs, URLs without a host,
+    /// <c>user@host</c> userinfo, and private/reserved IP-literal hosts — and returns the canonicalized
+    /// URL. A DNS name is not looked up, so one that leads to a private address still passes, as does
+    /// a well-formed redirect to an arbitrary public host: there is deliberately <i>no</i> destination
+    /// allowlist. A non-<c>null</c> result is therefore a <i>candidate</i> navigation target, not a
     /// vetted one: the consumer MUST confirm it (e.g. user prompt / allowlist) before navigating (#30).
     /// </remarks>
     /// <param name="message">The message to inspect.</param>
@@ -278,7 +280,7 @@ public static class OutOfBand
     }
 
     /// <summary>
-    /// True when <paramref name="url"/> is an absolute <c>http</c>/<c>https</c> URL with no userinfo and
+    /// True when <paramref name="url"/> is an absolute <c>http</c>/<c>https</c> URL with a host, no userinfo and
     /// whose host, if an IP literal, is not private/reserved — the only shape safe to surface as a
     /// navigation target (#30). On success <paramref name="canonical"/> is the normalized URL (leading
     /// control chars stripped). DNS hostnames are not resolved here (the consumer's / connect-time concern).
@@ -294,18 +296,22 @@ public static class OutOfBand
         // benign host but navigates to `evil`, so reject it outright.
         if (!string.IsNullOrEmpty(parsed.UserInfo))
             return false;
-        // We test parsed.Host, NOT the raw url string. System.Uri canonicalizes numeric-encoded IPv4
-        // literals before we see them — decimal (http://2130706433), hex (0x7f000001), octal (017700000001),
-        // and short (127.1) forms all normalize to dotted "127.0.0.1" with HostNameType == IPv4 — so
-        // IPAddress.TryParse(parsed.Host) parses them and IsPrivateOrReserved catches the obfuscated
-        // loopback/private hosts a raw-string check would miss. (If a future parser swap stopped
-        // canonicalizing, this guard would need its own numeric-form normalization.)
-        if ((parsed.HostNameType is UriHostNameType.IPv4 or UriHostNameType.IPv6)
-            && IPAddress.TryParse(parsed.Host, out var ip)
-            && OutboundEndpointGuard.IsPrivateOrReserved(ip))
+
+        // The host as the outbound guard reads it: in the form a client connects to. The written form can
+        // hide an IP literal from IPAddress.TryParse, in look-alike characters or behind a trailing dot.
+        // System.Uri has already turned decimal, hex, octal and short IPv4 forms into dotted ones.
+        string host;
+        try
         {
-            return false;
+            OutboundEndpointGuard.RequireHost(parsed);
+            host = OutboundEndpointGuard.WireHost(parsed);
         }
+        catch (TransportException)
+        {
+            return false; // no host (RFC 9110 §4.2.1), or one that has no such form
+        }
+        if (IPAddress.TryParse(host, out var ip) && OutboundEndpointGuard.IsPrivateOrReserved(ip))
+            return false;
 
         canonical = parsed.AbsoluteUri;
         return true;

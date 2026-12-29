@@ -168,6 +168,67 @@ public sealed class OutboundEndpointGuardTests
         guard.Invoking(g => g.Validate(new Uri("https://10.0.0.5/inbox"))).Should().NotThrow();
     }
 
+    // .NET parses such an address (the host is one invisible character) and reports an empty host.
+    [Theory]
+    [InlineData("http")]
+    [InlineData("https")]
+    [InlineData("ws")]
+    [InlineData("wss")]
+    public async Task An_address_without_a_host_is_refused_when_its_scheme_needs_one(string scheme)
+    {
+        var endpoint = new Uri(scheme + "://\u200F/inbox");
+        endpoint.Host.Should().BeEmpty("precondition");
+        var guard = new OutboundEndpointGuard(new OutboundEndpointPolicy { ResolveDnsNames = false });
+
+        var refusals = new[]
+        {
+            guard.Invoking(g => g.Validate(endpoint)).Should().Throw<TransportException>().Which,
+            (await guard.Awaiting(g => g.ValidateAsync(endpoint, default).AsTask()).Should().ThrowAsync<TransportException>()).Which,
+        };
+
+        refusals.Should().OnlyContain(r => r.Message == "Refusing to send: the destination address has no host." && r.Scheme == scheme && r.HttpStatusCode == null);
+    }
+
+    [Theory]
+    [InlineData("memq:///inbox")]
+    [InlineData("memq:inbox")]
+    public void An_address_without_a_host_is_allowed_for_a_custom_transports_scheme(string address)
+    {
+        var guard = new OutboundEndpointGuard(new OutboundEndpointPolicy());
+
+        guard.Invoking(g => g.Validate(new Uri(address))).Should().NotThrow();
+    }
+
+    [Theory]
+    [InlineData("http://\u200F/inbox", false)]
+    [InlineData("https://\u200E\u202C/inbox", false)]
+    [InlineData("ws://\u202A/inbox", false)]
+    [InlineData("wss://\u200F./inbox", false)]        // only a dot is left, which names nothing
+    [InlineData("memq:///inbox", true)]
+    [InlineData("memq:inbox", true)]
+    [InlineData("http://10.0.0.7/inbox", true)]
+    [InlineData("https://[::1]/inbox", true)]
+    [InlineData("https://mediator.internal./inbox", true)]
+    [InlineData("https://\u00AD/inbox", true)]        // has no wire form: the client fails on it (#131)
+    public void RequireHost_refuses_only_a_web_address_that_names_no_host(string address, bool taken)
+    {
+        // The question the transports ask on every hop, whatever the policy says.
+        var refusal = Record.Exception(() => OutboundEndpointGuard.RequireHost(new Uri(address)));
+
+        if (taken)
+            refusal.Should().BeNull();
+        else
+            refusal.Should().BeOfType<TransportException>().Which.Message.Should().Be("Refusing to send: the destination address has no host.");
+    }
+
+    [Fact]
+    public void An_address_without_a_host_is_not_checked_when_the_block_is_disabled()
+    {
+        var guard = new OutboundEndpointGuard(new OutboundEndpointPolicy { BlockPrivateNetworks = false });
+
+        guard.Invoking(g => g.Validate(new Uri("http://\u200F/inbox"))).Should().NotThrow("the documented no-op; the transports ask RequireHost themselves");
+    }
+
     [Fact]
     public void Validate_with_ResolveDnsNames_false_skips_hostname_resolution()
     {

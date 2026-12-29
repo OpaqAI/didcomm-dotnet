@@ -146,6 +146,32 @@ nearer the top describes what ships.
 [2.0-refusal]: #fixed--transports-a-refused-destination-is-tried-once-and-does-not-trip-the-circuit-breaker-129
 [2.0-fixes]: #fixed--found-by-the-95-qa-and-adversarial-passes-present-before-95-95
 
+### Changed — Transports: the HTTP and WebSocket transports keep no cookies (security hardening, tracked privately; epic #88)
+
+- **Before**, both transports kept the cookies that servers set and sent them on later requests, which is
+  .NET's default. DIDComm does not use cookies.
+- **Now** they neither keep nor send any (FR-TRN-15).
+- **If you need cookies over HTTP**, for example for a load balancer's sticky sessions, turn them on again
+  after `UseHttpTransport`:
+  `services.AddHttpClient("didcomm").UseSocketsHttpHandler((handler, _) => handler.UseCookies = true);`
+
+A WebSocket `Connect` delegate and an HTTP primary handler of your own are not changed.
+
+### Changed — an `http(s)` or `ws(s)` address without a host is refused (security hardening; epic #88)
+
+.NET accepts some addresses whose host is empty. RFC 9110 §4.2.1 says such an address is invalid and must
+be rejected.
+
+- **Sending:** the HTTP and WebSocket transports refuse it with a `TransportException` before anything is
+  sent, also after a 307 and with `BlockPrivateNetworks = false`. `OutboundEndpointGuard` refuses it too,
+  unless that setting is `false`. An address of a custom transport's scheme, such as `memq:///inbox`, may
+  still have no host.
+- **`OutOfBand.ReadWebRedirect`** returns `null` for it. It now also reads the host in the form a client
+  connects to before it looks for a private or reserved IP address, as the outbound check does. It still
+  doesn't look up DNS names, so check where the URL leads before you navigate there.
+
+You don't need to change anything.
+
 ### Fixed — the mediator treats the two spellings of one `did:peer` DID as one recipient (#126; epic #88)
 
 A `did:peer` DID can be written in two ways: a `did:peer:2` and the `did:peer:3` computed from it, or
@@ -161,10 +187,12 @@ that NetDid.Core 5.0.0 brings in anyway.
 - **Now:** both spellings are one recipient. Registering the second one is `no_change` for you and
   `client_error` for anyone else; either one removes it; a message to either waits in your mailbox;
   the mediator refuses both spellings of its own DIDs. A long `did:peer:4` whose hash does not match
-  its document is refused. Replies and listings keep the spelling that was sent. A message that a sender
-  encrypted once to each spelling reaches the wallet's application once. One case still drops
+  its document is refused. Replies and listings keep the spelling that was sent. One case still drops
   the message: a mediator that re-wraps (`RewrapMode.ReanoncryptToNext`) has to resolve `next`, and the
   default resolver cannot resolve a `did:peer:3` or a short `did:peer:4`.
+- **In the wallet:** when an authenticated sender encrypts one message once to each spelling, `PickupClient`
+  returns it once, as it does for any repeated delivery from one mailbox: in one fetch, or while the client
+  still remembers the first copy (`DedupeCapacity`). Anonymous copies stay two messages.
 - **If you write your own `IMediationStore`:** `UpdateRecipientsAsync` gets a list of
   `RecipientChange`. Make `RecipientDid` the unique column and keep `SentAs` for listing. For a
   `did:peer:2` recipient the store holds its `did:peer:3`, also in `QueuedMessage.RecipientDid`.

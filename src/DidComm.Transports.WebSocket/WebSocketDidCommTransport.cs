@@ -278,6 +278,8 @@ public sealed class WebSocketDidCommTransport : IDidCommTransport, IAsyncDisposa
             // the callback sees only the proxy, and the destination check covers the first request
             // only, so no redirect is followed.
             AllowAutoRedirect = route is null,
+            // FR-TRN-15: DIDComm uses no cookies, and all endpoints share this handler.
+            UseCookies = false,
             ConnectCallback = async (context, ct) =>
             {
                 if (route is not null && route.IsProxyConnection(context))
@@ -485,6 +487,9 @@ public sealed class WebSocketDidCommTransport : IDidCommTransport, IAsyncDisposa
                 httpStatusCode: null,
                 scheme: request.Endpoint.Scheme);
         }
+
+        // FR-TRN-13: an address without a host is refused, whatever the policy says and whoever connects.
+        OutboundEndpointGuard.RequireHost(request.Endpoint);
 
         // SSRF defense, layer 1: reject obvious private / loopback / metadata hosts up front with a
         // clear error. The authoritative defense is the connect-time IP pinning in _pinnedInvoker

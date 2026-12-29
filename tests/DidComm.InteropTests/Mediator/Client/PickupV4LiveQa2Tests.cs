@@ -336,6 +336,9 @@ public sealed class PickupV4LiveQa2Tests
         await Qa2.StoreHoldsAsync(mediator, 0, "m3 was acknowledged in 4.0");
         await PickupE2E.StopAsync(stream4b, next4b, cts4b);
 
+        // L-065: a stream gets a push before the client's observers do; wait for the records asserted.
+        await MediatorTestServer.WaitUntilAsync(() => seen3.From(mediator.Did).Any(r => r.Thid is null), "m2's push reached the 3.0 client's observers");
+        await MediatorTestServer.WaitUntilAsync(() => seen4.From(mediator.Did).Count(r => r.Thid is null) >= 2, "the pushes of m1 and m3 reached the 4.0 clients' observers");
         await harness3.Dispatcher.FlushObserversAsync(MediatorTestServer.Timeout);
         await harness4b.Dispatcher.FlushObserversAsync(MediatorTestServer.Timeout);
         seen3.From(mediator.Did).Where(r => r.Thid is null).Select(r => r.Kind).Should().Equal(new[] { "3.0/delivery" }, "the 3.0 connection was pushed m2 only, in 3.0");
