@@ -1,6 +1,7 @@
 # Transport hardening before 2.0.0 (epic #88)
 
-Branch `fix/transports-no-cookies`. Opened after #153, #155 and #156 have merged.
+Branch `fix/transports-no-cookies`. Opened after #153 and #155 merged. It does not wait for #156: the two share no
+source file, only the CHANGELOG.
 
 ## Plan
 
@@ -33,10 +34,17 @@ empty-host addresses in the cookie PR"). 3 and 4 are ours.
 - [x] 3: `PickupV4*` tests and the drain test of `WebSocketTransportBehaviorTests`
 - [x] 4: `docs/codebase-architecture.md`, `HttpResiliencePipelineFactory`
 - [x] Mutations: each part's change taken out turns its tests red
-- [ ] Merge `main` once #153 and #156 are in
-- [ ] Full gate (Release build with warnings as errors, all tests, pack)
+- [x] Merge `main` after #153
+- [x] Full gate (Release build with warnings as errors, all tests, pack)
 - [ ] Pull request, CI, external review
 
 ## Review
 
-To be filled in after the gate.
+**Gate on `4124772`** (`main` at `e56b481` merged in): Release build with warnings as errors clean; Core 3254,
+Mediator 6755, Interop 3480 passed, 16 skipped, 0 failed; all nine packages pack, with the API compatibility
+check of the six published ones.
+
+- **The merge** had two text conflicts, in the CHANGELOG and the architecture map. In `OutOfBand.cs` the change
+  of #153 (the URL is read through `UntrustedUri`) and ours (no host, no redirect) stand one after the other.
+- **No separate QA and adversarial agents** ran on this branch, because the changes are small. Each part was
+  taken out again to see its tests fail; the external review follows.
