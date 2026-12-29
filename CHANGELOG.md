@@ -58,6 +58,13 @@ If you only pack and unpack messages, only the points on refused input and on `U
   ([details][2.0-dependencies]); an HTTP request or a STOMP frame whose content type is not the one of
   the envelope in it, with `415` over HTTP ([details, in the entry on direct push][2.0-endpoints]); and,
   in `ForwardProcessor`, a forward whose attachment is not a DIDComm message ([details][2.0-frames]).
+
+  **This affects you if a peer runs didcomm-python 0.3.2 and writes to a P-256, P-384 or P-521 key of
+  yours.** It leaves out leading zero bytes that RFC 7518 requires in a message's one-time key (`epk`).
+  1.5.1 accepted a key shortened that way; 2.0.0 refuses the message with a `CryptoException`. That
+  happens to about 3 messages in 4 with P-521, and to fewer than 1 in 100 with P-256 or P-384. X25519 is
+  not affected, so give the DIDs that Python peers write to only X25519 keys in `keyAgreement`. To send
+  you authcrypt, those peers then need an X25519 key of their own.
 - **A WebSocket peer has 60 seconds to deliver each message,** and a new connection has 60 seconds for
   its first one. After that it is closed with status 1008. A connection that has delivered a message
   may then stay idle. `MessageReceiveTimeout` changes the limit. ([details][2.0-receive-limit])
@@ -81,7 +88,11 @@ If you only pack and unpack messages, only the points on refused input and on `U
   seconds by default), because it waits for its peers to answer the close.
   ([details, in the entry on Message Pickup 4.0][2.0-dispose])
 - *To be completed when #131 merges: the circuit breaker of the HTTP transport.*
-- *To be completed when #129 merges: a destination that is refused.*
+- **A refused destination fails at once.** If the check that keeps sends away from private addresses
+  refuses an address as the connection opens, or the proxy you name in `TrustedProxy` refuses the
+  destination (`403` or `407`, for example), the send fails on the first attempt. The HTTP transport used
+  to retry it, and a few such sends could open its circuit breaker and block your other sends. A SOCKS
+  proxy's refusal is still retried. ([details][2.0-refusal])
 
 **Security.** 1.5.1 brings in `Microsoft.Bcl.Cryptography` 10.0.2, which
 [GHSA-jhxf-6qff-p2jg](https://github.com/advisories/GHSA-jhxf-6qff-p2jg) flags. 2.0.0 brings in 10.0.16;
@@ -109,6 +120,7 @@ nearer the top describes what ships.
 [2.0-threads]: #fixed--trust-ping-and-discover-features-replies-stay-in-the-thread-the-request-declares-138-epic-88
 [2.0-unpack]: #fixed--unpack-failures-that-escaped-as-raw-exceptions-or-told-a-key-holder-from-a-stranger-146
 [2.0-dispose]: #added--message-pickup-40-in-both-roles-the-mailbox-refuses-messages-that-are-not-encrypted-a-live-push-that-comes-back-unconfirmed-is-not-pushed-again-fr-pick-12-100-epic-88
+[2.0-refusal]: #fixed--transports-a-refused-destination-is-tried-once-and-does-not-trip-the-circuit-breaker-129
 [2.0-fixes]: #fixed--found-by-the-95-qa-and-adversarial-passes-present-before-95-95
 
 ### Fixed — Transports: a refused destination is tried once and does not trip the circuit breaker (#129)
@@ -239,8 +251,9 @@ through unchanged, as it did before, so `KeyStoreException.Error` and `RetryAfte
   or `CryptoException`, or as `ConsistencyException` for `from_prior` (the rotation is not
   authorized). An encoder that drops a coordinate's leading zero bytes produces such a JWK for about
   1 key in 128 on P-256, P-384 and secp256k1, and about 3 in 4 on P-521; re-encode those keys with
-  full-width coordinates. An Ed25519 or X25519 `x` that is not 32 bytes (RFC 8037 §2) was already
-  refused, and still is.
+  full-width coordinates. didcomm-python 0.3.2 encodes the `epk` of its messages that way, so some of
+  its messages to a P-256, P-384 or P-521 key are refused; those to an X25519 key are not. An Ed25519
+  or X25519 `x` that is not 32 bytes (RFC 8037 §2) was already refused, and still is.
 - **DIDs** (NetDid 5.0.0, which includes the never-published 4.1.0): a did:key or did:peer key in a
   multibase other than base58-btc (`z`); a did:peer:2 identifier that is not in its canonical form
   (a trailing separator, an empty element, a separator other than a dot, a key in another
