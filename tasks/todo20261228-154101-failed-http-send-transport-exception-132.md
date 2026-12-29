@@ -433,3 +433,5 @@ address. In the two tests that both changes edited, both checks are kept.
       (`HttpTransportReadDeadlineTests`) were red in all nine cases of a passed deadline. Two more were red that the
       review did not name: with a declared length, a caller's cancellation during the last read was ignored.
       Broken once each: either path without the check, no budget check, no caller check.
+- [x] Local gate on `f30d9a4`: Release build with warnings as errors, Core 3245 passed / 5 skipped, Mediator 6755 / 9,
+      Interop 3472 / 2, 0 failed, and `dotnet pack` with package validation against 1.5.1.
