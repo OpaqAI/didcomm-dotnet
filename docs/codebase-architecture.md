@@ -570,10 +570,11 @@ mediator service section.
 ### One circuit breaker per endpoint address (FR-TRN-08, #131)
 
 On every hop, `HttpDidCommTransport` asks `HttpDestinationPipelines` for the resilience pipeline
-(retry, circuit breaker, timeout) of the URI that hop goes to. Each destination has a pipeline of
-its own, so a failing one stops only the sends to itself. All pipelines come from one builder that
-`HttpResiliencePipelineFactory` sets up in the transport's constructor: settings Polly rejects fail
-there, and later changes to the options object do not reach new destinations.
+of the URI that hop goes to. Each destination it remembers has a pipeline of its own (retry, circuit
+breaker, timeout), so a failing one stops only the sends to itself. Addresses that are too long to
+remember share one pipeline without a breaker (retry, timeout). `HttpResiliencePipelineFactory` reads
+the options for both kinds in the transport's constructor: settings Polly rejects fail there, and
+later changes to the options object do not reach new destinations.
 
 - **What a destination is.** An endpoint address: scheme, host, port, path and query as `Uri` writes
   them (`Uri.Scheme`, `Uri.DnsSafeHost`, `Uri.Port`, `Uri.PathAndQuery`). Spellings share a breaker
