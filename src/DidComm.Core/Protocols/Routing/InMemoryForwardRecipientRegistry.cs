@@ -12,8 +12,8 @@ namespace DidComm.Protocols.Routing;
 /// Entries are stored by the canonical form of their DID (PRD §4.3), so registering a DID URL
 /// registers its bare DID, and either spelling of a did:peer DID (a did:peer:2 and its did:peer:3,
 /// the long and the short form of a did:peer:4) registers, finds and removes one recipient. A lookup
-/// converts the value it is given, then makes a single ordinal hash probe; neither costs more or
-/// less when the DID is present — the FR-ROUTE-11 "constant-work" lookup. Thread-safe; a singleton.
+/// converts the value it is given, then makes a single ordinal hash probe, whether or not the DID is
+/// present — the FR-ROUTE-11 "constant-work" lookup. Thread-safe; a singleton.
 /// </remarks>
 public sealed class InMemoryForwardRecipientRegistry : IForwardRecipientRegistry
 {

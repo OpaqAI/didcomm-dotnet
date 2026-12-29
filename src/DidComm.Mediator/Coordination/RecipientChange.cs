@@ -11,6 +11,7 @@ public sealed record RecipientChange
     /// <param name="did">The recipient DID: a bare DID (no path, query or fragment) of at most 2048 characters.</param>
     /// <param name="action">What to do with it.</param>
     /// <exception cref="ArgumentNullException"><paramref name="did"/> is <c>null</c>.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="action"/> is neither <see cref="RecipientUpdateAction.Add"/> nor <see cref="RecipientUpdateAction.Remove"/>.</exception>
     /// <exception cref="ArgumentException"><paramref name="did"/> is not a bare DID, or is a did:peer:4 long form whose hash does not match its document. The value is not quoted.</exception>
     public RecipientChange(string did, RecipientUpdateAction action)
         : this(Canonical(did), did, action)
@@ -19,6 +20,10 @@ public sealed record RecipientChange
 
     private RecipientChange(string recipientDid, string sentAs, RecipientUpdateAction action)
     {
+        // A store has two things to do with a change. A third value must not reach one that takes
+        // "not a removal" for an add.
+        if (action is not (RecipientUpdateAction.Add or RecipientUpdateAction.Remove))
+            throw new ArgumentOutOfRangeException(nameof(action), "The action must be Add or Remove.");
         RecipientDid = recipientDid;
         SentAs = sentAs;
         Action = action;

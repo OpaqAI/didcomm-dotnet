@@ -21,7 +21,8 @@ that NetDid.Core 5.0.0 brings in anyway.
 - **Now:** both spellings are one recipient. Registering the second one is `no_change` for you and
   `client_error` for anyone else; either one removes it; a message to either waits in your mailbox;
   the mediator refuses both spellings of its own DIDs. A long `did:peer:4` whose hash does not match
-  its document is refused. Replies and listings keep the spelling that was sent. One case still drops
+  its document is refused. Replies and listings keep the spelling that was sent. A message that a sender
+  encrypted once to each spelling reaches the wallet's application once. One case still drops
   the message: a mediator that re-wraps (`RewrapMode.ReanoncryptToNext`) has to resolve `next`, and the
   default resolver cannot resolve a `did:peer:3` or a short `did:peer:4`.
 - **If you write your own `IMediationStore`:** `UpdateRecipientsAsync` gets a list of

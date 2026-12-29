@@ -56,6 +56,24 @@ public sealed class RecipientDidsTests
         missing.Should().Throw<ArgumentNullException>().WithParameterName("did");
     }
 
+    /// <summary>A store applies whatever is not a removal as an add, so a change with another action must not exist.</summary>
+    [Theory]
+    [InlineData(99)]
+    [InlineData(2)]
+    [InlineData(-1)]
+    public async Task A_change_with_an_action_the_protocol_does_not_define_is_refused_and_registers_nothing(int action)
+    {
+        var bob = await TwoSpellings.MintAsync(2);
+        var store = new InMemoryMediationStore(new CoordinateMediationOptions());
+        await store.GrantAsync(new MediationGrant(Peer, new[] { "did:example:routing" }), None);
+
+        var act = async () => await store.UpdateRecipientsAsync(Peer, new[] { new RecipientChange(bob.Long, (RecipientUpdateAction)action) }, None);
+
+        (await act.Should().ThrowExactlyAsync<ArgumentOutOfRangeException>()).Which.ParamName.Should().Be("action");
+        (await store.ListRecipientsAsync(Peer, 0, 10, None)).Total.Should().Be(0);
+        (await store.FindGrantByRecipientDidAsync(bob.Long, None)).Should().BeNull();
+    }
+
     [Theory]
     [InlineData(2)]
     [InlineData(4)]

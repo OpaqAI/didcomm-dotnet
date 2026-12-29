@@ -138,7 +138,8 @@ public static class Section_II_CompareRecipientDids
             return new(isAllowed & !isDenied);
         }
 
-        // The whole list every time, so the time taken does not tell a caller which entry matched.
+        // The whole list every time: a match does not end the search, so every call makes the same
+        // number of comparisons.
         private static bool Contains(string[] list, string asked)
         {
             var found = false;
@@ -247,8 +248,10 @@ public static class Section_II_CompareRecipientDids
         {
             lock (_gate)
             {
-                // Runs for every message to relay. Both lookups happen whether or not the DID is
-                // registered, so the time taken does not tell a sender which it was. In SQL: one join.
+                // Runs for every message to relay. It makes two lookups whether or not the DID is
+                // registered. That fixes the number of lookups, not the time they take: a miss reads no
+                // row. Whether a sender could tell the two apart by time is something only a measurement
+                // of your own store can answer. In SQL: one join.
                 var peerDid = _recipients.Rows.Find(recipientDid) is { } row ? Text(row, "PeerDid") : string.Empty;
                 return new(GrantOf(peerDid));
             }

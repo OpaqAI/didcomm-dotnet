@@ -1842,6 +1842,7 @@ form.
 | `MediationCoordinator` | the DIDs a peer adds and removes, the mediator's own DIDs |
 | `PickupCoordinator` | a `recipient_did` filter (`PickupFilter`, which cannot hand a store a filter that names nobody as "no filter"), a delivered message's recipient |
 | `PickupClient.IsFor` | the filter with the DID of the key that opened the message |
+| `DuplicateFilter.KeyOf` | the DID of the key that opened the message, with that of the messages returned before |
 
 Compared as it is: the DID that authenticated a request, and everything keyed by it (grants,
 mailboxes, sessions, push, the endpoint directory). A key proves that DID, so nobody else can use its
@@ -4153,7 +4154,8 @@ same loop and the same 8-layer bound (Inbound flow step 3a).
   acknowledgement, a dropped connection or a lease that ran out. A message's key (`KeyOf`) is
   SHA-256, truncated to 128 bits, over length-prefixed fields. An authenticated or signed message is
   keyed by the sender's DID subject (the authcrypt sender key's, else the verified signer's), the
-  decrypting DID subject and the inner message id (folded to upper case, so ids that differ only
+  decrypting DID in canonical form (so a message encrypted once to each spelling of a did:peer DID is
+  one message; a DID without that form is keyed as it is written, #126) and the inner message id (folded to upper case, so ids that differ only
   in case match, FR-MSG-04, since #141): message ids are unique per sender, so a stranger
   who reuses an id produces another key and cannot suppress the message. An anonymous message is
   keyed by its innermost packed text, so only a byte-identical copy matches. What the filter

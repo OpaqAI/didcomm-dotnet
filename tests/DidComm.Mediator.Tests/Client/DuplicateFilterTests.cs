@@ -3,6 +3,7 @@ using DidComm.Facade;
 using DidComm.Jose;
 using DidComm.Mediator.Client.Internal;
 using DidComm.Messages;
+using DidComm.TestSupport;
 using Xunit;
 
 namespace DidComm.Mediator.Tests.Client;
@@ -10,8 +11,8 @@ namespace DidComm.Mediator.Tests.Client;
 /// <summary>
 /// The pickup client's duplicate filter (#96 design D-15, §4.9): keys bind a message id to its
 /// authenticated sender (a stranger reusing an id cannot suppress someone else's message), an
-/// anonymous message is keyed by its bytes, a message is remembered per mailbox it was fetched from
-/// (ADV1-1), eviction is FIFO at the capacity, capacity 0 is off, and retained memory does not grow
+/// anonymous message is keyed by its bytes, both spellings of the did:peer DID that opened a message
+/// give one key (#126), a message is remembered per mailbox it was fetched from (ADV1-1), eviction is FIFO at the capacity, capacity 0 is off, and retained memory does not grow
 /// with the wire values (L-062).
 /// </summary>
 public sealed class DuplicateFilterTests
@@ -64,6 +65,64 @@ public sealed class DuplicateFilterTests
     {
         DuplicateFilter.KeyOf(Authcrypt("did:example:ab", Bob, "c"), "p")
             .Should().NotBe(DuplicateFilter.KeyOf(Authcrypt("did:example:a", Bob, "bc"), "p"));
+    }
+
+    // ---- the spellings of a did:peer DID (#126) ----
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(4)]
+    public async Task Both_spellings_of_the_DID_that_opened_a_message_give_one_key(int numalgo)
+    {
+        var bob = await TwoSpellings.MintAsync(numalgo);
+        var carol = await TwoSpellings.MintAsync(numalgo);
+
+        var key = DuplicateFilter.KeyOf(Authcrypt(Alice, bob.Long, "id-1"), "p");
+
+        DuplicateFilter.KeyOf(Authcrypt(Alice, bob.Short, "id-1"), "q").Should().Be(key, "a mediator holds both spellings as one recipient");
+        DuplicateFilter.KeyOf(Authcrypt(Alice, bob.Short, "id-2"), "q").Should().NotBe(key);
+        DuplicateFilter.KeyOf(Authcrypt(Alice, carol.Long, "id-1"), "q").Should().NotBe(key);
+        DuplicateFilter.KeyOf(Authcrypt(Alice, carol.Short, "id-1"), "q").Should().NotBe(key);
+    }
+
+    [Theory]
+    [InlineData(2)]
+    [InlineData(4)]
+    public async Task The_sender_and_the_mailbox_stay_exact_and_an_anonymous_message_stays_its_bytes(int numalgo)
+    {
+        var did = await TwoSpellings.MintAsync(numalgo);
+
+        DuplicateFilter.KeyOf(Authcrypt(did.Long, Bob, "id-1"), "p")
+            .Should().NotBe(DuplicateFilter.KeyOf(Authcrypt(did.Short, Bob, "id-1"), "p"), "a DID that authenticated a message is compared as it is");
+        DuplicateFilter.InMailbox(did.Long, 7).Should().NotBe(DuplicateFilter.InMailbox(did.Short, 7), "a wallet that signs in by the other spelling has another mailbox");
+        UInt128 Anonymous(string recipient, string bytes)
+            => DuplicateFilter.KeyOf(Result("id-1", authenticated: false, nonRepudiation: false, senderKid: null, signerKid: null, recipientKid: recipient + "#k"), bytes);
+        Anonymous(did.Long, "bytes-1").Should().NotBe(Anonymous(did.Short, "bytes-2"), "an anonymous message is its bytes");
+        Anonymous(did.Long, "bytes-1").Should().Be(Anonymous(did.Short, "bytes-1"));
+    }
+
+    [Fact]
+    public async Task A_recipient_without_a_canonical_form_keeps_a_key_of_its_own()
+    {
+        // A long did:peer:4 whose hash is not its document's has no canonical form. Neither has a key
+        // id that is not a DID URL. Each is keyed by what it says, never by a value they share.
+        var bob = await TwoSpellings.MintAsync(4);
+        var recipients = new[]
+        {
+            bob.Long + "#key-1",
+            bob.Long + "1#key-1",
+            bob.Long + "2#key-1",
+            "not a DID",
+            "not a DID either",
+            null,
+        };
+
+        var keys = recipients.Select(kid => DuplicateFilter.KeyOf(
+            Result("id-1", authenticated: true, nonRepudiation: false, senderKid: Alice + "#key-1", signerKid: null, recipientKid: kid), "p"));
+
+        keys.Should().OnlyHaveUniqueItems();
+        DuplicateFilter.KeyOf(Authcrypt(Alice, bob.Long + "1#key-1", "id-1"), "p")
+            .Should().Be(DuplicateFilter.KeyOf(Authcrypt(Alice, bob.Long + "1#key-2", "id-1"), "p"), "the fallback is the DID, not the key id");
     }
 
     // ---- the mailbox scope (ADV1-1) ----
