@@ -103,6 +103,7 @@ public sealed class RoutingDidValidatorTests
     [InlineData("didcomm:transport/queue")]
     [InlineData("/didcomm")]
     [InlineData("mediator-host.example/didcomm")]
+    [InlineData("file://\u200F")] // .NET 10's parser throws on it (UntrustedUri)
     public async Task A_first_service_uri_that_is_not_an_absolute_transport_uri_is_refused(string uri)
     {
         await using var harness = await Harness.CreateAsync();

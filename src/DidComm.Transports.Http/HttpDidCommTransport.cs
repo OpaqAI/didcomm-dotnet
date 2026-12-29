@@ -4,6 +4,8 @@ using DidComm.Exceptions;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Polly.CircuitBreaker;
+using Polly.Timeout;
 
 namespace DidComm.Transports.Http;
 
@@ -37,12 +39,20 @@ namespace DidComm.Transports.Http;
 /// response body is never read.
 /// </para>
 /// <para>
-/// Its own log lines carry the scheme and the status, never the endpoint URI: an endpoint can be a
-/// secret (a capability URL) or identify a recipient. The <see cref="IHttpClientFactory"/> request
+/// A send that fails without an HTTP answer (the circuit breaker of the address is open, no answer came
+/// in time, the connection failed, the host's own handler or its factory threw) is a
+/// <see cref="TransportException"/> too, with no
+/// <see cref="TransportException.HttpStatusCode"/> and the original exception as its
+/// <see cref="Exception.InnerException"/>.
+/// </para>
+/// <para>
+/// Its own log lines carry the scheme and the status, or the type of the exception that ended the send,
+/// never the endpoint URI: an endpoint can be a secret (a capability URL) or identify a recipient.
+/// The <see cref="IHttpClientFactory"/> request
 /// logging of the framework (categories <c>System.Net.Http.HttpClient.*</c>) writes the full URI at
 /// Information; filter those categories where endpoints must not reach the logs. A
-/// <see cref="TransportException"/>'s message names the endpoint, so log such an exception by its
-/// type.
+/// <see cref="TransportException"/>'s message, or that of the exception inside it, can name the
+/// endpoint, so log such an exception by its type.
 /// </para>
 /// </remarks>
 /// <example>
@@ -57,6 +67,9 @@ public sealed class HttpDidCommTransport : IDidCommTransport
     private readonly HttpTransportOptions _options;
     private readonly HttpDestinationPipelines _pipelines;
     private readonly ILogger<HttpDidCommTransport> _logger;
+
+    // Only ever asked whether it is disposed; null for a transport built by hand.
+    private readonly IServiceProvider? _container;
     // Non-null only with a TrustedProxy: the connect-time pin then sees the proxy's socket, so the
     // checks that need no socket run here, on every hop, before the request is sent.
     private readonly OutboundEndpointGuard? _destinationCheck;
@@ -96,18 +109,21 @@ public sealed class HttpDidCommTransport : IDidCommTransport
     /// <param name="logger">Optional logger.</param>
     /// <param name="route">The checked <see cref="HttpTransportOptions.TrustedProxy"/>, or <c>null</c> for direct connections.</param>
     /// <param name="policy">The resolved outbound-endpoint policy.</param>
+    /// <param name="container">The container the client factory comes from, or <c>null</c> when it is not known (a transport built by hand).</param>
     internal HttpDidCommTransport(
         IHttpClientFactory httpClientFactory,
         IOptions<HttpTransportOptions> options,
         ILogger<HttpDidCommTransport>? logger,
         TrustedProxyRoute? route,
-        OutboundEndpointPolicy policy)
+        OutboundEndpointPolicy policy,
+        IServiceProvider? container = null)
     {
         ArgumentNullException.ThrowIfNull(httpClientFactory);
         ArgumentNullException.ThrowIfNull(options);
         _httpClientFactory = httpClientFactory;
         _options = options.Value;
         _destinationCheck = route is null ? null : new OutboundEndpointGuard(policy);
+        _container = container;
         _logger = logger ?? NullLogger<HttpDidCommTransport>.Instance;
         _pipelines = new HttpDestinationPipelines(
             HttpResiliencePipelineFactory.Create(_options),
@@ -130,6 +146,30 @@ public sealed class HttpDidCommTransport : IDidCommTransport
     }
 
     /// <inheritdoc />
+    /// <exception cref="TransportException">
+    /// The send failed. With an <see cref="TransportException.HttpStatusCode"/>: the endpoint answered,
+    /// and not with a 2xx (a redirect that is not followed included). Without one: the endpoint's scheme
+    /// is not allowed; through a <see cref="HttpTransportOptions.TrustedProxy"/>, the outbound guard
+    /// refused the destination before the request went out; or the request got no answer, because the
+    /// circuit breaker of the address is open, no answer came in time, the outbound guard refused the
+    /// address as the connection opened, the connection failed, or a handler of the host, or the factory
+    /// that builds it, threw. In that last case the exception is always one of this transport's own, with the
+    /// original, of whatever type, as its <see cref="Exception.InnerException"/>: a
+    /// <see cref="TransportException"/> from inside a handler or from the guard is in there too, so a
+    /// status is only ever what the endpoint answered. The endpoint may have received the message all
+    /// the same. An open breaker fails at once, so wait before the next try at that address:
+    /// <see cref="BrokenCircuitException.RetryAfter"/> on the exception inside, when set, says how long.
+    /// </exception>
+    /// <exception cref="OperationCanceledException"><paramref name="ct"/> was cancelled before the endpoint answered, or while a returned body was read. Whatever else the send failed with at that point is the <see cref="Exception.InnerException"/>.</exception>
+    /// <exception cref="FormatException"><see cref="TransportRequest.MediaType"/> is not a media type; nothing was sent.</exception>
+    /// <exception cref="ObjectDisposedException">
+    /// The service container the transport was registered in is disposed, and the send needed it. A
+    /// client handler that is already built goes on serving after that, so this can come only later,
+    /// when the handler has to be built again. The original is the <see cref="Exception.InnerException"/>.
+    /// Any other disposed object under a send is a
+    /// <see cref="TransportException"/> like every other failure; so is every one for a transport built
+    /// without a container.
+    /// </exception>
     public async Task<TransportResult> SendAsync(TransportRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -143,27 +183,55 @@ public sealed class HttpDidCommTransport : IDidCommTransport
                 scheme: request.Endpoint.Scheme);
         }
 
-        var httpClient = _httpClientFactory.CreateClient(HttpClientName);
+        // The media type is the caller's own argument: one that does not parse is a FormatException
+        // here, not a failed send.
+        _ = MediaTypeHeaderValue.Parse(request.MediaType);
+
+        HttpClient? httpClient = null;
         var currentUri = request.Endpoint;
 
         for (var hop = 0; hop <= _options.MaxRedirectHops; hop++)
         {
             // FR-TRN-13: through a TrustedProxy, vet this hop's destination before anything is sent.
-            // Deterministic, so it is thrown before the pipeline: never retried, never counted.
+            // Deterministic, so it is thrown before the pipeline: never retried, never counted. This
+            // refusal is our own answer, so it is not mapped below.
             if (_destinationCheck is not null)
-                await _destinationCheck.ValidateAsync(currentUri, ct).ConfigureAwait(false);
+            {
+                try
+                {
+                    await _destinationCheck.ValidateAsync(currentUri, ct).ConfigureAwait(false);
+                }
+                catch (TransportException ex) when (ct.IsCancellationRequested)
+                {
+                    throw Cancelled(ex, ct);
+                }
+            }
 
             // Build a fresh HttpRequestMessage on every Polly attempt — the BCL HttpClient
             // refuses to re-send the same instance, so the retry loop would otherwise fail
             // on the second attempt with "request has already been sent".
             var uriForCallback = currentUri;
-            var response = await _pipelines.For(currentUri)
-                .ExecuteAsync(async token =>
-                {
-                    var httpRequest = BuildRequest(uriForCallback, request);
-                    return HttpDestinationPipelines.StatusOnly(await httpClient.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false));
-                }, ct)
-                .ConfigureAwait(false);
+            HttpResponseMessage response;
+            // All host and library code that runs before the answer is in here. Nothing it throws is
+            // handed on: which of its requests failed cannot be told from an exception, so the caller
+            // gets one of ours with the original inside. Only the caller's own cancellation goes through.
+            try
+            {
+                // Host code can run and fail here on any send, not only the first: IHttpClientFactory
+                // rebuilds the handler when its lifetime ends.
+                var client = httpClient ??= _httpClientFactory.CreateClient(HttpClientName);
+                response = await _pipelines.For(currentUri)
+                    .ExecuteAsync(async token =>
+                    {
+                        var httpRequest = BuildRequest(uriForCallback, request);
+                        return HttpDestinationPipelines.StatusOnly(await client.SendAsync(httpRequest, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false));
+                    }, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
+            {
+                throw FailureForCaller(ex, currentUri.Scheme, ct);
+            }
 
             try
             {
@@ -174,11 +242,11 @@ public sealed class HttpDidCommTransport : IDidCommTransport
                 // FR-TRN-06: only the 307 (Temporary Redirect) is followed. 308 Permanent Redirect
                 // and 301 Moved Permanently are explicitly refused — endpoint discovery happens at
                 // the DID-resolution layer, not at HTTP redirect time.
-                if (response.StatusCode == HttpStatusCode.TemporaryRedirect && response.Headers.Location is not null)
+                // The peer writes the Location: one that gives no usable URI is refused below.
+                if (response.StatusCode == HttpStatusCode.TemporaryRedirect
+                    && UntrustedUri.TryReadLocation(currentUri, response.Headers, out var next))
                 {
-                    currentUri = response.Headers.Location.IsAbsoluteUri
-                        ? response.Headers.Location
-                        : new Uri(currentUri, response.Headers.Location);
+                    currentUri = next;
                     if (!CanHandle(currentUri))
                     {
                         throw new TransportException(
@@ -199,7 +267,7 @@ public sealed class HttpDidCommTransport : IDidCommTransport
             }
             finally
             {
-                response.Dispose();
+                response.DisposeQuietly();
             }
         }
 
@@ -207,6 +275,81 @@ public sealed class HttpDidCommTransport : IDidCommTransport
             $"HTTP send exceeded {_options.MaxRedirectHops} redirect hops starting from '{request.Endpoint}'.",
             httpStatusCode: 307,
             scheme: request.Endpoint.Scheme);
+    }
+
+    /// <summary>
+    /// What the caller of a send gets for an exception that ended it before an answer: always a new
+    /// exception with <paramref name="ex"/> inside. Its type is decided by a state (the caller's token,
+    /// the container), never by <paramref name="ex"/> alone, which a host's handler can make of any type.
+    /// The messages are fixed text: they name no endpoint and repeat nothing of <paramref name="ex"/>.
+    /// </summary>
+    /// <param name="ex">The exception that ended the send.</param>
+    /// <param name="scheme">The scheme of the hop that failed.</param>
+    /// <param name="ct">The caller's cancellation token.</param>
+    private Exception FailureForCaller(Exception ex, string scheme, CancellationToken ct)
+    {
+        // First: a handler may report the caller's cancellation as a failure of its own.
+        if (ct.IsCancellationRequested)
+            return Cancelled(ex, ct);
+
+        LogFailed(scheme, ex);
+        if (ex is ObjectDisposedException && ContainerIsDisposed())
+            return new ObjectDisposedException("The service container of the HTTP transport is disposed.", ex);
+
+        var message = ex switch
+        {
+            // Not "nothing was sent": this send's own attempts may have opened the breaker.
+            BrokenCircuitException => "The HTTP send failed: the circuit breaker is open after repeated failures. Try again later.",
+            TimeoutRejectedException or OperationCanceledException => "The HTTP send failed: no answer arrived in time.",
+            HttpRequestException http => $"The HTTP send failed ({http.HttpRequestError}). The inner exception says why.",
+            _ => "The HTTP send failed. The inner exception says why.",
+        };
+        // Never a status, even when ex has one: HttpStatusCode is what the endpoint answered, and a
+        // host's handler may report another server's answer that way.
+        return new TransportException(message, ex, httpStatusCode: null, scheme: scheme);
+    }
+
+    /// <summary>The caller's cancellation, when something else reported it as a failure of its own.</summary>
+    /// <param name="reported">What was reported.</param>
+    /// <param name="ct">The caller's cancelled token.</param>
+    private static OperationCanceledException Cancelled(Exception reported, CancellationToken ct) =>
+        new("The HTTP send was cancelled.", reported, ct);
+
+    /// <summary>
+    /// Whether the container this transport comes from is disposed, asked of the container itself.
+    /// <c>false</c> when it is not known: then a disposed object is a failed send like any other, so a
+    /// loop that retries does not end over a fault that passes.
+    /// </summary>
+    private bool ContainerIsDisposed()
+    {
+        try
+        {
+            _container?.GetService(typeof(IServiceProvider));
+            return false;
+        }
+        catch (Exception ex)
+        {
+            return ex is ObjectDisposedException;
+        }
+    }
+
+    /// <summary>
+    /// One Debug line for a send that failed without an HTTP answer: the scheme and the type of the
+    /// original exception (what the caller gets has the same type for most of them), never the endpoint
+    /// or a message. A throwing logging provider changes nothing.
+    /// </summary>
+    /// <param name="scheme">The scheme of the hop that failed.</param>
+    /// <param name="original">The exception that ended the send.</param>
+    private void LogFailed(string scheme, Exception original)
+    {
+        try
+        {
+            _logger.LogDebug("HttpDidCommTransport POST over {Scheme} failed: {ExceptionType}", scheme, original.GetType().Name);
+        }
+        catch
+        {
+            // Logging providers are host code; they must not change the send's outcome.
+        }
     }
 
     /// <summary>
@@ -286,10 +429,11 @@ public sealed class HttpDidCommTransport : IDidCommTransport
     /// So memory follows the bytes received, never the length a peer declares, and nothing scales
     /// with the body beyond the cap: peak memory is at most about twice the cap plus one chunk. The
     /// read is bounded by <see cref="HttpTransportOptions.RequestTimeout"/> (the resilience
-    /// pipeline's timeout ends with the headers). A body that is over the cap, late or unreadable
-    /// (whatever the response stream throws) yields an accepted result with
-    /// <see cref="TransportResult.ResponseDiscarded"/> and one Warning naming the reason and, for a
-    /// failed read, the exception's type; the caller's own cancellation propagates.
+    /// pipeline's timeout ends with the headers). A body that is over the cap, late (also when the
+    /// stream then ends quietly, or completes) or unreadable (whatever the response stream throws)
+    /// yields an accepted result with <see cref="TransportResult.ResponseDiscarded"/> and one Warning
+    /// naming the reason and, for a failed read, the exception's type; the caller's own cancellation
+    /// propagates.
     /// </summary>
     /// <param name="content">The response content.</param>
     /// <param name="cap">The most bytes to accept.</param>
@@ -297,19 +441,20 @@ public sealed class HttpDidCommTransport : IDidCommTransport
     /// <param name="ct">The caller's cancellation token.</param>
     private async Task<TransportResult> ReadCappedAsync(HttpContent content, int cap, string canonical, CancellationToken ct)
     {
-        var declared = content.Headers.ContentLength;
-        if (declared > cap)
-            return Discarded(DiscardReason.OverCap, cap);
-        if (declared == 0)
-            return new TransportResult(Accepted: true, HttpStatusCode: 200);
-
         using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
         budget.CancelAfter(AsWaitBudget(_options.RequestTimeout));
         byte[]? chunk = null;
         try
         {
+            // In here too: without a header, the content works its length out, and that is host code.
+            var declared = content.Headers.ContentLength;
+            if (declared > cap)
+                return Discarded(DiscardReason.OverCap, cap, ct);
+            if (declared == 0)
+                return new TransportResult(Accepted: true, HttpStatusCode: 200);
+
             var stream = await content.ReadAsStreamAsync(budget.Token).ConfigureAwait(false);
-            await using (stream.ConfigureAwait(false))
+            try
             {
                 byte[] body;
                 if (declared is long length && length <= ExactSizeThreshold)
@@ -318,9 +463,9 @@ public sealed class HttpDidCommTransport : IDidCommTransport
                     var read = 0;
                     while (read < body.Length)
                     {
-                        var n = await stream.ReadAsync(body.AsMemory(read), budget.Token).ConfigureAwait(false);
+                        var n = await ReadAsync(body.AsMemory(read)).ConfigureAwait(false);
                         if (n == 0)
-                            return Discarded(DiscardReason.ReadFailed, cap);
+                            return Discarded(DiscardReason.ReadFailed, cap, ct);
                         read += n;
                     }
                 }
@@ -336,19 +481,19 @@ public sealed class HttpDidCommTransport : IDidCommTransport
                     while (declared is null || total < limit)
                     {
                         var want = declared is null ? ChunkSize : (int)Math.Min(ChunkSize, limit - total);
-                        var n = await stream.ReadAsync(chunk.AsMemory(0, want), budget.Token).ConfigureAwait(false);
+                        var n = await ReadAsync(chunk.AsMemory(0, want)).ConfigureAwait(false);
                         if (n == 0)
                             break;
                         total += n;
                         if (total > cap)
-                            return Discarded(DiscardReason.OverCap, cap);
+                            return Discarded(DiscardReason.OverCap, cap, ct);
                         // Grow geometrically, but never past the declared length or the cap.
                         if (buffer.Capacity < total)
                             buffer.Capacity = (int)Math.Min(limit, Math.Max(total, 2L * buffer.Capacity));
                         buffer.Write(chunk, 0, n);
                     }
                     if (declared is long expected && total != expected)
-                        return Discarded(DiscardReason.ReadFailed, cap);
+                        return Discarded(DiscardReason.ReadFailed, cap, ct);
                     if (total == 0)
                         return new TransportResult(Accepted: true, HttpStatusCode: 200);
                     // When the buffer is exactly the body, hand it over instead of copying it: always
@@ -362,15 +507,42 @@ public sealed class HttpDidCommTransport : IDidCommTransport
                     ResponseMediaType = canonical,
                 };
             }
+            finally
+            {
+                try
+                {
+                    await stream.DisposeAsync().ConfigureAwait(false);
+                }
+                catch
+                {
+                    // The stream can be host code. What was read, or why it was not, stands.
+                }
+            }
+
+            // Every read of the body. A stream may say nothing about a cancelled read: it reports the end
+            // of the body, or hands over the last bytes after all. So the tokens are asked before what it
+            // returned is used, the caller's first.
+            async ValueTask<int> ReadAsync(Memory<byte> into)
+            {
+                var n = await stream.ReadAsync(into, budget.Token).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                budget.Token.ThrowIfCancellationRequested();
+                return n;
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             // The caller's own cancellation is not a discard: it propagates, first.
             throw;
         }
+        catch (Exception ex) when (ct.IsCancellationRequested)
+        {
+            // Decided by the token: a host's stream may report the cancellation as a failure of its own.
+            throw Cancelled(ex, ct);
+        }
         catch (OperationCanceledException)
         {
-            return Discarded(DiscardReason.ReadTimeout, cap);
+            return Discarded(DiscardReason.ReadTimeout, cap, ct);
         }
         catch (Exception ex)
         {
@@ -378,7 +550,7 @@ public sealed class HttpDidCommTransport : IDidCommTransport
             // HttpRequestException from the connection, an InvalidDataException from a GZip/Deflate
             // decompressing handler, an InvalidOperationException from Brotli — is an unreadable
             // body, never an exception escaping the transport. Logged by its type name only.
-            return Discarded(DiscardReason.ReadFailed, cap, ex.GetType().Name);
+            return Discarded(DiscardReason.ReadFailed, cap, ct, ex.GetType().Name);
         }
         finally
         {
@@ -390,13 +562,17 @@ public sealed class HttpDidCommTransport : IDidCommTransport
     /// <summary>
     /// The accepted-but-discarded result, plus one Warning naming the reason, the limit and, for a
     /// failed read, the exception's type name only: never the URL, any body bytes, the exception's
-    /// message or the exception object. A throwing logging provider changes nothing.
+    /// message or the exception object. A throwing logging provider changes nothing. Every discard
+    /// comes through here, so the caller's token is asked here first: a send its caller gave up on is
+    /// cancelled, whatever became of the body.
     /// </summary>
     /// <param name="reason">Why the body was discarded.</param>
     /// <param name="cap">The request's cap.</param>
+    /// <param name="ct">The caller's cancellation token.</param>
     /// <param name="exceptionType">The type name of the exception that failed the read, if one did.</param>
-    private TransportResult Discarded(DiscardReason reason, int cap, string? exceptionType = null)
+    private TransportResult Discarded(DiscardReason reason, int cap, CancellationToken ct, string? exceptionType = null)
     {
+        ct.ThrowIfCancellationRequested();
         try
         {
             if (exceptionType is null)

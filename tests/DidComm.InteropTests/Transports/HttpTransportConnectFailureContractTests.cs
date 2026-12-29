@@ -14,22 +14,14 @@ using Xunit;
 namespace DidComm.InteropTests.Transports;
 
 /// <summary>
-/// The contract <see cref="IDidCommTransport.SendAsync"/> documents: a transport-level failure surfaces
-/// as <see cref="TransportException"/>. Today <c>HttpDidCommTransport</c> lets a failure to connect
-/// escape <see cref="ITransportRouter.SendAsync"/> as <see cref="System.Net.Http.HttpRequestException"/>
-/// instead — both a refused connection and the connect-time SSRF refusal, where the guard's
-/// <see cref="TransportException"/> is only the inner exception (see
-/// <c>HttpTransportPolicyInheritanceTests</c>, which pins today's behaviour). Recorded in #97 for a
-/// follow-up; these reproductions fail until the transport wraps connect failures.
+/// The contract <see cref="IDidCommTransport.SendAsync"/> documents, on the real connection path and
+/// through <see cref="ITransportRouter.SendAsync"/>: a failure to connect surfaces as
+/// <see cref="TransportException"/>, both a refused connection and the connect-time SSRF refusal.
+/// <c>HttpTransportSendFailureTests</c> covers every other way a send fails without an answer.
 /// </summary>
 public sealed class HttpTransportConnectFailureContractTests
 {
-    private const string KnownGap =
-        "Known gap, not fixed in #97: HttpDidCommTransport lets connect failures (connection refused, the connect-time SSRF refusal) "
-        + "escape ITransportRouter.SendAsync as HttpRequestException instead of the documented TransportException. "
-        + "A pre-existing contract gap, recorded in #97 for a follow-up.";
-
-    [Theory(Skip = KnownGap)]
+    [Theory]
     [InlineData(true)]  // the default policy: the connect-time SSRF guard refuses the loopback address
     [InlineData(false)] // no SSRF block: the connection itself is refused (nothing listens on the port)
     public async Task Connect_failure_surfaces_as_TransportException(bool blockPrivateNetworks)

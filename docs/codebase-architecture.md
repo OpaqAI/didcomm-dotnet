@@ -12,7 +12,7 @@ listed here names a folder or type that exists in `src/`, `tests/`, `tools/` or 
 | --- | --- |
 | `DidComm.Core` | The library proper. Folders: `Messages` (plaintext model), `Jose` and `Crypto` (JWS/JWE primitives), `Composition` (envelope reader/writer, `ForwardWrapper`), `Consistency`, `Facade` (`DidCommClient`, `DidCommOptions`, `PackEncryptedOptions`, `UnpackResult`), `Resolution` (`IServiceEndpointResolver`, DID key services, and `DidCommServiceBuilder`, which builds the `DIDCommMessaging` service entry a DID publishes), `Secrets`, `Threading` (internal `ThreadIds.ResponseThreadId`: the thread a reply joins, the request's `thid`, else its `id`; #138), `Profiles`, `Diagnostics` (`DidCommDiagnostics`: the `ActivitySource` name and the meter name, `didcomm-dotnet`; internal `LogValues`: bounded message ids and exception type names for log lines, and bounded message types for span tags, shared with `DidComm.AspNetCore` and `DidComm.Mediator.Client`, whose `MediatorLog` the mediator roles use too), `Exceptions`, `Json`, `Protocols`, `Transports`. Internal, for the recipient-side mediator client (#96; package `DidComm.Mediator.Client` since #113), in `Facade/DidCommClient.Mediated.cs`: `DidCommClient.ResolveDirectEndpointAsync` (the direct endpoint `SendAsync` would select), `ReceivesPushesOn` (whether the transport hands pushes to the inbound consumer) and `UnpackDeliveredAsync` with `DeliveredUnpack` (opens re-wrapped deliveries). |
 | `DidComm.Core/Protocols` | `ProtocolDispatcher`, `ProtocolHandlerRegistry`, `IProtocolHandler`, `IProtocolHandlerRoles`, `IProtocolObserver`, `ObserverDelivery`, `IInboundCorrelator`, `ProtocolContext`, `MessageTypeUri` (internal: `IInboundCorrelator`, whose `OnInbound` reports whether it claimed the message, and `InboundMessageSnapshot`, with `Pthid` and `Verified` since #96, and `Detach` / `Detached` since #98); built-in protocols under `DiscoverFeatures`, `Empty`, `OutOfBand`, `ProblemReport`, `Rotation` (`from_prior`), `Routing` (`ForwardMessage`, `ForwardProcessor` / `ForwardProcessorOptions` / `ForwardProcessingResult`, `ForwardHandler`, `IForwardSink` / `NullForwardSink`, `IForwardRecipientRegistry` / `InMemoryForwardRecipientRegistry`, `IRecipientRoutingKeyProvider` / `StaticRecipientRoutingKeyProvider`; internal `ForwardMetrics` / `ForwardOutcomes` (the `didcomm.forward.outcomes` counter), `RateLimitedLog` and `HeldForward` (what a waiting forward keeps, #98)), `Trace`, `TrustPing`. |
-| `DidComm.Core/Transports` | `IDidCommTransport`, `ITransportRouter` / `TransportRouter`, `TransportRequest` / `TransportResult`, `SendOptions` / `SendResult`, `OutboundEndpointGuard` + `OutboundEndpointPolicy`, `Stomp` (`StompFrame`, `StompFrameCodec`), and `ReturnRoute` — public: `ReturnRouteMode`, `ReturnRouteHeader`, `ReturnRouteTransport`, `IReturnRouteSession`, `IReturnRouteSessionRegistry` / `InMemoryReturnRouteSessionRegistry`, `SessionRegistration` / `SessionRegistrationOutcome`, `ReturnRouteSessionEventArgs` / `SessionCloseReason`, `ReturnRouteSessionOptions`, `IInboundReplayGuard` / `InMemoryReplayGuard`, `ReplayAdmission`, `ReplayProtectionOptions`, `MediatorServiceProtocols`, `QueueTransport`, `IInboundFrameConsumer` / `InboundFrame` (the client's inbound seam); internal: `ReturnRouteEligibility` (over an `UnpackResult` or an `InboundMessageSnapshot`, one shared core), `ReturnRouteAddressing`, `ReturnRouteHeaderWriter`, `OutgoingCreatedTime`, `ReturnRouteIdentity`, `InboundReplayGate`, `IInboundReceivingTransport` (a transport says whether pushes reach the inbound consumer; #96), `TransportRouter.Select` (the one transport selection for a send and for questions about it), and `ReceiveDeadline` (the per-message receive timer both WebSocket sides use, and the setter rule of their `MessageReceiveTimeout`; FR-TRN-14). |
+| `DidComm.Core/Transports` | `IDidCommTransport`, `ITransportRouter` / `TransportRouter`, `TransportRequest` / `TransportResult`, `SendOptions` / `SendResult`, `OutboundEndpointGuard` + `OutboundEndpointPolicy`, `Stomp` (`StompFrame`, `StompFrameCodec`), and `ReturnRoute` — public: `ReturnRouteMode`, `ReturnRouteHeader`, `ReturnRouteTransport`, `IReturnRouteSession`, `IReturnRouteSessionRegistry` / `InMemoryReturnRouteSessionRegistry`, `SessionRegistration` / `SessionRegistrationOutcome`, `ReturnRouteSessionEventArgs` / `SessionCloseReason`, `ReturnRouteSessionOptions`, `IInboundReplayGuard` / `InMemoryReplayGuard`, `ReplayAdmission`, `ReplayProtectionOptions`, `MediatorServiceProtocols`, `QueueTransport`, `IInboundFrameConsumer` / `InboundFrame` (the client's inbound seam); internal: `ReturnRouteEligibility` (over an `UnpackResult` or an `InboundMessageSnapshot`, one shared core), `ReturnRouteAddressing`, `ReturnRouteHeaderWriter`, `OutgoingCreatedTime`, `ReturnRouteIdentity`, `InboundReplayGate`, `IInboundReceivingTransport` (a transport says whether pushes reach the inbound consumer; #96), `TransportRouter.Select` (the one transport selection for a send and for questions about it), `UntrustedUri` (reads an address somebody else wrote; the work-around for a .NET 10 parser that throws, #132), and `ReceiveDeadline` (the per-message receive timer both WebSocket sides use, and the setter rule of their `MessageReceiveTimeout`; FR-TRN-14). |
 | `DidComm.Adapters.NetDid` | `NetDidKeyStoreSecretsResolver`: optional bridge from a NetCrypto key store (`ICapableKeyStore`) to `ISecretsResolver` and `IOpaqueKeyResolver`. Each signer or key-agreement handle is bound to the key instance it resolved, and a key-agreement handle states that key's public half (`IEcdhKeyWithPublicKey`, in Core's `Secrets`). |
 | `DidComm.AspNetCore` | Minimal-API receive side: `DidCommEndpointRouteBuilderExtensions` (`MapDidCommEndpoint` — callback, registry-aware and session-aware callback overloads — `MapDidCommWebSocket`, `MapDidCommOobEndpoint`), `DidCommReceiveOptions`, `DidCommMediaTypes`, `StompServerSession`; internal return-route receive side: `InboundAdmission` (with `InboundAdmissionEndpoint`, `InboundAdmissionDefaults`, `SessionOutbound`, `SafeLog`), `HttpReturnRouteSession`, `WebSocketReturnRouteSession`; internal for `DidComm.Mediator.AspNetCore`: `MapDidCommWebSocketCore` (the registry-aware WebSocket endpoint, optionally with the mediator's receive options), `MapDidCommEndpointCore` (the registry-aware HTTP endpoint, optionally with a deadline for a returned `200`) and `DidCommReceiveOptions.ForMediatorEndpoint()`; internal response deadlines: `HttpResponseAcknowledgement`, `ResponseDeadlineLog`; internal WebSocket receive time limit (FR-TRN-14): `WebSocketMessageDeadline`, `MessageReceiveTimeoutLog` and `WebSocketClosing` (the close step of both receive loops); internal `WebSocketAccepting` and `WebSocketRefusalLog` (the handshake step of both WebSocket endpoints: a handshake that fails is answered 503, on a rate-limited line); internal `WebSocketMessageHandling` (the token under which the registry-aware WebSocket loop handles a message it received in full, #100 OD-8); every receive path's unpack step opens a forward re-wrapped for this agent through Core's internal `DidCommClient.OpenReceivedRewrapAsync` (#110, owner decision OD-3; Inbound flow step 3a). |
 | `DidComm.Extensions.DependencyInjection` | `AddDidComm(...)` (`DidCommServiceCollectionExtensions`; also registers the return-route session registry and replay guard) and `DidCommBuilder` (`UseNetDidResolver`, `UseSecretsResolver`, `AddBuiltInProtocols`, `AddRoutingMediator` — which also registers the shared `ForwardMetrics` and a cycle-guarded `ForwardHandler` factory — `UseInboundDispatch`, ...); internal `DependencyCycleGuard` and `InboundDispatchConsumer` (the built-in `IInboundFrameConsumer`). |
@@ -546,7 +546,9 @@ mediator service section.
 5. A resolved endpoint URI is checked against the queue URI and validated by
    `OutboundEndpointGuard` against `DidCommOptions.OutboundEndpointPolicy` before any network
    activity (an override is the caller's and skips the guard). The guard also refuses an `http(s)` or
-   `ws(s)` address without a host; a custom transport's address may have none.
+   `ws(s)` address without a host; a custom transport's address may have none. The URI is read through
+   `UntrustedUri`, as every address in a peer's DID document, message or HTTP answer is: .NET 10's
+   `Uri.TryCreate` throws on some text instead of answering `false` (dotnet/runtime#1487, fixed in .NET 11).
 6. The `TransportRequest` carries the effective header and, for an authcrypt send delivered
    directly to one DID, `LocalDid` / `PeerDid` (connection affinity) and, when it asks for a return
    route, `MaxResponseBytes`.
@@ -558,7 +560,32 @@ mediator service section.
    `UseProxy = false`, so no proxy from the environment is used, and its `ConnectCallback` runs
    `OutboundEndpointGuard.ConnectAsync` on every connection, pinning it to a vetted address. It keeps
    no cookies either (`UseCookies = false`, FR-TRN-15). See "Outbound connections and the trusted
-   proxy" below.
+   proxy" below. A send that fails is a `TransportException` over both (#132). When no HTTP answer came (the circuit breaker of the address is open, no answer
+   came in time, the guard refused the address as the connection opened, the connection failed, a handler of the
+   host or its factory threw), `HttpDidCommTransport` wraps the exception: no `HttpStatusCode`, the
+   scheme of the hop, a fixed message that names no endpoint, the original exception inside, and one
+   Debug line with the original's type. The wrap (`FailureForCaller`) sits outside the resilience
+   pipeline, so what is retried and counted by the breaker is decided on the original.
+   Nothing that comes out of the client factory or the pipeline is handed on or thrown again. A
+   host's handler can throw any type there, a `TransportException` with a status of its own included,
+   and it can make requests of its own, so not even the guard's own refusal says which request it is
+   about: it is inside, like the rest. (The mark `RefusedAtConnect` is for the retry rule only.) Two
+   states decide the type instead. When the container the transport came from is disposed, which the
+   transport asks the container itself, an `ObjectDisposedException` gives a new
+   `ObjectDisposedException`. (A handler that is
+   already built goes on serving after that, until `IHttpClientFactory` has to build it again.) Where
+   the container is not known, as in a transport built by hand, a disposed object is a failed send: a
+   loop that retries is not ended by a fault that passes. And the caller's token, asked first: when it
+   is cancelled, a failure before the answer, while a returned body is read, or while the returned
+   message is unpacked is an `OperationCanceledException` whatever type it had, and so is a body that
+   ends early, goes over the limit or completes only after the cancellation. An answer that is already
+   read still counts: disposing the response (`ResponseCleanup`) or closing its body never replaces it, because the content can be the
+   host's own and throw. Nor does a logging provider that throws at one of the library's lines: the
+   transports guard theirs, and the facade logs through `QuietLogger`. (.NET's own lines of the
+   `"didcomm"` client are written inside the pipeline, so a provider that throws there still ends the
+   send as a failure.) Over WebSocket the
+   same holds from the first attempt on; what is refused before it (the guard's check, for one) keeps
+   its own type, and an `ObjectDisposedException` leaves as it is only when the transport is disposed.
 8. The facade surfaces it as `SendResult`; for a return-route send over HTTP it first turns the
    response body into `SendResult.Returned`, or a `TransportException` when the body was over the
    cap, late or unreadable. See "Return-route client side" below. `DidCommClient.SendPackedAsync`
@@ -1477,7 +1504,9 @@ HTTP response read (`HttpDidCommTransport.ReadCappedAsync`):
   (`ResponseHeadersRead`). The read runs outside the pipeline, so it is never retried: the request
   was delivered. Our timeout → `ReadTimeout`; anything else the stream throws (an `IOException`, an
   `HttpRequestException`, a decompressing handler's fault) → `ReadFailed`; the caller's
-  cancellation propagates.
+  cancellation propagates. After every read, before its bytes count, the caller's token and then the
+  budget are asked again (#132): a stream may report its cancelled read as the end of the body, or
+  hand over the last bytes after the deadline.
 - A discard returns `TransportResult(true, 200) { ResponseDiscarded = true }` and writes one guarded
   Warning (the reason, the limit and, for `ReadFailed`, the exception type name; never the URL or a
   body byte). Success returns the exact-size bytes in `ResponsePayload`.
@@ -2821,7 +2850,8 @@ default handler), a host that wraps the HTTP transport in its own decorator keep
 own connection path (residual 5). An answer that is not a `2xx` at the end of the chain is a
 `TransportException` with an HTTP status (logged at Debug with the status only): a `4xx` other
 than `408` and `429` is `DirectSendResult.Refused`, every other status `Failed`; any other fault
-propagates to the step, which counts it as an attempt that did not deliver. The framework's
+(a `TransportException` with no status when no answer came, #132) propagates to the step, which
+counts it as an attempt that did not deliver. The framework's
 `IHttpClientFactory` request logging (categories `System.Net.Http.HttpClient.didcomm.*`) sits in
 front of the innermost handler, so it no longer sees direct pushes; the host's own sends through
 the named client still write their addresses there.

@@ -1,4 +1,6 @@
+using System.Net.Sockets;
 using AwesomeAssertions;
+using DidComm.Exceptions;
 using DidComm.Mediator.Pickup;
 using DidComm.Mediator.Pipeline;
 using DidComm.Mediator.Tests.Coordination;
@@ -473,6 +475,24 @@ public sealed class DirectPushPauseQaTests
             step.Formatted.Should().Contain(ending == Ending.Refused ? "did not accept the message" : nameof(HandlerBoomException));
             lines.Should().ContainSingle(l => l.Category == dispatcher && l.Formatted.StartsWith("Direct pushes to a recipient paused for", StringComparison.Ordinal), "the dispatcher's line");
         }
+    }
+
+    // Every send that got no answer has the same type, TransportException, so the line also names the
+    // innermost one: at the default level it is all that tells a timeout from a refused connection.
+    [Fact]
+    public async Task The_steps_line_names_the_innermost_type_of_a_send_that_got_no_answer()
+    {
+        await using var direct = await DirectWorld.StartAsync();
+        var grant = await direct.GrantAsync("no-answer");
+        direct.Sends.OnSend = (_, _, _) => throw new TransportException("no answer", new HttpRequestException("refused", new SocketException()));
+        await direct.Fixture.StoreAsync(grant.Recipient, PushFixture.Payload(64, 82));
+
+        direct.Fixture.Dispatcher.Wake(grant.Peer).Should().BeTrue();
+        await direct.Fixture.WaitForPushOutcomesAsync(1, Wait);
+        await direct.Fixture.Dispatcher.WaitForIdleAsync(Wait);
+
+        direct.Fixture.Logs.Entries.Should().ContainSingle(l => l.Formatted.StartsWith("Direct push not delivered:", StringComparison.Ordinal))
+            .Which.Formatted.Should().Contain("the send failed with TransportException (innermost: SocketException);");
     }
 
     private static async Task<StoredMessage> StartFailedPushAsync(DirectWorld direct, DirectGrant grant, Ending ending)

@@ -1,3 +1,4 @@
+using DidComm.Diagnostics;
 using DidComm.Facade;
 using DidComm.Mediator.Coordination;
 using DidComm.Mediator.Internal;
@@ -912,7 +913,7 @@ internal sealed class PickupCoordinator
             // A cancellation during the send leaves as itself, after the release below.
             MediatorLog.ThrowIfCancelled(ct);
             var level = MediatorLog.RateLimited(ref _directNotDelivered, out var n);
-            Log(level, "Direct push not delivered: the send failed with {ExceptionType}; the message stays queued for pickup and is not pushed again. {Count} such pushes.", ex.GetType().Name, n);
+            Log(level, "Direct push not delivered: the send failed with {ExceptionType} (innermost: {InnerExceptionType}); the message stays queued for pickup and is not pushed again. {Count} such pushes.", ex.GetType().Name, LogValues.InnermostTypeName(ex), n);
         }
         finally
         {

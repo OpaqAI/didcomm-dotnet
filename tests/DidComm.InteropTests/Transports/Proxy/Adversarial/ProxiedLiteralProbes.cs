@@ -113,7 +113,7 @@ public sealed class ProxiedLiteralProbes(ITestOutputHelper output)
         var thrown = await Http.SendExpectingFailureAsync(transport, $"http://localhost:{proxy.Port}/squid-internal-mgr/menu");
         output.WriteLine(Http.Describe(thrown));
 
-        Http.Chain(thrown).OfType<TransportException>().Should().NotBeEmpty("the connect-time guard refuses the bypassed destination ({0})", Http.Describe(thrown));
+        Http.Chain(thrown).Last().Should().BeOfType<TransportException>("the connect-time guard refuses the bypassed destination ({0})", Http.Describe(thrown));
         Http.Describe(thrown).Should().Contain("private or reserved");
         proxy.Accepted.Should().Be(0, "a bypassed destination is a direct connection, and the guard refuses loopback (it recorded: [{0}])", string.Join("; ", proxy.Requests));
     }
@@ -138,7 +138,8 @@ public sealed class ProxiedLiteralProbes(ITestOutputHelper output)
         var tunnel = await Http.SendExpectingFailureAsync(transport, $"https://{Http.PublicHost}/inbox");
 
         forwarded.Accepted.Should().BeTrue();
-        tunnel.Should().BeOfType<HttpRequestException>(Http.Describe(tunnel))
+        tunnel.Should().BeOfType<TransportException>(Http.Describe(tunnel))
+            .Which.InnerException.Should().BeOfType<HttpRequestException>(Http.Describe(tunnel))
             .Which.HttpRequestError.Should().Be(HttpRequestError.ProxyTunnelError, "the proxy itself refused the tunnel");
         proxy.Requests.Should().Equal($"POST http://{Http.PublicHost}/inbox HTTP/1.1", $"CONNECT {Http.PublicHost}:443 HTTP/1.1");
     }

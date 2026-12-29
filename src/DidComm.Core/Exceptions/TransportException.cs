@@ -5,8 +5,10 @@ namespace DidComm.Exceptions;
 /// pattern-match on this category without depending on the concrete HTTP/WebSocket details.
 /// Concrete failure paths include: a transport router with no transport registered for the
 /// target URI's scheme (FR-TRN-01), a non-2xx HTTP response (FR-TRN-04/05), a 301/308 redirect
-/// the transport refuses to follow (FR-TRN-06), and WebSocket connect / send / close errors
-/// after the retry budget is exhausted (FR-TRN-11).
+/// the transport refuses to follow (FR-TRN-06), an HTTP send that got no answer because the
+/// connection failed, the time ran out or the circuit breaker is open (FR-TRN-08; no
+/// <see cref="HttpStatusCode"/>, the original exception is the <see cref="Exception.InnerException"/>),
+/// and WebSocket connect / send / close errors after the retry budget is exhausted (FR-TRN-11).
 /// </summary>
 public sealed class TransportException : DidCommException
 {
