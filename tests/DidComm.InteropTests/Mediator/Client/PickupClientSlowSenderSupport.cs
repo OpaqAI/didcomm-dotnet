@@ -299,6 +299,11 @@ internal sealed class SlowFetchLoop(MediatorTestServer mediator, MediatorClientH
                 opened = ids.Count - Unpacker.Memory.HeldBack(scope, ids).Count(held => held);
             }
             var live = seam.Live;
+            // Nothing waits on a timer once every message has its outcome: the fetch is about to end by
+            // itself. An outcome is counted (Settled) a moment before the delivery's budget timer is
+            // disposed, so a clock moved now would fire that timer and add a whole budget to the fetch.
+            if (live == 0)
+                return false;
             return live == DeliveredMessageUnpacker.FetchConcurrency || Unpacker.Settled - settled + live == opened;
         }
 
