@@ -6,6 +6,18 @@ All notable changes to didcomm-dotnet are documented here. Format follows
 
 ## [Unreleased]
 
+### Changed — release and test tooling after 2.0.0; no package changes (#88)
+
+- The release workflow stops, red, at the first package nuget.org does not accept, and pushes new package
+  ids first. The 2.0.0 run was green although nuget.org had refused the three `DidComm.Mediator*` packages,
+  because `--skip-duplicate` counts every refusal as "already published". They were uploaded by hand.
+  `RELEASING.md` says what to do about a refused package and about a new id under the reserved prefix.
+- Package validation compares with 2.0.0, and now covers `DidComm.Mediator`, `DidComm.Mediator.Client` and
+  `DidComm.Mediator.AspNetCore` too. The suppression for the 2.0.0 break in `DidComm.Adapters.NetDid` is gone.
+- `PickupClientSlowSenderAcceptanceTests` no longer fails now and then with one slow fetch too many. Its
+  helper could move the test's clock after the last message had its outcome and before the client had
+  disposed the delivery's timer. The client was right.
+
 ## [2.0.0] - 2026-12-29
 
 > Three new packages ship for the first time (#88). `DidComm.Mediator` and
