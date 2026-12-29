@@ -740,6 +740,95 @@ public sealed class WebSocketTransportBehaviorTests
     }
 
     [Fact]
+    public async Task A_send_its_caller_cancels_is_a_cancellation_even_when_the_connect_reports_a_failure()
+    {
+        // The caller's token decides, not the type of the exception. A host's Connect delegate may
+        // report the cancellation as a failure of its own, and a peer may fail the connection at about
+        // the moment the caller cancels: neither is a failed send to the caller who gave up on it.
+        using var cts = new CancellationTokenSource();
+        var reported = new WebSocketException("reported as a failure");
+        var options = Options.Create(new WebSocketTransportOptions
+        {
+            AllowedSchemes = new[] { "ws" },
+            MaxReconnectAttempts = 0, // the failure is the last attempt's, so no retry hides it
+            WebSocketFactory = () => new TrackingWebSocket(),
+            Connect = (_, _, _) =>
+            {
+                cts.Cancel();
+                return Task.FromException(reported);
+            },
+        });
+        await using var transport = new WebSocketDidCommTransport(options);
+
+        var thrown = await Record.ExceptionAsync(() => transport.SendAsync(NewRequest(), cts.Token));
+
+        var cancelled = thrown.Should().BeOfType<OperationCanceledException>().Which;
+        cancelled.InnerException.Should().BeSameAs(reported);
+        cancelled.CancellationToken.Should().Be(cts.Token);
+    }
+
+    [Fact]
+    public async Task A_permanently_fatal_failure_while_the_caller_cancels_is_a_cancellation_with_the_classified_cause_inside()
+    {
+        // The peer names a STOMP version we do not speak, just after the caller cancelled. The caller
+        // gets the cancellation, with the public exception that says why the peer was refused inside.
+        using var cts = new CancellationTokenSource();
+        var options = StompOptions(() => new ScriptedStompPeerWebSocket(new StompFrame(
+            "CONNECTED", new[] { KeyValuePair.Create("version", "1.1") }, ReadOnlyMemory<byte>.Empty)));
+        options.Value.Connect = (_, _, _) =>
+        {
+            cts.Cancel();
+            return Task.CompletedTask;
+        };
+        await using var transport = new WebSocketDidCommTransport(options);
+
+        var thrown = await Record.ExceptionAsync(() => transport.SendAsync(NewRequest(), cts.Token));
+
+        thrown.Should().BeOfType<OperationCanceledException>()
+            .Which.InnerException.Should().BeOfType<TransportException>()
+            .Which.Message.Should().Contain("expected version 1.2");
+    }
+
+    [Theory]
+    [InlineData(false, false)] // a disposed object of the host's under this one send: a failed send
+    [InlineData(false, true)]  // and a cancellation when the caller gave up
+    [InlineData(true, false)]  // the transport itself is being disposed: a fact about its lifecycle
+    [InlineData(true, true)]   // which comes before the cancellation
+    public async Task An_ObjectDisposedException_leaves_as_it_is_only_when_the_transport_is_disposed(bool transportDisposed, bool cancels)
+    {
+        using var cts = new CancellationTokenSource();
+        var disposed = new ObjectDisposedException("an object of the host's");
+        WebSocketDidCommTransport? transport = null;
+        var disposing = Task.CompletedTask;
+        var options = Options.Create(new WebSocketTransportOptions
+        {
+            AllowedSchemes = new[] { "ws" },
+            MaxReconnectAttempts = 0,
+            WebSocketFactory = () => new TrackingWebSocket(),
+            Connect = (_, _, _) =>
+            {
+                if (transportDisposed)
+                    disposing = transport!.DisposeAsync().AsTask(); // sets its flag, then waits for this send
+                if (cancels)
+                    cts.Cancel();
+                return Task.FromException(disposed);
+            },
+        });
+        transport = new WebSocketDidCommTransport(options);
+
+        var thrown = await Record.ExceptionAsync(() => transport.SendAsync(NewRequest(), cts.Token));
+
+        if (transportDisposed)
+            thrown.Should().BeSameAs(disposed);
+        else if (cancels)
+            thrown.Should().BeOfType<OperationCanceledException>().Which.InnerException.Should().BeSameAs(disposed);
+        else
+            thrown.Should().BeOfType<TransportException>().Which.InnerException.Should().BeSameAs(disposed);
+        await disposing;
+        await transport.DisposeAsync();
+    }
+
+    [Fact]
     public async Task Connect_time_ssrf_refusal_fails_fast_instead_of_burning_the_reconnect_budget()
     {
         // Issue #72(b): the guard's connect-time refusal throws inside SocketsHttpHandler's

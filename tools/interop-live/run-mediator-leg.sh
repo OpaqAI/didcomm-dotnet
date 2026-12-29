@@ -999,8 +999,8 @@ cell_M6() { # process proxy variables are ignored (E-48)
     WALLET_ENV=()
     if [ "$rc" = 0 ]; then cfail "(b) enrolment with identus-px succeeded: a proxy was used"; return 1; fi
     # Only a direct connection attempt counts: the first request (request-mediation) failing with
-    # HttpRequestException over a SocketException for identus-px, the name only squid can resolve.
-    wallet_failure_is px request-mediation HttpRequestException SocketException identus-px ||
+    # TransportException over a SocketException for identus-px, the name only squid can resolve.
+    wallet_failure_is px request-mediation TransportException SocketException identus-px ||
         { cfail "(b) enrolment with identus-px failed, but not with a direct-connect error: $(wallet_error px)"; return 1; }
     echo "(b) enrolment with identus-px failed with a direct-connect error, as required: $(wallet_error px)"
     if [ "$sab" = squid-request-in-window ]; then
@@ -1132,10 +1132,10 @@ nc_expect() {
         "M-1|pin-v3") echo "at request-mediation: MediationProtocolException \[problem code e\.p\.msg\.unsupported\]" ;;
         "M-1|unregistered-next") echo "forward not accepted: HTTP 200, expected 202" ;;
         "M-1|wrong-message") echo "^assert: message\.id: expected" ;;
-        "M-1|identus-stopped") echo "^fetch: exit 1 at wait-for-status: HttpRequestException.*Connection refused" ;;
+        "M-1|identus-stopped") echo "^fetch: exit 1 at wait-for-status: TransportException \(inner HttpRequestException.*Connection refused" ;;
         "M-2|expect-13") echo "at wait-for-status: TimeoutException.*counted 12 message\(s\), not 13" ;;
         "M-3|no-forward") echo "^pickup3: status counted 0 after .* expected 1" ;;
-        "M-4|no-proxy") echo "at request-mediation: HttpRequestException \(inner SocketException\).*connects directly.*identus-px" ;;
+        "M-4|no-proxy") echo "at request-mediation: TransportException \(inner HttpRequestException/SocketException\).*connects directly.*identus-px" ;;
         "M-5|no-proxy") echo "^squid CONNECT identus-px:8080 200 TCP_TUNNEL line \(not within" ;;
         "M-5|ws-wrong-path") echo "^WebSocket call through the proxy: error" ;;
         "M-6|with-trusted-proxy") echo "^enrol with proxy variables set: .*status 403" ;;

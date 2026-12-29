@@ -102,7 +102,8 @@ public static class HttpDidCommBuilderExtensions
             sp.GetRequiredService<IOptions<HttpTransportOptions>>(),
             sp.GetService<ILogger<HttpDidCommTransport>>(),
             sp.GetRequiredService<TrustedProxySnapshot>().Route,
-            ResolvePolicy(sp)));
+            ResolvePolicy(sp),
+            sp));
         // The router is normally registered by AddDidComm, but in case a host calls this
         // extension without going through AddDidComm we register it idempotently.
         builder.Services.TryAddSingleton<ITransportRouter, TransportRouter>();

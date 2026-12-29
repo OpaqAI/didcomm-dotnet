@@ -55,7 +55,7 @@ public sealed class HttpTransportProcessProxyTests
         standIn.Accepted.Should().Be(0,
             "the {0} process proxy must not carry the send (it recorded: [{1}]); failure was: {2}",
             source, string.Join("; ", standIn.Requests), HttpTransportHarness.Describe(thrown));
-        HttpTransportHarness.Chain(thrown).OfType<TransportException>().Should().ContainSingle()
+        HttpTransportHarness.Chain(thrown).Last().Should().BeOfType<TransportException>()
             .Which.Message.Should().Contain("private or reserved", "the connect-time guard refused 10.0.0.1 itself");
     }
 }
@@ -63,8 +63,9 @@ public sealed class HttpTransportProcessProxyTests
 /// <summary>
 /// FR-TRN-13: a direct connection that fails (refused, or a name that does not resolve) says that
 /// the transport connects directly and names <c>HttpTransportOptions.TrustedProxy</c>, without
-/// changing how the failure is classified: the inner <see cref="SocketException"/> keeps its error
-/// code and <see cref="HttpRequestException.HttpRequestError"/> is what it was before the change.
+/// changing how the failure is classified: the send fails with a <see cref="TransportException"/>, the
+/// <see cref="HttpRequestException"/> inside it keeps its <see cref="HttpRequestException.HttpRequestError"/>
+/// and the inner <see cref="SocketException"/> its error code.
 /// </summary>
 /// <remarks>
 /// The hint assertions come last: on the code before the change these tests fail only there,
@@ -84,7 +85,7 @@ public sealed class HttpTransportDirectHintTests
 
         var thrown = await HttpTransportHarness.SendExpectingFailureAsync(transport, $"http://127.0.0.1:{port}/inbox");
 
-        var http = thrown.Should().BeOfType<HttpRequestException>().Which;
+        var http = thrown.Should().BeOfType<TransportException>().Which.InnerException.Should().BeOfType<HttpRequestException>().Which;
         http.HttpRequestError.Should().Be(HttpRequestError.ConnectionError);
         var socket = HttpTransportHarness.Chain(thrown).OfType<SocketException>().Should().ContainSingle().Which;
         socket.SocketErrorCode.Should().Be(SocketError.ConnectionRefused);
@@ -103,7 +104,7 @@ public sealed class HttpTransportDirectHintTests
 
         var thrown = await HttpTransportHarness.SendExpectingFailureAsync(transport, "http://didcomm-qa-no-such-host.invalid/inbox");
 
-        var http = thrown.Should().BeOfType<HttpRequestException>().Which;
+        var http = thrown.Should().BeOfType<TransportException>().Which.InnerException.Should().BeOfType<HttpRequestException>().Which;
         http.HttpRequestError.Should().Be(HttpRequestError.NameResolutionError);
         var socket = HttpTransportHarness.Chain(thrown).OfType<SocketException>().Should().ContainSingle().Which;
         socket.SocketErrorCode.Should().Be(SocketError.HostNotFound);

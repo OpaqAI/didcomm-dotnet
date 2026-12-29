@@ -76,17 +76,24 @@ internal sealed class CommandResult(string command)
         return root.ToJsonString(Json);
     }
 
-    /// <summary>An exception as <c>{"type","inner":[types],"message"}</c>, inner types outermost first.</summary>
+    /// <summary>
+    /// An exception as <c>{"type","inner":[types],"message"}</c>, inner types outermost first. The
+    /// message joins those of the whole chain: a failed send says why only on its inner exception.
+    /// </summary>
     public static JsonObject Describe(Exception ex)
     {
         var inner = new JsonArray();
+        var message = ex.Message;
         for (var e = ex.InnerException; e is not null; e = e.InnerException)
+        {
             inner.Add(e.GetType().FullName);
+            message += " | " + e.Message;
+        }
         var described = new JsonObject
         {
             ["type"] = ex.GetType().FullName,
             ["inner"] = inner,
-            ["message"] = ex.Message,
+            ["message"] = message,
         };
         if (ex is DidComm.Mediator.Client.MediationProtocolException protocol)
             described["problem_code"] = protocol.ProblemCode;
