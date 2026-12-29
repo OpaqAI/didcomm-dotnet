@@ -2,7 +2,8 @@
 
 Status: **approved by the owner on 2026-12-28** ("plan for #131 approved"). The key was **changed by the
 owner the same day**, after the adversarial pass: one breaker per endpoint address, not per server. See
-"The key was changed". The text below describes the changed design.
+"The key was changed". The first review round corrected four points ("First review round" at the end).
+The text below describes the design as it is now.
 
 ## What is wrong
 
@@ -33,23 +34,20 @@ The options' docs say "consecutive failures". That is not what the code does, se
    - The pipeline's builder is made and checked once, in the constructor, and `Build()` is called for
      each new destination. So options Polly rejects still fail in the constructor, and changing the
      options object later does not give new destinations other settings.
-2. **The key is the endpoint address as `HttpClient` requests it**: scheme, host, port, path and query
-   (`Uri.Scheme`, `Uri.IdnHost`, `Uri.Port`, `Uri.PathAndQuery`). Spellings that make the same request
-   share a breaker; any other spelling gets its own.
+2. **The key is the endpoint address as `Uri` writes it**: scheme, host, port, path and query
+   (`Uri.Scheme`, `Uri.DnsSafeHost`, `Uri.Port`, `Uri.PathAndQuery`). Two spellings share a breaker only
+   when they are the same request to the client: same route, server, `Host` header and request line.
    - Same breaker: letter case of scheme and host, `:443` on https, user info, a fragment, `/a/../inbox`
-     and `/inbox`, `bücher.example` and `xn--bcher-kva.example`, `2130706433` and `127.0.0.1`, long and
-     short IPv6.
-   - Own breaker: another path (also in letter case only) or query, another port, http against https, and
-     **a trailing dot on the host**. `HttpClient` sends
-     `Host: example.com.` for the dotted form, on another connection. If the two were merged, a
-     stranger could publish the dotted form of somebody else's server, and wherever that server fails
-     on such a `Host` the failures would block the real name. A separate breaker costs one entry.
+     and `/inbox`, `2130706433` and `127.0.0.1`, long and short IPv6.
+   - Own breaker: another path (also in letter case only) or query, another port, http against https,
+     `bücher.example` and `xn--bcher-kva.example`, another IPv6 zone, and **a trailing dot on the host**.
+     `HttpClient` sends `Host: example.com.` for the dotted form, on another connection. If the two were
+     merged, a stranger could publish the dotted form of somebody else's server, and wherever that server
+     fails on such a `Host` the failures would block the real name. A separate breaker costs one entry.
    - A name and its address, or two names of one server, are different destinations.
-   - A host no server can have (longer than 255 characters, or one `IdnHost` cannot map) gets a
-     pipeline that is not stored: retry and timeout work, nothing is remembered, and the send fails
-     with the error it fails with today.
-   - So does an address whose path and query are longer than 2,048 characters: a stranger chooses that
-     text, and the table keeps it. Such an address is only ever tried, never blocked.
+   - A host no server can have (longer than 255 characters), and an address whose path and query are
+     longer than 2,048 characters, are not stored: a stranger chooses that text, and the table would keep
+     it. They get retry and timeout and no breaker, so they are only ever tried, never blocked.
 3. **Bounded in count: 256 destinations, least recently used forgotten first.** Lookup, build and
    removal happen under one lock, so two first sends to one destination get the same breaker. A send in
    flight finishes on the pipeline it holds, even if its entry was removed meanwhile.
@@ -161,8 +159,9 @@ They assert attempts made and destinations reached, never the exception type of 
 |---|---|---|
 | A dead peer (refused, 503) does not block a healthy destination; real sockets, default breaker settings | the issue; **red on `main`** | one constant key |
 | After the threshold, a send to the same address makes no attempt | there still is a breaker | a new pipeline per send |
-| Spellings of one request share a breaker (list above) | the key | `Uri.Host`, the original string, or the whole address with user info or fragment as key |
-| Another port, scheme, host, path or query, or a trailing dot, has its own | the key | drop port, scheme, path or query; ignore the path's letter case; strip the dot |
+| Spellings of one request share a breaker (list above) | the key | the original string, or the whole address with user info or fragment as key |
+| Another port, scheme, host, path or query, a trailing dot, another spelling of an international name or another IPv6 zone has its own | the key | drop port, scheme, path or query; ignore the path's letter case; strip the dot; `Uri.IdnHost`; `Uri.Host` |
+| A failing proxy does not block a spelling of the host that bypasses it | the route is part of the key | `Uri.IdnHost` |
 | Failures behind a 307 open the target's breaker, not the redirecting server's, and an open one stops a redirect to it | per-hop key | key from `request.Endpoint` |
 | Through a `TrustedProxy`: one destination failing leaves another reachable; with the proxy down, a second destination is still tried | the key is the destination | key from the proxy's address |
 | Many threads asking for the same new destinations all get the same pipeline | one breaker per destination | lookup outside the lock |
@@ -170,7 +169,9 @@ They assert attempts made and destinations reached, never the exception type of 
 | A forgotten destination with an open breaker is tried again | forgetting never blocks | removal refuses new destinations |
 | After a 503 the request and the original response can be collected while the breaker lives | the byte bound | return the response as received |
 | The table does not keep an address as it was written (user info, fragment) | the byte bound | an entry that holds the `Uri` or its original string |
-| An over-long host, an unmappable one and an over-long path and query: nothing stored, retries still made, same exception as today | such hosts | remove the catch; store them |
+| An over-long host and an over-long path and query: nothing stored, no breaker within one send or between sends, and the timeout still holds | such addresses | store them; the full pipeline; no retry; no timeout |
+| A host without an ASCII form fails with the client's own error | nothing in between changes it | `Uri.IdnHost` |
+| An answer whose disposal throws: a 403 is one POST and does not count as a failure; a 503 is retried and counts | the received status decides | dispose without the guard |
 | Options Polly rejects fail in the constructor; a later change to the options has no effect | built once | `() => Create(_options)` |
 
 ### Existing tests that rely on one shared breaker
@@ -254,3 +255,36 @@ each turned tests red, and the tests were green again after each was taken back.
 **Local gate, on the merged branch.** Release build with warnings as errors: 0 warnings. Full test
 suite: 13,297 passed, 0 failed, 17 skipped (none of them in the new tests). `dotnet pack` with package
 validation passed.
+
+## First review round
+
+Four findings, all reproduced here before the fix, three of them as tests that failed.
+
+1. **A failing disposal decided instead of the status.** Correct, and ours: disposing the answer moved into
+   the attempt, so what it threw was what the retry and the breaker saw. The status-only copy is now made
+   first and the original disposed by `ResponseCleanup.DisposeQuietly`, the same file as in #132. Also
+   checked: no reason phrase a server can send makes the copy itself throw (every byte value, four status
+   codes, over a socket, in a scratch program).
+2. **A failing proxy blocked a direct route.** Correct. `HttpClient` connects to the ASCII form of a host, but
+   chooses the route by asking the proxy, and `WebProxy` matches its bypass list against the host as written.
+   The reviewer suggested the route in the key. **Ours: the host as written instead.** Then two addresses with
+   one key are the same question to the proxy, and nothing has to ask it twice. `Uri.Host` would not do: it
+   drops an IPv6 zone, and two zones are two networks. `Uri.DnsSafeHost` keeps both. Checked against the
+   .NET 10 sources (the handler asks only `IsBypassed` and `GetProxy`; `WebProxy` reads scheme, host, port and
+   whether the host is loopback) and, in a scratch program, with 1.5 million random addresses and five
+   proxies: one key always meant one host, one connection target and one answer from each proxy, and
+   reading the key never threw. The price: two spellings of an international name have two breakers,
+   which blocks nobody.
+3. **An address without a breaker had one within a send.** Correct. The pipeline was new for each send but
+   complete, so its breaker could open after two attempts. Our test had set the threshold above all the
+   attempts it made, so it could not notice. These addresses now share one pipeline with retry and timeout
+   only.
+4. **The half-open sentence promised too much.** Correct, and so on `main`. Reproduced in both directions:
+   while the new attempt is running, an older one that ends well closes the breaker, and one that ends badly
+   keeps it open even if the new attempt then succeeds. An older one that ends while the breaker is still
+   open changes nothing. Docs only.
+
+**Mutations.** 31 on the key, the pipeline without a breaker, the disposal and the table. Each turned at least one
+test red, and all tests were green after the last was taken back.
+
+**Local gate.** @@GATE@@
