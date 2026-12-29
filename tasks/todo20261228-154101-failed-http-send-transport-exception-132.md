@@ -1,6 +1,6 @@
 # #132: a failed HTTP send reaches callers as TransportException
 
-Status: **second external review answered; waiting for the next.** Owner decision on 2026-12-28, quoted literally: "plan for #132 approved, cover
+Status: **third external review answered; waiting for the next.** Owner decision on 2026-12-28, quoted literally: "plan for #132 approved, cover
 every failed HTTP send". The scope is the owner's decision (option 1 at the end of this file). Everything
 else here is ours, approved by the owner with the plan.
 Branch `fix/open-breaker-transport-exception-132`, from `main` at `f2cb596`. Part of #88 (2.0.0).
@@ -410,3 +410,26 @@ loggers off with `RemoveAllLoggers()`.
       stream, the disposed container wrapped like the rest. Each made at least two tests fail.
 - [x] Local gate on `1ca44bb`: Release build with warnings as errors, Core 3245 passed / 5 skipped, Mediator 6755 / 9,
       Interop 3373 / 2, 0 failed, and `dotnet pack` with package validation against 1.5.1.
+
+## `main` with #131 (PR #155), and the third review (2026-12-28, on `0cd5e54`)
+
+**The merge.** In `SendAsync`, the pipeline of the hop's address (`_pipelines.For`) and `StatusOnly` are now inside the
+`try` that maps what is thrown. Both sides' texts are kept, and #132's now say that a breaker is the breaker of one
+address. In the two tests that both changes edited, both checks are kept.
+
+- [x] Joint test: while the breaker of one address is open, a send to it, direct or over a 307, is a `TransportException`
+      with the `BrokenCircuitException` inside, and another address of the same host is still sent to.
+- [x] Broken once each on the merged code: one breaker for all addresses, no `StatusOnly`, `StatusOnly` with a plain
+      `Dispose()`, no mapping, and a refusal through the proxy that is counted. Each made at least one test fail; the
+      joint test and the two shared tests each fail under the change they are there for.
+
+**The review.** The two regressions of the round before are confirmed fixed. Two points:
+
+- [x] **The factory test read the process's proxy** (a mistake in our test): its own `HttpClient` now has `UseProxy = false`.
+      Every test class this PR adds or changes was then run with the reviewer's `HTTPS_PROXY` and `NO_PROXY`, and again
+      with `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` set and nothing on this machine exempt: all pass.
+- [x] **A returned body could complete after `RequestTimeout`** (on `main` too, FR-RR-07). After every read, in both
+      paths, the caller's token and then the budget are asked before the count is used. The new tests
+      (`HttpTransportReadDeadlineTests`) were red in all nine cases of a passed deadline. Two more were red that the
+      review did not name: with a declared length, a caller's cancellation during the last read was ignored.
+      Broken once each: either path without the check, no budget check, no caller check.

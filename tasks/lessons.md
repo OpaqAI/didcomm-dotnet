@@ -1780,3 +1780,8 @@ Format per entry:
 - **The same review: host code runs after the answer too.** Disposing a response, asking a content for its length and
   writing a log line about a failure each threw, and each replaced a `202` or the failure itself. Go through
   everything that runs after the outcome is known and ask what it throws. See [[L-077]].
+- **And in the third review, two smaller ones.** A test of mine opened its own `HttpClient` and passed only because no
+  proxy was set on my machine: a client that a test builds itself gets `UseProxy = false`, and new network tests are
+  run once with `HTTPS_PROXY` set to a dead address. And I had asked the caller's token after a quiet end of the
+  body, but not the time limit, and only on one of two read paths. When a check is added for one signal, list the
+  other signals that arrive the same way and the other places that read them.
