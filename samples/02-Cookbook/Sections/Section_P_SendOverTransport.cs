@@ -47,8 +47,8 @@ public static class Section_P_SendOverTransport
             MaxRetryAttempts = 0,                             // in-process peer: fail fast
             RequestTimeout = TimeSpan.FromSeconds(5),
             RetryBaseDelay = TimeSpan.FromMilliseconds(200),  // exponential backoff base (when retries are on)
-            CircuitBreakerFailureThreshold = 5,               // open the breaker after 5 straight failures...
-            CircuitBreakerOpenDuration = TimeSpan.FromSeconds(30), // ...and probe again after 30 s
+            CircuitBreakerFailureThreshold = 5,               // when 5 attempts at one address all failed, stop trying it...
+            CircuitBreakerOpenDuration = TimeSpan.FromSeconds(30), // ...for 30 s, then let one attempt through
             MaxRedirectHops = 2,                              // at most 2 307 hops; only 307 is followed (FR-TRN-06)
             OutboundEndpointPolicy = new OutboundEndpointPolicy(), // the default SSRF stance, made visible
         };

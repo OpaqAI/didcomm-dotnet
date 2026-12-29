@@ -18,9 +18,10 @@ namespace DidComm.Mediator.Pipeline;
 /// </summary>
 /// <remarks>
 /// <para>
-/// <strong>Why a private transport.</strong> The HTTP transport's retries and circuit breaker live
-/// in each transport instance. Pushing through the host's own transport would let one failing
-/// recipient endpoint open the breaker for every other recipient and for the host's own sends, and
+/// <strong>Why a private transport.</strong> The HTTP transport's retries and its circuit breakers,
+/// one per endpoint address, live in each transport instance. Pushing through the host's own
+/// transport would let a failing recipient endpoint open the breaker of its address, which stops the
+/// host's own sends to it and the pushes to every other recipient that uses the same endpoint, and
 /// would repeat each failed POST up to <see cref="HttpTransportOptions.MaxRetryAttempts"/> times. The
 /// private instance is built through the transport's public constructor. It is never registered as
 /// an <see cref="IDidCommTransport"/>, so the host's own sends never use it.
